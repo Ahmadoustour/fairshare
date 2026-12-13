@@ -2166,6 +2166,8 @@ async function runSuite() {
 
       await seedLedger(alice, { walletCash: 1000 });
       await seedLedger(subAuth, { walletCash: 1000 });
+      await seedLedger(bob, { walletCash: 1000 });
+      await seedLedger(subBobAuth, { walletCash: 1000 });
 
       const m13AliceTxs = [
         [bob, bobCard, { id: eurDebtId, signedAmount: -108.7, originalAmount: 100, originalCurrency: 'EUR', flowType: 'YOU_PAID_THEM', category: 'Travel', note: 'M13_W1_EUR_Settled_Cash_Inc', date: new Date(Date.now() - 3600000).toISOString() }],
@@ -2236,20 +2238,48 @@ async function runSuite() {
         await page.waitForTimeout(150);
 
         // 3. Settle €100 debt for WAY 1 (Reg<->Reg) & WAY 3 (Reg<->Sub) and confirm USD wallet cash increments by FX-converted USD
+        const settleAndConfirmPeer = async (rowLocator, senderAuth, responderAuth, label) => {
+          await rowLocator.click();
+          await rowLocator.getByRole('button', { name: 'تأكيد السداد' }).first().click();
+          const dlg = page.locator('div.fixed.z-50', { hasText: 'تأكيد السداد' }).last();
+          await dlg.getByRole('button', { name: 'تأكيد السداد' }).waitFor({ state: 'visible', timeout: 5000 });
+          const backupPromise = page
+            .waitForResponse((r) => r.url().includes('/api/sync/backup') && r.status() === 200, { timeout: 6000 })
+            .catch(() => null);
+          const createResp = await triggerAndWaitApi(page, '/api/transactions/create-online', () =>
+            dlg.getByRole('button', { name: 'تأكيد السداد' }).click()
+          );
+          const createBody = await createResp.json();
+          const settleTxId = createBody?.transaction?.id;
+          assert(Boolean(settleTxId), `${label}: created settlement confirmation request (${settleTxId || 'missing'})`);
+          await backupPromise;
+          await page.waitForTimeout(150);
+          const resp = await apiReq(
+            '/api/transactions/respond-online',
+            'POST',
+            {
+              responderUserId: responderAuth.user.id,
+              accountId: responderAuth.user.id,
+              responderUsername: responderAuth.user.username,
+              senderUsername: senderAuth.user.username,
+              actionType: 'CONFIRM',
+              transactionId: settleTxId,
+            },
+            { token: responderAuth.token, bypassCooldown: true }
+          );
+          assert(resp.status === 200 && resp.body?.success, `${label}: counterparty confirmed settlement (${resp.body?.error || resp.status})`);
+          await triggerAndWaitApi(page, '/api/sync/restore', () => page.reload({ waitUntil: 'domcontentloaded' }));
+          await page.locator('aside').getByRole('button', { name: /الأشخاص والأرصدة/ }).first().waitFor({ state: 'visible', timeout: 15000 });
+          await page.waitForTimeout(250);
+        };
+
         await clickDesktopTab(page, /الأشخاص والأرصدة/);
         const walletCard = page.locator('header div.rounded-2xl', { hasText: 'محفظتك' }).first();
         await walletCard.waitFor({ state: 'visible', timeout: 5000 });
         const cashBeforeW1 = parseNumText(await walletCard.locator('span.text-2xl').first().textContent());
         await clickDesktopTab(page, /سجل المعاملات/);
         const eurRow = page.locator(`#tx-${eurDebtId}`);
-        await eurRow.click();
-        await eurRow.getByRole('button', { name: 'تأكيد السداد' }).first().click();
-        let settleDialog = page.locator('div.fixed.z-50', { hasText: 'تأكيد السداد' }).last();
-        await settleDialog.getByRole('button', { name: 'تأكيد السداد' }).waitFor({ state: 'visible', timeout: 5000 });
-        await triggerAndWaitApi(page, '/api/sync/backup', () =>
-          settleDialog.getByRole('button', { name: 'تأكيد السداد' }).click()
-        );
-        await page.waitForTimeout(350);
+        await settleAndConfirmPeer(eurRow, alice, bob, 'M13 WAY 1');
 
         await clickDesktopTab(page, /الأشخاص والأرصدة/);
         await walletCard.waitFor({ state: 'visible', timeout: 5000 });
@@ -2259,14 +2289,7 @@ async function runSuite() {
 
         await clickDesktopTab(page, /سجل المعاملات/);
         const w3EurRow = page.locator(`#tx-${w3EurDebtId}`);
-        await w3EurRow.click();
-        await w3EurRow.getByRole('button', { name: 'تأكيد السداد' }).first().click();
-        settleDialog = page.locator('div.fixed.z-50', { hasText: 'تأكيد السداد' }).last();
-        await settleDialog.getByRole('button', { name: 'تأكيد السداد' }).waitFor({ state: 'visible', timeout: 5000 });
-        await triggerAndWaitApi(page, '/api/sync/backup', () =>
-          settleDialog.getByRole('button', { name: 'تأكيد السداد' }).click()
-        );
-        await page.waitForTimeout(350);
+        await settleAndConfirmPeer(w3EurRow, alice, subBobAuth, 'M13 WAY 3');
 
         await clickDesktopTab(page, /الأشخاص والأرصدة/);
         await walletCard.waitFor({ state: 'visible', timeout: 5000 });
@@ -2311,14 +2334,7 @@ async function runSuite() {
         const subCashBeforeW4 = parseNumText(await walletCard.locator('span.text-2xl').first().textContent());
         await clickDesktopTab(page, /سجل المعاملات/);
         const subEurRow = page.locator(`#tx-${subEurDebtId}`);
-        await subEurRow.click();
-        await subEurRow.getByRole('button', { name: 'تأكيد السداد' }).first().click();
-        settleDialog = page.locator('div.fixed.z-50', { hasText: 'تأكيد السداد' }).last();
-        await settleDialog.getByRole('button', { name: 'تأكيد السداد' }).waitFor({ state: 'visible', timeout: 5000 });
-        await triggerAndWaitApi(page, '/api/sync/backup', () =>
-          settleDialog.getByRole('button', { name: 'تأكيد السداد' }).click()
-        );
-        await page.waitForTimeout(350);
+        await settleAndConfirmPeer(subEurRow, subAuth, bob, 'M13 WAY 4');
 
         await clickDesktopTab(page, /الأشخاص والأرصدة/);
         await walletCard.waitFor({ state: 'visible', timeout: 5000 });
@@ -2328,14 +2344,7 @@ async function runSuite() {
 
         await clickDesktopTab(page, /سجل المعاملات/);
         const w2EurRow = page.locator(`#tx-${w2EurDebtId}`);
-        await w2EurRow.click();
-        await w2EurRow.getByRole('button', { name: 'تأكيد السداد' }).first().click();
-        settleDialog = page.locator('div.fixed.z-50', { hasText: 'تأكيد السداد' }).last();
-        await settleDialog.getByRole('button', { name: 'تأكيد السداد' }).waitFor({ state: 'visible', timeout: 5000 });
-        await triggerAndWaitApi(page, '/api/sync/backup', () =>
-          settleDialog.getByRole('button', { name: 'تأكيد السداد' }).click()
-        );
-        await page.waitForTimeout(350);
+        await settleAndConfirmPeer(w2EurRow, subAuth, subBobAuth, 'M13 WAY 2');
 
         await clickDesktopTab(page, /الأشخاص والأرصدة/);
         await walletCard.waitFor({ state: 'visible', timeout: 5000 });

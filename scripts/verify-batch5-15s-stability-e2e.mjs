@@ -621,8 +621,11 @@ async function triggerAndWaitApi(page, urlPart, triggerFn, opts = {}) {
     .catch((err) => {
       throw new Error(`triggerAndWaitApi(${JSON.stringify(urlPart)}) failed: ${err?.message || err}`);
     });
-  await triggerFn();
-  return respPromise;
+  const [resp] = await Promise.all([
+    respPromise,
+    Promise.resolve().then(() => triggerFn()),
+  ]);
+  return resp;
 }
 
 async function clickDesktopTab(page, nameRegex) {
@@ -4572,6 +4575,7 @@ async function main() {
             // Shift EUR rate from 0.92 -> 1.15
             await apiReq('/api/test/set-rate', 'POST', { currency: 'EUR', rate: 1.15 });
             await reloadAndWaitRestore(bobObj.page);
+            await clickDesktopTab(bobObj.page, /الأشخاص والأرصدة/);
             await triggerAndWaitApi(bobObj.page, '/api/rates/status', () =>
               bobObj.page.locator('button[title="تحديث السعر الحي"]').first().click()
             ).catch(() => {});
@@ -4622,6 +4626,7 @@ async function main() {
             // Shift EUR 0.92 -> 1.15 -> Alice wallet syncs rates and directly settles both EUR debts in USD!
             await apiReq('/api/test/set-rate', 'POST', { currency: 'EUR', rate: 1.15 });
             await reloadAndWaitRestore(aliceObj.page);
+            await clickDesktopTab(aliceObj.page, /الأشخاص والأرصدة/);
             await triggerAndWaitApi(aliceObj.page, '/api/rates/status', () =>
               aliceObj.page.locator('button[title="تحديث السعر الحي"]').first().click()
             ).catch(() => {});
@@ -4650,6 +4655,7 @@ async function main() {
               await confirmVerificationModal(bobObj.page, 'CONFIRM');
 
               await reloadAndWaitRestore(aliceObj.page);
+              await clickDesktopTab(aliceObj.page, /الأشخاص والأرصدة/);
               await triggerAndWaitApi(aliceObj.page, '/api/rates/status', () =>
                 aliceObj.page.locator('button[title="تحديث السعر الحي"]').first().click()
               ).catch(() => {});
@@ -5643,6 +5649,7 @@ async function main() {
             await apiReq('/api/test/set-rate', 'POST', { currency: 'EUR', rate: 0.80 });
             await bobObj.page.reload({ waitUntil: 'domcontentloaded' });
             await waitForAuthenticatedShell(bobObj.page);
+            await clickDesktopTab(bobObj.page, /الأشخاص والأرصدة/);
             await triggerAndWaitApi(bobObj.page, '/api/rates/status', () =>
               bobObj.page.locator('button[title="تحديث السعر الحي"]').first().click()
             ).catch(() => {});
