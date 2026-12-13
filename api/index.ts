@@ -28910,10 +28910,7 @@ app.post('/api/transactions/edit-pending', async (req, res) => {
         }
       }
 
-      const clientModIdRawPend = typeof req.body?.modId === 'string' ? req.body.modId.trim() : '';
-      const effModId = /^[a-zA-Z0-9_-]{8,96}$/.test(clientModIdRawPend)
-        ? clientModIdRawPend
-        : generateCsprngToken(`mod_pend_${cleanTxId}`);
+      const effModId = generateCsprngToken(`mod_pend_${cleanTxId}`);
       const serverEditNowMs = Date.now();
       let serverQuotaEditMs = serverEditNowMs;
       while (existingPendingEditIsoSet.has(new Date(serverQuotaEditMs).toISOString())) {
