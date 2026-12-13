@@ -243,6 +243,8 @@ export interface AppNotification {
   createdAt: string;
   read: boolean;
   accountId?: string;
+  ownerUserId?: string;
+  ownerCreatedAt?: string;
   transactionId?: string;
   meta?: {
     amount?: number;

@@ -828,6 +828,8 @@ export interface ServerStoredNotification {
   transactionId?: string;
   meta?: Record<string, any>;
   timestamp?: string;
+  ownerUserId?: string;
+  ownerCreatedAt?: string;
 }
 
 interface ServerNotificationsStore {
@@ -1115,6 +1117,20 @@ interface NotificationBucketRecord {
 }
 
 const persistedNotificationHashes = new Map<string, string>();
+let notificationsMigratedFromLegacy = false;
+
+function markNotificationsSplitMigrated(): void {
+  notificationsMigratedFromLegacy = true;
+  try {
+    if (!fs.existsSync(NOTIFICATIONS_SPLIT_DIR)) {
+      fs.mkdirSync(NOTIFICATIONS_SPLIT_DIR, { recursive: true });
+    }
+    const migratedMarker = path.join(NOTIFICATIONS_SPLIT_DIR, '.migrated');
+    if (!fs.existsSync(migratedMarker)) {
+      fs.writeFileSync(migratedMarker, '1', 'utf-8');
+    }
+  } catch {}
+}
 
 function getNotificationsStore(): ServerNotificationsStore {
   if (memoryNotificationsStore) return memoryNotificationsStore;
@@ -1131,8 +1147,15 @@ function getNotificationsStore(): ServerNotificationsStore {
     persistedNotificationHashes.set(uKey, JSON.stringify({ items, deletedIds }));
   }
 
-  // 2. Lazy migrate from legacy monolithic notifications.json if split dir had nothing yet
-  if (Object.keys(loaded.itemsByUser).length === 0 && Object.keys(loaded.deletedIdsByUser).length === 0) {
+  // 2. Lazy migrate from legacy monolithic notifications.json once (if not yet migrated)
+  const migratedMarker = path.join(NOTIFICATIONS_SPLIT_DIR, '.migrated');
+  if (
+    Object.keys(loaded.itemsByUser).length === 0 &&
+    Object.keys(loaded.deletedIdsByUser).length === 0 &&
+    !notificationsMigratedFromLegacy &&
+    !fs.existsSync(migratedMarker)
+  ) {
+    notificationsMigratedFromLegacy = true;
     const targetFiles = isTest
       ? [NOTIFICATIONS_FILE]
       : Array.from(new Set([
@@ -1181,6 +1204,9 @@ function getNotificationsStore(): ServerNotificationsStore {
       writeSplitJsonFile(NOTIFICATIONS_SPLIT_DIR, uKey, bucket);
       persistedNotificationHashes.set(uKey, JSON.stringify(bucket));
     }
+    markNotificationsSplitMigrated();
+  } else {
+    notificationsMigratedFromLegacy = true;
   }
 
   memoryNotificationsStore = loaded;
@@ -1291,6 +1317,14 @@ async function purgeNotificationKeysEverywhere(rawKeys: string[]): Promise<void>
     for (const k of Object.keys(memoryNotificationsStore.itemsByUser)) {
       if (matchesPurgedKey(k)) {
         delete memoryNotificationsStore.itemsByUser[k];
+      } else if (Array.isArray(memoryNotificationsStore.itemsByUser[k])) {
+        const prevLen = memoryNotificationsStore.itemsByUser[k].length;
+        memoryNotificationsStore.itemsByUser[k] = memoryNotificationsStore.itemsByUser[k].filter(
+          (item) => !item?.ownerUserId || !matchesPurgedKey(item.ownerUserId)
+        );
+        if (memoryNotificationsStore.itemsByUser[k].length !== prevLen) {
+          persistedNotificationHashes.delete(k);
+        }
       }
     }
     for (const k of Object.keys(memoryNotificationsStore.deletedIdsByUser)) {
@@ -1316,6 +1350,7 @@ async function purgeNotificationKeysEverywhere(rawKeys: string[]): Promise<void>
 
   const deleteTargets = Array.from(new Set([...rawSet, ...cleanSet].filter(Boolean)));
   await Promise.all(deleteTargets.map((k) => deleteUserNotificationsBucket(k)));
+  markNotificationsSplitMigrated();
 
   // Prune matching buckets from legacy monolithic notifications.json so cold restarts never re-import deleted notifications
   const legacyNotifFiles = isTest
@@ -1565,6 +1600,31 @@ async function saveNotificationsStore(store: ServerNotificationsStore, targetKey
   await Promise.all(ops);
 }
 
+function resolveActiveNotificationUser(username?: string, userId?: string): ServerUser | undefined {
+  try {
+    ensureRevokedDeletionsLoaded();
+    const users = ensureUsersLoadedFromSplitDisk();
+    const cleanId = String(userId || '').trim().toLowerCase();
+    const cleanUser = String(username || '').trim().toLowerCase().replace(/^@+/, '');
+    const isUserActive = (u?: ServerUser): u is ServerUser => {
+      if (!u || !u.id) return false;
+      const uid = String(u.id).trim().toLowerCase();
+      return !revokedDeletedUserIds.has(uid) && !purgedUserIds.has(uid) && !activeAccountDeletionLocks.has(uid);
+    };
+    if (cleanId) {
+      const byId = users.find((u) => isUserActive(u) && String(u.id || '').trim().toLowerCase() === cleanId);
+      if (byId) return byId;
+    }
+    if (cleanUser) {
+      const byUser = users.find(
+        (u) => isUserActive(u) && String(u.username || '').trim().toLowerCase().replace(/^@+/, '') === cleanUser
+      );
+      if (byUser) return byUser;
+    }
+  } catch {}
+  return undefined;
+}
+
 function resolveAllNotificationKeys(username?: string, userId?: string): string[] {
   const cleanUser = String(username || '').trim().toLowerCase().replace(/^@+/, '');
   const cleanId = String(userId || '').trim().toLowerCase();
@@ -1572,7 +1632,7 @@ function resolveAllNotificationKeys(username?: string, userId?: string): string[
   if (cleanUser) keys.add(cleanUser);
   if (cleanId) keys.add(cleanId);
   try {
-    const matched = findUserInMemory(cleanId || undefined, cleanUser || undefined, undefined);
+    const matched = resolveActiveNotificationUser(cleanUser || undefined, cleanId || undefined);
     if (matched) {
       if (matched.username) keys.add(String(matched.username).trim().toLowerCase().replace(/^@+/, ''));
       if (matched.id) keys.add(String(matched.id).trim().toLowerCase());
@@ -1585,74 +1645,145 @@ export async function pushServerNotification(targetIdentifier: string, notif: Om
   const clean = String(targetIdentifier || '').trim().toLowerCase().replace(/^@+/, '');
   if (!clean || !notif.id) return;
 
-  const targetKeys = resolveAllNotificationKeys(clean, clean);
-  if (targetKeys.length === 0) targetKeys.push(clean);
-
-  const store = await getUserNotificationsBucket(targetKeys);
-  const cutoff = Date.now() - NOTIFICATION_RETENTION_MS;
-  const dirtyKeys: string[] = [];
-
-  for (const uKey of targetKeys) {
-    const deletedMap = store.deletedIdsByUser[uKey] || {};
-    if (deletedMap[notif.id]) continue;
-
-    let list = (store.itemsByUser[uKey] || []).filter((item) => {
-      const ts = new Date(item.createdAt).getTime();
-      return !deletedMap[item.id] && (isNaN(ts) || ts >= cutoff);
-    });
-
-    const existingIndex = list.findIndex((item) => {
-      if (item.id === notif.id) return true;
-      if (notif.transactionId && item.transactionId === notif.transactionId && item.type === notif.type) {
-        return true;
-      }
-      if (
-        notif.type === 'DEBT_MODIFICATION_REQUESTED' &&
-        item.type === 'DEBT_MODIFICATION_REQUESTED' &&
-        item.transactionId &&
-        notif.transactionId &&
-        item.transactionId === notif.transactionId
-      ) {
-        return true;
-      }
-      return false;
-    });
-
-    if (existingIndex !== -1) {
-      list[existingIndex] = {
-        ...list[existingIndex],
-        id: notif.id,
-        title: notif.title,
-        message: notif.message,
-        createdAt: notif.createdAt || new Date().toISOString(),
-        read: false,
-        transactionId: notif.transactionId,
-        meta: notif.meta,
-      };
-      if (notif.transactionId) {
-        list = list.filter((item, idx) => idx === existingIndex || !(item.transactionId === notif.transactionId && item.type === notif.type));
-      }
-      store.itemsByUser[uKey] = list;
-      dirtyKeys.push(uKey);
-    } else {
-      list.unshift({
-        id: notif.id,
-        type: notif.type,
-        title: notif.title,
-        message: notif.message,
-        createdAt: notif.createdAt || new Date().toISOString(),
-        read: Boolean(notif.read),
-        transactionId: notif.transactionId,
-        meta: notif.meta,
-      });
-      store.itemsByUser[uKey] = list.slice(0, 150);
-      dirtyKeys.push(uKey);
+  ensureRevokedDeletionsLoaded();
+  const matchedTarget = resolveActiveNotificationUser(clean, clean);
+  if (
+    !matchedTarget &&
+    (revokedDeletedUserIds.has(clean) || purgedUserIds.has(clean) || activeAccountDeletionLocks.has(clean))
+  ) {
+    return;
+  }
+  if (matchedTarget) {
+    const matchedUidLow = String(matchedTarget.id || '').trim().toLowerCase();
+    const matchedUnameLow = String(matchedTarget.username || '').trim().toLowerCase().replace(/^@+/, '');
+    if (
+      revokedDeletedUserIds.has(matchedUidLow) ||
+      purgedUserIds.has(matchedUidLow) ||
+      activeAccountDeletionLocks.has(matchedUidLow) ||
+      (matchedUnameLow && activeAccountDeletionLocks.has(matchedUnameLow))
+    ) {
+      return;
     }
   }
 
-  if (dirtyKeys.length > 0) {
-    await saveNotificationsStore(store, dirtyKeys);
-  }
+  const targetKeys = resolveAllNotificationKeys(
+    matchedTarget?.username || clean,
+    matchedTarget?.id || clean
+  );
+  if (targetKeys.length === 0) targetKeys.push(clean);
+
+  await withUserLocks(targetKeys, async () => {
+    ensureRevokedDeletionsLoaded();
+    const lockedTarget = resolveActiveNotificationUser(
+      matchedTarget?.username || clean,
+      matchedTarget?.id || clean
+    );
+    const lockedUidLow = lockedTarget?.id ? String(lockedTarget.id).trim().toLowerCase() : '';
+    const lockedCreatedAtMs = lockedTarget?.createdAt ? new Date(lockedTarget.createdAt).getTime() : NaN;
+    if (
+      revokedDeletedUserIds.has(clean) ||
+      purgedUserIds.has(clean) ||
+      activeAccountDeletionLocks.has(clean) ||
+      (lockedUidLow && (revokedDeletedUserIds.has(lockedUidLow) || purgedUserIds.has(lockedUidLow) || activeAccountDeletionLocks.has(lockedUidLow)))
+    ) {
+      return;
+    }
+
+    const store = await getUserNotificationsBucket(targetKeys);
+    const cutoff = Date.now() - NOTIFICATION_RETENTION_MS;
+    const dirtyKeys: string[] = [];
+
+    for (const uKey of targetKeys) {
+      const deletedMap = store.deletedIdsByUser[uKey] || {};
+      const delTs = deletedMap[notif.id];
+      if (
+        delTs &&
+        (!lockedUidLow || uKey === lockedUidLow || Number.isNaN(lockedCreatedAtMs) || delTs >= lockedCreatedAtMs)
+      ) {
+        continue;
+      }
+
+      let list = (store.itemsByUser[uKey] || []).filter((item) => {
+        if (!item || !item.id) return false;
+        if (item.ownerUserId && lockedUidLow && String(item.ownerUserId).trim().toLowerCase() !== lockedUidLow) {
+          return false;
+        }
+        const ts = new Date(item.createdAt).getTime();
+        if (!item.ownerUserId && uKey !== lockedUidLow && !Number.isNaN(lockedCreatedAtMs) && !isNaN(ts) && ts < lockedCreatedAtMs) {
+          return false;
+        }
+        const itemDelTs = deletedMap[item.id];
+        if (
+          itemDelTs &&
+          (!lockedUidLow || uKey === lockedUidLow || Number.isNaN(lockedCreatedAtMs) || itemDelTs >= lockedCreatedAtMs)
+        ) {
+          return false;
+        }
+        return isNaN(ts) || ts >= cutoff;
+      });
+
+      const existingIndex = list.findIndex((item) => {
+        if (item.id === notif.id) return true;
+        if (notif.transactionId && item.transactionId === notif.transactionId && item.type === notif.type) {
+          return true;
+        }
+        if (
+          notif.type === 'DEBT_MODIFICATION_REQUESTED' &&
+          item.type === 'DEBT_MODIFICATION_REQUESTED' &&
+          item.transactionId &&
+          notif.transactionId &&
+          item.transactionId === notif.transactionId
+        ) {
+          return true;
+        }
+        return false;
+      });
+
+      const ownerFields = lockedTarget?.id
+        ? {
+            ownerUserId: lockedTarget.id,
+            ...(lockedTarget.createdAt ? { ownerCreatedAt: lockedTarget.createdAt } : {}),
+          }
+        : {};
+
+      if (existingIndex !== -1) {
+        list[existingIndex] = {
+          ...list[existingIndex],
+          ...ownerFields,
+          id: notif.id,
+          title: notif.title,
+          message: notif.message,
+          createdAt: notif.createdAt || new Date().toISOString(),
+          read: false,
+          transactionId: notif.transactionId,
+          meta: notif.meta,
+        };
+        if (notif.transactionId) {
+          list = list.filter((item, idx) => idx === existingIndex || !(item.transactionId === notif.transactionId && item.type === notif.type));
+        }
+        store.itemsByUser[uKey] = list;
+        dirtyKeys.push(uKey);
+      } else {
+        list.unshift({
+          ...ownerFields,
+          id: notif.id,
+          type: notif.type,
+          title: notif.title,
+          message: notif.message,
+          createdAt: notif.createdAt || new Date().toISOString(),
+          read: Boolean(notif.read),
+          transactionId: notif.transactionId,
+          meta: notif.meta,
+        });
+        store.itemsByUser[uKey] = list.slice(0, 150);
+        dirtyKeys.push(uKey);
+      }
+    }
+
+    if (dirtyKeys.length > 0) {
+      await saveNotificationsStore(store, dirtyKeys);
+    }
+  });
 }
 
 export async function removePendingServerNotifications(params: {
@@ -1661,15 +1792,41 @@ export async function removePendingServerNotifications(params: {
   types: Array<'TRANSACTION_PENDING' | 'DEBT_SETTLEMENT_REQUESTED' | 'DEBT_MODIFICATION_REQUESTED' | 'DEBT_EXTENSION_REQUESTED'>;
   extraCandidateNotifIds?: string[];
 }): Promise<string[]> {
+  ensureRevokedDeletionsLoaded();
+  const resolvedOwners = params.targetIdentifiers
+    .map((id) => String(id || '').trim().toLowerCase().replace(/^@+/, ''))
+    .filter(Boolean)
+    .map((clean) => ({
+      clean,
+      user: resolveActiveNotificationUser(clean, clean),
+    }))
+    .filter(({ clean, user }) => {
+      if (user) {
+        const uid = String(user.id || '').trim().toLowerCase();
+        return !revokedDeletedUserIds.has(uid) && !purgedUserIds.has(uid) && !activeAccountDeletionLocks.has(uid);
+      }
+      return !revokedDeletedUserIds.has(clean) && !purgedUserIds.has(clean) && !activeAccountDeletionLocks.has(clean);
+    });
+
   const notifKeys = Array.from(
     new Set(
-      params.targetIdentifiers
-        .map((id) => String(id || '').trim().toLowerCase().replace(/^@+/, ''))
-        .filter(Boolean)
-        .flatMap((clean) => resolveAllNotificationKeys(clean, clean))
+      resolvedOwners.flatMap(({ clean, user }) =>
+        resolveAllNotificationKeys(user?.username || clean, user?.id || clean)
+      )
     )
   );
   if (notifKeys.length === 0) return [];
+
+  const tombstoneKeys = Array.from(
+    new Set(
+      resolvedOwners
+        .map(({ clean, user }) => (user?.id ? String(user.id).trim().toLowerCase() : clean))
+        .filter(Boolean)
+    )
+  );
+  const activeOwnerIds = new Set(
+    resolvedOwners.map(({ user }) => (user?.id ? String(user.id).trim().toLowerCase() : '')).filter(Boolean)
+  );
 
   const canonicalTxSet = new Set<string>();
   for (const rawTxId of params.txIds) {
@@ -1694,55 +1851,64 @@ export async function removePendingServerNotifications(params: {
     }
   }
 
-  const store = await getUserNotificationsBucket(notifKeys);
-  const now = Date.now();
-  const dirtyKeys = new Set<string>();
-  const deletedIdsSet = new Set<string>();
+  return await withUserLocks(notifKeys, async () => {
+    const store = await getUserNotificationsBucket(notifKeys);
+    const now = Date.now();
+    const dirtyKeys = new Set<string>();
+    const deletedIdsSet = new Set<string>();
 
-  for (const uKey of notifKeys) {
-    const items = store.itemsByUser[uKey];
-    if (Array.isArray(items) && items.length > 0) {
-      const nextItems = items.filter((item) => {
-        if (!item) return false;
-        if (!typeSet.has(item.type as any)) return true;
-        const itemTxId = item.transactionId ? String(item.transactionId).trim() : '';
-        const itemTxStripped = itemTxId.replace(/^tx_mirror_/, '');
-        const matchesTx = Boolean(
-          itemTxId && (canonicalTxSet.has(itemTxId) || (itemTxStripped && canonicalTxSet.has(itemTxStripped)))
-        );
-        const matchesId = Boolean(item.id && candidateIdSet.has(item.id));
-        if (matchesId || matchesTx) {
-          if (item.id) {
-            if (!store.deletedIdsByUser[uKey]) store.deletedIdsByUser[uKey] = {};
-            store.deletedIdsByUser[uKey][item.id] = now;
-            deletedIdsSet.add(item.id);
+    for (const uKey of notifKeys) {
+      const items = store.itemsByUser[uKey];
+      if (Array.isArray(items) && items.length > 0) {
+        const nextItems = items.filter((item) => {
+          if (!item) return false;
+          if (item.ownerUserId && activeOwnerIds.size > 0 && !activeOwnerIds.has(String(item.ownerUserId).trim().toLowerCase())) {
+            return true;
           }
-          dirtyKeys.add(uKey);
-          return false;
+          if (!typeSet.has(item.type as any)) return true;
+          const itemTxId = item.transactionId ? String(item.transactionId).trim() : '';
+          const itemTxStripped = itemTxId.replace(/^tx_mirror_/, '');
+          const matchesTx = Boolean(
+            itemTxId && (canonicalTxSet.has(itemTxId) || (itemTxStripped && canonicalTxSet.has(itemTxStripped)))
+          );
+          const matchesId = Boolean(item.id && candidateIdSet.has(item.id));
+          if (matchesId || matchesTx) {
+            if (item.id) {
+              deletedIdsSet.add(item.id);
+              const tKey = item.ownerUserId ? String(item.ownerUserId).trim().toLowerCase() : uKey;
+              if (!store.deletedIdsByUser[tKey]) store.deletedIdsByUser[tKey] = {};
+              store.deletedIdsByUser[tKey][item.id] = now;
+              dirtyKeys.add(tKey);
+            }
+            dirtyKeys.add(uKey);
+            return false;
+          }
+          return true;
+        });
+        if (nextItems.length !== items.length) {
+          store.itemsByUser[uKey] = nextItems;
         }
-        return true;
-      });
-      if (nextItems.length !== items.length) {
-        store.itemsByUser[uKey] = nextItems;
       }
     }
 
     if (candidateIdSet.size > 0) {
-      if (!store.deletedIdsByUser[uKey]) store.deletedIdsByUser[uKey] = {};
-      for (const cid of candidateIdSet) {
-        if (!store.deletedIdsByUser[uKey][cid]) {
-          store.deletedIdsByUser[uKey][cid] = now;
-          dirtyKeys.add(uKey);
+      for (const tKey of tombstoneKeys) {
+        if (!store.deletedIdsByUser[tKey]) store.deletedIdsByUser[tKey] = {};
+        for (const cid of candidateIdSet) {
+          if (!store.deletedIdsByUser[tKey][cid]) {
+            store.deletedIdsByUser[tKey][cid] = now;
+            dirtyKeys.add(tKey);
+          }
+          deletedIdsSet.add(cid);
         }
-        deletedIdsSet.add(cid);
       }
     }
-  }
 
-  if (dirtyKeys.size > 0) {
-    await saveNotificationsStore(store, Array.from(dirtyKeys));
-  }
-  return Array.from(deletedIdsSet);
+    if (dirtyKeys.size > 0) {
+      await saveNotificationsStore(store, Array.from(dirtyKeys));
+    }
+    return Array.from(deletedIdsSet);
+  });
 }
 
 export async function updatePendingServerNotificationInPlace(params: {
@@ -1753,15 +1919,34 @@ export async function updatePendingServerNotificationInPlace(params: {
   amount: number;
   currency: string;
 }): Promise<void> {
+  ensureRevokedDeletionsLoaded();
+  const resolvedOwners = params.targetIdentifiers
+    .map((id) => String(id || '').trim().toLowerCase().replace(/^@+/, ''))
+    .filter(Boolean)
+    .map((clean) => ({
+      clean,
+      user: resolveActiveNotificationUser(clean, clean),
+    }))
+    .filter(({ clean, user }) => {
+      if (user) {
+        const uid = String(user.id || '').trim().toLowerCase();
+        return !revokedDeletedUserIds.has(uid) && !purgedUserIds.has(uid) && !activeAccountDeletionLocks.has(uid);
+      }
+      return !revokedDeletedUserIds.has(clean) && !purgedUserIds.has(clean) && !activeAccountDeletionLocks.has(clean);
+    });
+
   const notifKeys = Array.from(
     new Set(
-      params.targetIdentifiers
-        .map((id) => String(id || '').trim().toLowerCase().replace(/^@+/, ''))
-        .filter(Boolean)
-        .flatMap((clean) => resolveAllNotificationKeys(clean, clean))
+      resolvedOwners.flatMap(({ clean, user }) =>
+        resolveAllNotificationKeys(user?.username || clean, user?.id || clean)
+      )
     )
   );
   if (notifKeys.length === 0) return;
+
+  const activeOwnerIds = new Set(
+    resolvedOwners.map(({ user }) => (user?.id ? String(user.id).trim().toLowerCase() : '')).filter(Boolean)
+  );
 
   const canonicalTxSet = new Set<string>();
   for (const rawTxId of params.txIds) {
@@ -1791,40 +1976,46 @@ export async function updatePendingServerNotificationInPlace(params: {
     currency: notifTargetCurr,
   });
 
-  const notifStore = await getUserNotificationsBucket(notifKeys);
-  const dirtyNotifKeys = new Set<string>();
-  const nowIso = new Date().toISOString();
+  await withUserLocks(notifKeys, async () => {
+    const notifStore = await getUserNotificationsBucket(notifKeys);
+    const dirtyNotifKeys = new Set<string>();
+    const nowIso = new Date().toISOString();
 
-  for (const [uk, items] of Object.entries(notifStore.itemsByUser)) {
-    if (!Array.isArray(items)) continue;
-    for (const item of items) {
-      if (!item || item.type !== 'TRANSACTION_PENDING') continue;
-      const itemTxId = item.transactionId ? String(item.transactionId).trim() : '';
-      const itemTxStripped = itemTxId.replace(/^tx_mirror_/, '');
-      const matchesTx = Boolean(
-        itemTxId && (canonicalTxSet.has(itemTxId) || (itemTxStripped && canonicalTxSet.has(itemTxStripped)))
-      );
-      const matchesId = Boolean(item.id && matchIds.has(item.id));
-      if (matchesId || matchesTx) {
-        item.title = updatedTitle;
-        item.message = updatedMsg;
-        if (!item.meta) item.meta = {};
-        item.meta.amount = displayAmt;
-        item.meta.currency = notifTargetCurr;
-        item.meta.requestKind = reqKind;
-        item.meta.counterUsername = cleanActor;
-        item.meta.contactName = `@${cleanActor}`;
-        item.read = false;
-        item.createdAt = nowIso;
-        item.timestamp = nowIso;
-        dirtyNotifKeys.add(uk);
+    for (const uk of notifKeys) {
+      const items = notifStore.itemsByUser[uk];
+      if (!Array.isArray(items)) continue;
+      for (const item of items) {
+        if (!item || item.type !== 'TRANSACTION_PENDING') continue;
+        if (item.ownerUserId && activeOwnerIds.size > 0 && !activeOwnerIds.has(String(item.ownerUserId).trim().toLowerCase())) {
+          continue;
+        }
+        const itemTxId = item.transactionId ? String(item.transactionId).trim() : '';
+        const itemTxStripped = itemTxId.replace(/^tx_mirror_/, '');
+        const matchesTx = Boolean(
+          itemTxId && (canonicalTxSet.has(itemTxId) || (itemTxStripped && canonicalTxSet.has(itemTxStripped)))
+        );
+        const matchesId = Boolean(item.id && matchIds.has(item.id));
+        if (matchesId || matchesTx) {
+          item.title = updatedTitle;
+          item.message = updatedMsg;
+          if (!item.meta) item.meta = {};
+          item.meta.amount = displayAmt;
+          item.meta.currency = notifTargetCurr;
+          item.meta.requestKind = reqKind;
+          item.meta.counterUsername = cleanActor;
+          item.meta.contactName = `@${cleanActor}`;
+          item.read = false;
+          item.createdAt = nowIso;
+          item.timestamp = nowIso;
+          dirtyNotifKeys.add(uk);
+        }
       }
     }
-  }
 
-  if (dirtyNotifKeys.size > 0) {
-    await saveNotificationsStore(notifStore, Array.from(dirtyNotifKeys));
-  }
+    if (dirtyNotifKeys.size > 0) {
+      await saveNotificationsStore(notifStore, Array.from(dirtyNotifKeys));
+    }
+  });
 }
 
 type ServerRequestKind =
@@ -3404,6 +3595,12 @@ function getUserServerNotifications(username?: string, userId?: string): ServerS
   const keys = resolveAllNotificationKeys(username, userId);
   if (keys.length === 0) return [];
   const store = getNotificationsStore();
+  const matchedUser = resolveActiveNotificationUser(username, userId);
+  const cleanMatchedId = matchedUser?.id
+    ? String(matchedUser.id).trim().toLowerCase()
+    : String(userId || '').trim().toLowerCase();
+  const userCreatedAtMs = matchedUser?.createdAt ? new Date(matchedUser.createdAt).getTime() : NaN;
+  const uidDeletedMap = cleanMatchedId ? (store.deletedIdsByUser[cleanMatchedId] || {}) : {};
   const cutoff = Date.now() - NOTIFICATION_RETENTION_MS;
   const combinedMap = new Map<string, ServerStoredNotification>();
 
@@ -3411,8 +3608,22 @@ function getUserServerNotifications(username?: string, userId?: string): ServerS
     const deletedMap = store.deletedIdsByUser[uKey] || {};
     const rawList = store.itemsByUser[uKey] || [];
     for (const item of rawList) {
-      if (!item || !item.id || deletedMap[item.id]) continue;
+      if (!item || !item.id) continue;
+      if (uidDeletedMap[item.id]) continue;
+      const delTs = deletedMap[item.id];
+      if (
+        delTs &&
+        (!cleanMatchedId || uKey === cleanMatchedId || Number.isNaN(userCreatedAtMs) || delTs >= userCreatedAtMs)
+      ) {
+        continue;
+      }
+      if (item.ownerUserId && cleanMatchedId && String(item.ownerUserId).trim().toLowerCase() !== cleanMatchedId) {
+        continue;
+      }
       const ts = new Date(item.createdAt).getTime();
+      if (!item.ownerUserId && uKey !== cleanMatchedId && !Number.isNaN(userCreatedAtMs) && !isNaN(ts) && ts < userCreatedAtMs) {
+        continue;
+      }
       if (!isNaN(ts) && ts < cutoff) continue;
       if (!combinedMap.has(item.id)) {
         combinedMap.set(item.id, item);
@@ -3442,11 +3653,21 @@ function getUserServerDeletedNotificationIds(username?: string, userId?: string)
   const keys = resolveAllNotificationKeys(username, userId);
   if (keys.length === 0) return [];
   const store = getNotificationsStore();
+  const matchedUser = resolveActiveNotificationUser(username, userId);
+  const cleanMatchedId = matchedUser?.id
+    ? String(matchedUser.id).trim().toLowerCase()
+    : String(userId || '').trim().toLowerCase();
+  const userCreatedAtMs = matchedUser?.createdAt ? new Date(matchedUser.createdAt).getTime() : NaN;
   const ids = new Set<string>();
   for (const uKey of keys) {
     const deletedMap = store.deletedIdsByUser[uKey] || {};
-    for (const id of Object.keys(deletedMap)) {
-      if (id) ids.add(id);
+    const isUuidBucket = Boolean(cleanMatchedId && uKey === cleanMatchedId);
+    for (const [id, ts] of Object.entries(deletedMap)) {
+      if (!id) continue;
+      if (!isUuidBucket && !Number.isNaN(userCreatedAtMs) && (typeof ts !== 'number' || ts < userCreatedAtMs)) {
+        continue;
+      }
+      ids.add(id);
     }
   }
   return Array.from(ids);
@@ -6913,6 +7134,8 @@ async function pruneExpiredPendingNotificationsServer(expired: {
     const now = Date.now();
     const dirtyUsers: string[] = [];
     for (const [uKey, list] of Object.entries(store.itemsByUser)) {
+      const cleanUKey = String(uKey || '').trim().toLowerCase().replace(/^@+/, '');
+      if (revokedDeletedUserIds.has(cleanUKey) || purgedUserIds.has(cleanUKey)) continue;
       if (!Array.isArray(list) || list.length === 0) continue;
       const nextList = list.filter((item) => {
         if (!item) return false;
@@ -11511,6 +11734,7 @@ app.post(['/api/test/reset', '/test/reset'], async (req, res) => {
       clearSplitDir(NOTIFICATIONS_SPLIT_DIR);
       persistedFriendRequestHashes.clear();
       persistedNotificationHashes.clear();
+      notificationsMigratedFromLegacy = false;
       if (!isTest) {
         await saveFriendRequests([]);
         await saveFriendQuotas();
@@ -14201,17 +14425,16 @@ app.post(['/api/auth/register-init', '/auth/register-init'], async (req, res) =>
         modifiedPrevUsers.push(u);
       }
     }
+    purgedUserIds.delete(cleanEmail);
+    if (canonEmail) purgedUserIds.delete(canonEmail);
+    const regNotifPurgeKeys = Array.from(
+      new Set([newUser.id, newUser.username, cleanEmail, canonEmail, ...zombieNotifKeys].filter(Boolean))
+    );
     await Promise.all([
       saveUserRecord(newUser),
       ...modifiedPrevUsers.map((u) => saveUserRecord(u)),
       removeRetiredEmail(cleanEmail),
-      purgeNotificationKeysEverywhere([
-        newUser.id,
-        newUser.username,
-        cleanEmail,
-        canonEmail,
-        ...zombieNotifKeys,
-      ].filter(Boolean)),
+      withUserLocks(regNotifPurgeKeys, () => purgeNotificationKeysEverywhere(regNotifPurgeKeys)),
     ]);
 
     // Synchronize newly created user with Firestore cloud database immediately
@@ -14879,14 +15102,14 @@ app.post(['/api/auth/register-verify', '/auth/register-verify', '/api/auth/verif
     registerOriginDeviceOnUser(newUser, regThreat);
     const { token: regToken } = createUserSession(newUser, res, req);
 
+    purgedUserIds.delete(cleanPendingEmail);
+    if (canonEmail) purgedUserIds.delete(canonEmail);
+    const verifyNotifPurgeKeys = Array.from(
+      new Set([newUser.id, newUser.username, cleanPendingEmail, canonEmail].filter(Boolean))
+    );
     await Promise.all([
       saveUserRecord(newUser),
-      purgeNotificationKeysEverywhere([
-        newUser.id,
-        newUser.username,
-        cleanPendingEmail,
-        canonEmail,
-      ].filter(Boolean)),
+      withUserLocks(verifyNotifPurgeKeys, () => purgeNotificationKeysEverywhere(verifyNotifPurgeKeys)),
     ]);
     pendingRegistrations.delete(cleanEmail);
     await deleteStoredPendingRegistration(cleanEmail);
@@ -18529,149 +18752,159 @@ app.post(['/api/auth/delete-account', '/auth/delete-account'], async (req, res) 
       const notifOwnerKeySet = new Set(
         notifOwnerKeys.map((k) => String(k).trim().toLowerCase().replace(/^@+/, '')).filter(Boolean)
       );
-      const nStore = await getUserNotificationsBucket(Array.from(new Set([...delLedgerKeys, ...notifOwnerKeys])));
-      const dirtyNotifKeys = new Set<string>();
-      await purgeNotificationKeysEverywhere(notifOwnerKeys);
-      const scrubNotifText = (val: any): string => {
-        let out = String(val || '');
-        for (const u of ownerInfo.ownerUsernames) {
-          if (!u) continue;
-          const esc = u.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-          out = out.replace(new RegExp(`@${esc}(?![a-zA-Z0-9_])`, 'gi'), deletedLabelAr);
-          if (u.length >= 3) {
-            out = out.replace(new RegExp(`(?<![a-zA-Z0-9_@.])${esc}(?![a-zA-Z0-9_])`, 'gi'), deletedLabelAr);
+      await withUserLocks(Array.from(notifOwnerKeySet), async () => {
+        const nStore = await getUserNotificationsBucket(Array.from(new Set([...delLedgerKeys, ...notifOwnerKeys])));
+        await purgeNotificationKeysEverywhere(notifOwnerKeys);
+        const dirtyNotifKeys = new Set<string>();
+        const scrubNotifText = (val: any): string => {
+          let out = String(val || '');
+          for (const u of ownerInfo.ownerUsernames) {
+            if (!u) continue;
+            const esc = u.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+            out = out.replace(new RegExp(`@${esc}(?![a-zA-Z0-9_])`, 'gi'), deletedLabelAr);
+            if (u.length >= 3) {
+              out = out.replace(new RegExp(`(?<![a-zA-Z0-9_@.])${esc}(?![a-zA-Z0-9_])`, 'gi'), deletedLabelAr);
+            }
           }
-        }
-        return out;
-      };
-      const textContainsDeletedUser = (val: any): boolean => {
-        const str = String(val || '');
-        if (!str) return false;
-        for (const u of ownerInfo.ownerUsernames) {
-          if (!u) continue;
-          const esc = u.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-          if (new RegExp(`@${esc}(?![a-zA-Z0-9_])`, 'i').test(str)) return true;
-          if (u.length >= 3 && new RegExp(`(?<![a-zA-Z0-9_@.])${esc}(?![a-zA-Z0-9_])`, 'i').test(str)) return true;
-        }
-        return false;
-      };
-      for (const [peerStoreKey, list] of Object.entries(nStore.itemsByUser)) {
-        const cleanPeerStoreKey = String(peerStoreKey || '').trim().toLowerCase().replace(/^@+/, '');
-        if (!cleanPeerStoreKey || notifOwnerKeySet.has(cleanPeerStoreKey)) continue;
-        if (!Array.isArray(list)) continue;
-        const nextList: ServerStoredNotification[] = [];
-        for (const n of list) {
-          if (!n) continue;
-          const metaAny: any = n.meta || {};
-          const metaUserCandidates = [
-            metaAny.counterUsername,
-            metaAny.contactName,
-            metaAny.senderUsername,
-            metaAny.targetUsername,
-            metaAny.actorUsername,
-            metaAny.payerUsername,
-            metaAny.recipientUsername,
-            metaAny.proposerUsername,
-            metaAny.respondedBy,
-            metaAny.modifiedBy,
-            metaAny.requestedBy,
-            metaAny.extendedBy,
-            metaAny.recordedBy,
-            metaAny.confirmedBy,
-            metaAny.rejectedBy,
-            metaAny.canceledBy,
-          ]
-            .map((v) => sanitizeUsername(v || ''))
-            .filter(Boolean);
-          const metaIdCandidates = [
-            metaAny.counterUserId,
-            metaAny.senderUserId,
-            metaAny.targetUserId,
-            metaAny.peerUserId,
-            metaAny.userId,
-            metaAny.proposerUserId,
-            metaAny.responderUserId,
-            metaAny.payerUserId,
-            metaAny.recipientUserId,
-          ]
-            .map((v) => String(v || '').trim().toLowerCase())
-            .filter(Boolean);
-          const idLow = typeof n.id === 'string' ? n.id.toLowerCase() : '';
-          const idMentionsDeletedUser =
-            Boolean(idLow) &&
-            (Array.from(ownerInfo.ownerUsernames).some((u) => u && idLow.includes(u)) ||
-              Array.from(ownerInfo.ownerIds).some((uid) => uid && idLow.includes(uid)) ||
-              removedPendingFreqNotifIds.has(idLow));
-          const matchesDeletedPeer =
-            idMentionsDeletedUser ||
-            metaUserCandidates.some((u) => ownerInfo.ownerUsernames.has(u)) ||
-            metaIdCandidates.some((id) => ownerInfo.ownerIds.has(id)) ||
-            textContainsDeletedUser(n.message) ||
-            textContainsDeletedUser(n.title) ||
-            textContainsDeletedUser(metaAny.reason) ||
-            textContainsDeletedUser(metaAny.note);
-          if (matchesDeletedPeer) {
-            const isMatchingFreqLegacyId = Boolean(idLow && idLow.startsWith('req_') && removedPendingFreqNotifIds.has(`freq_${idLow.slice(4)}`));
-            if (n.type === 'FRIEND_REQUEST_RECEIVED' || (idLow && removedPendingFreqNotifIds.has(idLow)) || isMatchingFreqLegacyId) {
-              if (typeof n.id === 'string' && n.id) {
-                if (!nStore.deletedIdsByUser[peerStoreKey]) nStore.deletedIdsByUser[peerStoreKey] = {};
-                nStore.deletedIdsByUser[peerStoreKey][n.id] = Date.now();
-              }
-              dirtyNotifKeys.add(peerStoreKey);
+          return out;
+        };
+        const textContainsDeletedUser = (val: any): boolean => {
+          const str = String(val || '');
+          if (!str) return false;
+          for (const u of ownerInfo.ownerUsernames) {
+            if (!u) continue;
+            const esc = u.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+            if (new RegExp(`@${esc}(?![a-zA-Z0-9_])`, 'i').test(str)) return true;
+            if (u.length >= 3 && new RegExp(`(?<![a-zA-Z0-9_@.])${esc}(?![a-zA-Z0-9_])`, 'i').test(str)) return true;
+          }
+          return false;
+        };
+        for (const [peerStoreKey, list] of Object.entries(nStore.itemsByUser)) {
+          const cleanPeerStoreKey = String(peerStoreKey || '').trim().toLowerCase().replace(/^@+/, '');
+          if (!cleanPeerStoreKey || notifOwnerKeySet.has(cleanPeerStoreKey)) continue;
+          if (!Array.isArray(list)) continue;
+          const nextList: ServerStoredNotification[] = [];
+          let removedOwnedItem = false;
+          for (const n of list) {
+            if (!n) continue;
+            if (n.ownerUserId && ownerInfo.ownerIds.has(String(n.ownerUserId).trim().toLowerCase())) {
+              removedOwnedItem = true;
               continue;
             }
-            if (typeof n.id === 'string' && idMentionsDeletedUser) {
-              if (!nStore.deletedIdsByUser[peerStoreKey]) nStore.deletedIdsByUser[peerStoreKey] = {};
-              nStore.deletedIdsByUser[peerStoreKey][n.id] = Date.now();
-              n.id = `notif_scrubbed_${crypto.randomBytes(6).toString('hex')}`;
+            const metaAny: any = n.meta || {};
+            const metaUserCandidates = [
+              metaAny.counterUsername,
+              metaAny.contactName,
+              metaAny.senderUsername,
+              metaAny.targetUsername,
+              metaAny.actorUsername,
+              metaAny.payerUsername,
+              metaAny.recipientUsername,
+              metaAny.proposerUsername,
+              metaAny.respondedBy,
+              metaAny.modifiedBy,
+              metaAny.requestedBy,
+              metaAny.extendedBy,
+              metaAny.recordedBy,
+              metaAny.confirmedBy,
+              metaAny.rejectedBy,
+              metaAny.canceledBy,
+            ]
+              .map((v) => sanitizeUsername(v || ''))
+              .filter(Boolean);
+            const metaIdCandidates = [
+              metaAny.counterUserId,
+              metaAny.senderUserId,
+              metaAny.targetUserId,
+              metaAny.peerUserId,
+              metaAny.userId,
+              metaAny.proposerUserId,
+              metaAny.responderUserId,
+              metaAny.payerUserId,
+              metaAny.recipientUserId,
+            ]
+              .map((v) => String(v || '').trim().toLowerCase())
+              .filter(Boolean);
+            const idLow = typeof n.id === 'string' ? n.id.toLowerCase() : '';
+            const idMentionsDeletedUser =
+              Boolean(idLow) &&
+              (Array.from(ownerInfo.ownerUsernames).some((u) => u && idLow.includes(u)) ||
+                Array.from(ownerInfo.ownerIds).some((uid) => uid && idLow.includes(uid)) ||
+                removedPendingFreqNotifIds.has(idLow));
+            const matchesDeletedPeer =
+              idMentionsDeletedUser ||
+              metaUserCandidates.some((u) => ownerInfo.ownerUsernames.has(u)) ||
+              metaIdCandidates.some((id) => ownerInfo.ownerIds.has(id)) ||
+              textContainsDeletedUser(n.message) ||
+              textContainsDeletedUser(n.title) ||
+              textContainsDeletedUser(metaAny.reason) ||
+              textContainsDeletedUser(metaAny.note);
+            if (matchesDeletedPeer) {
+              const isMatchingFreqLegacyId = Boolean(idLow && idLow.startsWith('req_') && removedPendingFreqNotifIds.has(`freq_${idLow.slice(4)}`));
+              if (n.type === 'FRIEND_REQUEST_RECEIVED' || (idLow && removedPendingFreqNotifIds.has(idLow)) || isMatchingFreqLegacyId) {
+                if (typeof n.id === 'string' && n.id) {
+                  if (!nStore.deletedIdsByUser[peerStoreKey]) nStore.deletedIdsByUser[peerStoreKey] = {};
+                  nStore.deletedIdsByUser[peerStoreKey][n.id] = Date.now();
+                }
+                dirtyNotifKeys.add(peerStoreKey);
+                continue;
+              }
+              if (typeof n.id === 'string' && idMentionsDeletedUser) {
+                if (!nStore.deletedIdsByUser[peerStoreKey]) nStore.deletedIdsByUser[peerStoreKey] = {};
+                nStore.deletedIdsByUser[peerStoreKey][n.id] = Date.now();
+                n.id = `notif_scrubbed_${crypto.randomBytes(6).toString('hex')}`;
+              }
+              if (typeof n.message === 'string') n.message = scrubNotifText(n.message);
+              if (typeof n.title === 'string') n.title = scrubNotifText(n.title);
+              if (n.meta) {
+                delete n.meta.counterUsername;
+                delete (n.meta as any).senderUsername;
+                delete (n.meta as any).targetUsername;
+                delete (n.meta as any).actorUsername;
+                delete (n.meta as any).payerUsername;
+                delete (n.meta as any).recipientUsername;
+                delete (n.meta as any).proposerUsername;
+                delete (n.meta as any).respondedBy;
+                delete (n.meta as any).modifiedBy;
+                delete (n.meta as any).requestedBy;
+                delete (n.meta as any).extendedBy;
+                delete (n.meta as any).recordedBy;
+                delete (n.meta as any).confirmedBy;
+                delete (n.meta as any).rejectedBy;
+                delete (n.meta as any).canceledBy;
+                delete (n.meta as any).counterUserId;
+                delete (n.meta as any).senderUserId;
+                delete (n.meta as any).targetUserId;
+                delete (n.meta as any).peerUserId;
+                delete (n.meta as any).proposerUserId;
+                delete (n.meta as any).responderUserId;
+                delete (n.meta as any).payerUserId;
+                delete (n.meta as any).recipientUserId;
+                if (n.meta.userId && ownerInfo.ownerIds.has(String(n.meta.userId).trim().toLowerCase())) {
+                  delete (n.meta as any).userId;
+                }
+                if (typeof (n.meta as any).reason === 'string') {
+                  (n.meta as any).reason = scrubNotifText((n.meta as any).reason);
+                }
+                if (typeof (n.meta as any).note === 'string') {
+                  (n.meta as any).note = scrubNotifText((n.meta as any).note);
+                }
+                n.meta.contactName = deletedLabelAr;
+                (n.meta as any).isDeletedPeerSnapshot = true;
+              }
+              dirtyNotifKeys.add(peerStoreKey);
             }
-            if (typeof n.message === 'string') n.message = scrubNotifText(n.message);
-            if (typeof n.title === 'string') n.title = scrubNotifText(n.title);
-            if (n.meta) {
-              delete n.meta.counterUsername;
-              delete (n.meta as any).senderUsername;
-              delete (n.meta as any).targetUsername;
-              delete (n.meta as any).actorUsername;
-              delete (n.meta as any).payerUsername;
-              delete (n.meta as any).recipientUsername;
-              delete (n.meta as any).proposerUsername;
-              delete (n.meta as any).respondedBy;
-              delete (n.meta as any).modifiedBy;
-              delete (n.meta as any).requestedBy;
-              delete (n.meta as any).extendedBy;
-              delete (n.meta as any).recordedBy;
-              delete (n.meta as any).confirmedBy;
-              delete (n.meta as any).rejectedBy;
-              delete (n.meta as any).canceledBy;
-              delete (n.meta as any).counterUserId;
-              delete (n.meta as any).senderUserId;
-              delete (n.meta as any).targetUserId;
-              delete (n.meta as any).peerUserId;
-              delete (n.meta as any).proposerUserId;
-              delete (n.meta as any).responderUserId;
-              delete (n.meta as any).payerUserId;
-              delete (n.meta as any).recipientUserId;
-              if (n.meta.userId && ownerInfo.ownerIds.has(String(n.meta.userId).trim().toLowerCase())) {
-                delete (n.meta as any).userId;
-              }
-              if (typeof (n.meta as any).reason === 'string') {
-                (n.meta as any).reason = scrubNotifText((n.meta as any).reason);
-              }
-              if (typeof (n.meta as any).note === 'string') {
-                (n.meta as any).note = scrubNotifText((n.meta as any).note);
-              }
-              n.meta.contactName = deletedLabelAr;
-              (n.meta as any).isDeletedPeerSnapshot = true;
-            }
+            nextList.push(n);
+          }
+          if (removedOwnedItem) {
             dirtyNotifKeys.add(peerStoreKey);
           }
-          nextList.push(n);
+          nStore.itemsByUser[peerStoreKey] = nextList;
         }
-        nStore.itemsByUser[peerStoreKey] = nextList;
-      }
-      if (dirtyNotifKeys.size > 0) {
-        await saveNotificationsStore(nStore, Array.from(dirtyNotifKeys));
-      }
+        if (dirtyNotifKeys.size > 0) {
+          await saveNotificationsStore(nStore, Array.from(dirtyNotifKeys));
+        }
+      });
     } catch {}
 
     // Also remove from split pending registrations
@@ -18779,6 +19012,7 @@ app.post(['/api/auth/delete-all-accounts', '/auth/delete-all-accounts', '/api/ad
     persistedNotificationHashes.clear();
     splitUsersMigrated = true;
     splitLedgersMigrated = true;
+    notificationsMigratedFromLegacy = true;
     memoryRetiredEmails = new Map();
     memoryFriendRequests = [];
     memoryUserFriendQuotas.clear();
@@ -23920,12 +24154,20 @@ app.post(['/api/notifications/read', '/notifications/read'], async (req, res) =>
     if (!(await canActForUser(auth.authUser, String(userId || username))) || (username && !(await canActForUser(auth.authUser, String(username))))) {
       return res.status(403).json({ success: false, error: 'Forbidden' });
     }
+    const matchedUser = resolveActiveNotificationUser(username, userId);
+    const cleanMatchedId = matchedUser?.id
+      ? String(matchedUser.id).trim().toLowerCase()
+      : String(userId || auth.authUser?.id || '').trim().toLowerCase();
     return await withUserLocks(keys, async () => {
       const store = await getUserNotificationsBucket(keys);
       let changed = false;
       for (const uKey of keys) {
         const list = store.itemsByUser[uKey] || [];
         for (const item of list) {
+          if (!item) continue;
+          if (item.ownerUserId && cleanMatchedId && String(item.ownerUserId).trim().toLowerCase() !== cleanMatchedId) {
+            continue;
+          }
           if (markAll || (notificationId && item.id === notificationId)) {
             if (!item.read) {
               item.read = true;
@@ -23954,24 +24196,46 @@ app.post(['/api/notifications/delete', '/notifications/delete'], async (req, res
     if (!(await canActForUser(auth.authUser, String(userId || username))) || (username && !(await canActForUser(auth.authUser, String(username))))) {
       return res.status(403).json({ success: false, error: 'Forbidden' });
     }
+    const matchedUser = resolveActiveNotificationUser(username, userId);
+    const cleanMatchedId = matchedUser?.id
+      ? String(matchedUser.id).trim().toLowerCase()
+      : String(userId || auth.authUser?.id || '').trim().toLowerCase();
+    const userCreatedAtMs = matchedUser?.createdAt ? new Date(matchedUser.createdAt).getTime() : NaN;
     return await withUserLocks(keys, async () => {
       const store = await getUserNotificationsBucket(keys);
       const now = Date.now();
+      const dirtyKeys = new Set<string>(keys);
+      const tombstoneBucketKey = cleanMatchedId || keys[0];
+      if (!store.deletedIdsByUser[tombstoneBucketKey]) store.deletedIdsByUser[tombstoneBucketKey] = {};
+      dirtyKeys.add(tombstoneBucketKey);
+
       for (const uKey of keys) {
-        if (!store.deletedIdsByUser[uKey]) store.deletedIdsByUser[uKey] = {};
         const currentList = store.itemsByUser[uKey] || [];
+        const isItemOwnedByMe = (item: ServerStoredNotification): boolean => {
+          if (!item) return false;
+          if (item.ownerUserId && cleanMatchedId) {
+            return String(item.ownerUserId).trim().toLowerCase() === cleanMatchedId;
+          }
+          if (uKey !== cleanMatchedId && !Number.isNaN(userCreatedAtMs)) {
+            const ts = new Date(item.createdAt).getTime();
+            if (!isNaN(ts) && ts < userCreatedAtMs) return false;
+          }
+          return true;
+        };
 
         if (clearAll) {
           for (const item of currentList) {
-            if (item?.id) store.deletedIdsByUser[uKey][item.id] = now;
+            if (item?.id && isItemOwnedByMe(item)) {
+              store.deletedIdsByUser[tombstoneBucketKey][item.id] = now;
+            }
           }
-          store.itemsByUser[uKey] = [];
+          store.itemsByUser[uKey] = currentList.filter((item) => !isItemOwnedByMe(item));
         } else if (notificationId) {
-          store.deletedIdsByUser[uKey][String(notificationId)] = now;
-          store.itemsByUser[uKey] = currentList.filter((item) => item.id !== notificationId);
+          store.deletedIdsByUser[tombstoneBucketKey][String(notificationId)] = now;
+          store.itemsByUser[uKey] = currentList.filter((item) => !(item.id === notificationId && isItemOwnedByMe(item)));
         }
       }
-      await saveNotificationsStore(store, keys);
+      await saveNotificationsStore(store, Array.from(dirtyKeys));
       return res.json({ success: true });
     });
   } catch (err: any) {

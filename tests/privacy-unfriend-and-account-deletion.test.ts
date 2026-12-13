@@ -4484,6 +4484,460 @@ describe('Comprehensive Verification: Privacy UUIDv4 IDs, Mutual Unfriend, Local
       );
       expect(notificationService.getNotifications(acc2.id)).toHaveLength(0);
     });
+
+    it('6.13 Blocks post/concurrent notification pushes to deleted account, isolates old deletedIds tombstones, and allows clean login after re-registration', async () => {
+      const ts = Date.now() + 1;
+      const sameUser = `nrace_${ts}`;
+      const sameGmail = `nrace.${ts}@gmail.com`;
+      const pass1 = 'RacePassOne#91!';
+      const pass2 = 'RacePassTwo#82!';
+
+      const { user: acc1, token: tok1 } = await registerAndVerifyUser(sameUser, sameGmail, pass1, 'Race One');
+
+      await pushServerNotification(acc1.username, {
+        id: `notif_reuse_id_${ts}`,
+        type: 'DEBT_REMINDER_RECEIVED',
+        title: 'تذكير قديم',
+        message: 'إشعار سيتم حذفه من الحساب الأول',
+      });
+
+      // Delete that notification on acc1 to create a server deletedIds tombstone before deleting acc1
+      const delNotifRes = await request(app)
+        .post('/api/notifications/delete')
+        .set('Authorization', `Bearer ${tok1}`)
+        .send({ username: acc1.username, userId: acc1.id, notificationId: `notif_reuse_id_${ts}` });
+      expect(delNotifRes.status).toBe(200);
+
+      // Push another unread notification on acc1 before deleting
+      await pushServerNotification(acc1.username, {
+        id: `notif_before_del_${ts}`,
+        type: 'TRANSACTION_CONFIRMED',
+        title: 'إشعار قبل الحذف',
+        message: 'لا يجب أن يظهر بعد إعادة التسجيل',
+      });
+
+      const delOtpReq = await request(app)
+        .post('/api/auth/delete-account/request-otp')
+        .set('Authorization', `Bearer ${tok1}`)
+        .set('x-bypass-cooldown', 'true')
+        .send({ userId: acc1.id, password: pass1 });
+      expect(delOtpReq.status).toBe(200);
+      const delOtpRes = await request(app).get(`/api/test/get-otp?email=${encodeURIComponent(sameGmail)}`);
+      expect(delOtpRes.status).toBe(200);
+
+      // Race account deletion against concurrent pushServerNotification calls targeting the deleted username & id
+      const [delRes] = await Promise.all([
+        request(app)
+          .post('/api/auth/delete-account')
+          .set('Authorization', `Bearer ${tok1}`)
+          .send({
+            userId: acc1.id,
+            email: sameGmail,
+            username: sameUser,
+            password: pass1,
+            otp: delOtpRes.body.otp,
+            secureDelete: true,
+          }),
+        pushServerNotification(sameUser, {
+          id: `notif_race_user_${ts}`,
+          type: 'DEBT_REMINDER_RECEIVED',
+          title: 'إشعار متزامن مع الحذف',
+          message: 'يجب تجاهله أو عزله تماماً',
+        }),
+        pushServerNotification(acc1.id, {
+          id: `notif_race_uid_${ts}`,
+          type: 'DEBT_REMINDER_RECEIVED',
+          title: 'إشعار متزامن على المعرف',
+          message: 'يجب تجاهله تماماً',
+        }),
+      ]);
+      expect(delRes.status).toBe(200);
+      expect(delRes.body.success).toBe(true);
+
+      // Late push after deletion must also be ignored
+      await pushServerNotification(sameUser, {
+        id: `notif_after_del_${ts}`,
+        type: 'DEBT_REMINDER_RECEIVED',
+        title: 'إشعار متأخر بعد الحذف',
+        message: 'لا يجب تخزينه',
+      });
+
+      // Re-register with the exact same email & username
+      const { user: acc2, token: tok2 } = await registerAndVerifyUser(sameUser, sameGmail, pass2, 'Race Two');
+      expect(acc2.id).not.toBe(acc1.id);
+
+      const fetchAcc2 = await request(app)
+        .get(`/api/notifications?username=${encodeURIComponent(acc2.username)}&userId=${encodeURIComponent(acc2.id)}`)
+        .set('Authorization', `Bearer ${tok2}`);
+      expect(fetchAcc2.status).toBe(200);
+      expect(fetchAcc2.body.notifications || []).toHaveLength(0);
+      expect(fetchAcc2.body.deletedIds || []).toHaveLength(0);
+
+      // Re-using the same deterministic notification ID on the brand-new acc2 must NOT be suppressed by acc1's old tombstone
+      await pushServerNotification(acc2.username, {
+        id: `notif_reuse_id_${ts}`,
+        type: 'DEBT_REMINDER_RECEIVED',
+        title: 'تذكير جديد للحساب الجديد',
+        message: 'يجب أن يصل للحساب الجديد بشكل سليم',
+      });
+      const fetchAcc2AfterNewPush = await request(app)
+        .get(`/api/notifications?username=${encodeURIComponent(acc2.username)}&userId=${encodeURIComponent(acc2.id)}`)
+        .set('Authorization', `Bearer ${tok2}`);
+      expect(fetchAcc2AfterNewPush.status).toBe(200);
+      expect((fetchAcc2AfterNewPush.body.notifications || []).map((n: any) => n.id)).toEqual([`notif_reuse_id_${ts}`]);
+      expect((fetchAcc2AfterNewPush.body.notifications || [])[0].ownerUserId).toBe(acc2.id);
+
+      // Verify re-registered account can also log in normally with its new password
+      const loginAcc2 = await request(app)
+        .post('/api/auth/login')
+        .set('x-bypass-cooldown', 'true')
+        .send({ identifier: sameGmail, password: pass2 });
+      expect(loginAcc2.status).toBe(200);
+      expect(loginAcc2.body.success).toBe(true);
+      expect(loginAcc2.body.user?.id).toBe(acc2.id);
+    });
+
+    it('6.14 Client notificationService filters out mismatched ownerUserId and pre-registration untagged notifications on merge', () => {
+      const nowMs = Date.now();
+      const acc1Id = `usr_old_${nowMs}`;
+      const acc2Id = `usr_new_${nowMs}`;
+      const acc2CreatedAt = new Date(nowMs).toISOString();
+
+      notificationService.clearAccountNotifications(acc2Id);
+      notificationService.clearAccountNotifications('@ReusedUser');
+
+      notificationService.mergeServerNotifications(
+        [
+          {
+            id: `old_owned_${nowMs}`,
+            type: 'DEBT_REMINDER_RECEIVED',
+            title: 'Old Owned',
+            message: 'Belongs to deleted acc1',
+            createdAt: new Date(nowMs + 1000).toISOString(),
+            read: false,
+            ownerUserId: acc1Id,
+          },
+          {
+            id: `old_untagged_${nowMs}`,
+            type: 'TRANSACTION_CONFIRMED',
+            title: 'Old Untagged',
+            message: 'Created before acc2 registration',
+            createdAt: new Date(nowMs - 60_000).toISOString(),
+            read: false,
+          },
+          {
+            id: `valid_new_${nowMs}`,
+            type: 'FRIEND_REQUEST_RECEIVED',
+            title: 'New Valid',
+            message: 'Belongs to acc2',
+            createdAt: new Date(nowMs + 500).toISOString(),
+            read: false,
+            ownerUserId: acc2Id,
+          },
+        ],
+        acc2Id,
+        [],
+        { ownerUserId: acc2Id, minCreatedAt: acc2CreatedAt }
+      );
+
+      const merged = notificationService.getNotifications(acc2Id);
+      expect(merged.map((n) => n.id)).toEqual([`valid_new_${nowMs}`]);
+    });
+
+    it('6.15 Same Gmail ONLY + DIFFERENT username after deletion: 0 old server/client notifications, 0 deletedIds, and clean login', async () => {
+      const ts = Date.now() + 2;
+      const sameGmail = `samegmail.only.${ts}@gmail.com`;
+      const user1 = `sg_first_${ts}`;
+      const user2 = `sg_second_${ts}`;
+      const pass1 = 'SameGmailOne#91!';
+      const pass2 = 'SameGmailTwo#82!';
+
+      const { user: acc1, token: tok1 } = await registerAndVerifyUser(user1, sameGmail, pass1, 'Same Gmail One');
+      await pushServerNotification(acc1.username, {
+        id: `notif_sg_tomb_${ts}`,
+        type: 'DEBT_REMINDER_RECEIVED',
+        title: 'تذكير محذوف',
+        message: 'سيتم حذفه قبل حذف الحساب',
+      });
+      await request(app)
+        .post('/api/notifications/delete')
+        .set('Authorization', `Bearer ${tok1}`)
+        .send({ username: acc1.username, userId: acc1.id, notificationId: `notif_sg_tomb_${ts}` });
+
+      await pushServerNotification(acc1.id, {
+        id: `notif_sg_old_${ts}`,
+        type: 'TRANSACTION_CONFIRMED',
+        title: 'إشعار نفس الجيميل القديم',
+        message: 'لا يجب أن يظهر عند إعادة التسجيل بنفس الجيميل واسم مستخدم جديد',
+      });
+
+      const beforeDel = await request(app)
+        .get(`/api/notifications?username=${encodeURIComponent(acc1.username)}&userId=${encodeURIComponent(acc1.id)}`)
+        .set('Authorization', `Bearer ${tok1}`);
+      expect(beforeDel.status).toBe(200);
+      expect((beforeDel.body.notifications || []).length).toBeGreaterThanOrEqual(1);
+      notificationService.mergeServerNotifications(beforeDel.body.notifications, acc1.id, beforeDel.body.deletedIds);
+      expect(notificationService.getNotifications(acc1.id).length).toBeGreaterThanOrEqual(1);
+
+      const otpReq = await request(app)
+        .post('/api/auth/delete-account/request-otp')
+        .set('Authorization', `Bearer ${tok1}`)
+        .set('x-bypass-cooldown', 'true')
+        .send({ userId: acc1.id, password: pass1 });
+      expect(otpReq.status).toBe(200);
+      const otpRes = await request(app).get(`/api/test/get-otp?email=${encodeURIComponent(sameGmail)}`);
+      expect(otpRes.status).toBe(200);
+
+      const delRes = await request(app)
+        .post('/api/auth/delete-account')
+        .set('Authorization', `Bearer ${tok1}`)
+        .send({ userId: acc1.id, email: sameGmail, username: user1, password: pass1, otp: otpRes.body.otp, secureDelete: true });
+      expect(delRes.status).toBe(200);
+      notificationService.clearAccountNotifications(acc1.id);
+      notificationService.clearAccountNotifications(acc1.username);
+
+      // Re-register with the EXACT SAME Gmail and a BRAND-NEW username
+      const { user: acc2, token: tok2 } = await registerAndVerifyUser(user2, sameGmail, pass2, 'Same Gmail Two');
+      expect(acc2.id).not.toBe(acc1.id);
+      expect(acc2.username).toBe(user2);
+
+      const afterRes = await request(app)
+        .get(`/api/notifications?username=${encodeURIComponent(acc2.username)}&userId=${encodeURIComponent(acc2.id)}`)
+        .set('Authorization', `Bearer ${tok2}`);
+      expect(afterRes.status).toBe(200);
+      expect(afterRes.body.notifications || []).toHaveLength(0);
+      expect(afterRes.body.deletedIds || []).toHaveLength(0);
+
+      notificationService.mergeServerNotifications(afterRes.body.notifications || [], acc2.id, afterRes.body.deletedIds || [], {
+        ownerUserId: acc2.id,
+        minCreatedAt: acc2.createdAt,
+      });
+      expect(notificationService.getNotifications(acc2.id)).toHaveLength(0);
+
+      // Same deterministic ID pushed to acc2 works cleanly and login works cleanly
+      await pushServerNotification(acc2.username, {
+        id: `notif_sg_tomb_${ts}`,
+        type: 'DEBT_REMINDER_RECEIVED',
+        title: 'تذكير جديد',
+        message: 'إشعار جديد بعد التسجيل بنفس الجيميل',
+      });
+      const afterNewPush = await request(app)
+        .get(`/api/notifications?username=${encodeURIComponent(acc2.username)}&userId=${encodeURIComponent(acc2.id)}`)
+        .set('Authorization', `Bearer ${tok2}`);
+      expect((afterNewPush.body.notifications || []).map((n: any) => n.id)).toEqual([`notif_sg_tomb_${ts}`]);
+
+      const login2 = await request(app).post('/api/auth/login').set('x-bypass-cooldown', 'true').send({ identifier: sameGmail, password: pass2 });
+      expect(login2.status).toBe(200);
+      expect(login2.body.user?.id).toBe(acc2.id);
+    });
+
+    it('6.16 Same USERNAME ONLY + DIFFERENT Gmail after deletion: 0 old server/client notifications, 0 deletedIds, and clean login', async () => {
+      const ts = Date.now() + 3;
+      const sameUser = `su_shared_${ts}`;
+      const gmail1 = `su.first.${ts}@gmail.com`;
+      const gmail2 = `su.second.${ts}@gmail.com`;
+      const pass1 = 'SameUserOne#91!';
+      const pass2 = 'SameUserTwo#82!';
+
+      const { user: acc1, token: tok1 } = await registerAndVerifyUser(sameUser, gmail1, pass1, 'Same User One');
+      await pushServerNotification(acc1.username, {
+        id: `notif_su_tomb_${ts}`,
+        type: 'DEBT_REMINDER_RECEIVED',
+        title: 'تذكير سيُحذف',
+        message: 'لا يجب أن يمنع الإشعار بنفس المعرف في الحساب الجديد',
+      });
+      await request(app)
+        .post('/api/notifications/delete')
+        .set('Authorization', `Bearer ${tok1}`)
+        .send({ username: acc1.username, userId: acc1.id, notificationId: `notif_su_tomb_${ts}` });
+
+      await pushServerNotification(acc1.username, {
+        id: `notif_su_old_${ts}`,
+        type: 'TRANSACTION_CONFIRMED',
+        title: 'إشعار نفس اسم المستخدم القديم',
+        message: 'لا يجب أن يتسرب إلى الحساب الجديد بجيميل آخر',
+      });
+
+      const otpReq = await request(app)
+        .post('/api/auth/delete-account/request-otp')
+        .set('Authorization', `Bearer ${tok1}`)
+        .set('x-bypass-cooldown', 'true')
+        .send({ userId: acc1.id, password: pass1 });
+      expect(otpReq.status).toBe(200);
+      const otpRes = await request(app).get(`/api/test/get-otp?email=${encodeURIComponent(gmail1)}`);
+      expect(otpRes.status).toBe(200);
+
+      const delRes = await request(app)
+        .post('/api/auth/delete-account')
+        .set('Authorization', `Bearer ${tok1}`)
+        .send({ userId: acc1.id, email: gmail1, username: sameUser, password: pass1, otp: otpRes.body.otp, secureDelete: true });
+      expect(delRes.status).toBe(200);
+      notificationService.clearAccountNotifications(acc1.id);
+      notificationService.clearAccountNotifications(acc1.username);
+
+      // Re-register with the EXACT SAME username and a BRAND-NEW Gmail
+      const { user: acc2, token: tok2 } = await registerAndVerifyUser(sameUser, gmail2, pass2, 'Same User Two');
+      expect(acc2.id).not.toBe(acc1.id);
+      expect(acc2.username).toBe(sameUser);
+
+      const afterRes = await request(app)
+        .get(`/api/notifications?username=${encodeURIComponent(acc2.username)}&userId=${encodeURIComponent(acc2.id)}`)
+        .set('Authorization', `Bearer ${tok2}`);
+      expect(afterRes.status).toBe(200);
+      expect(afterRes.body.notifications || []).toHaveLength(0);
+      expect(afterRes.body.deletedIds || []).toHaveLength(0);
+
+      notificationService.mergeServerNotifications(afterRes.body.notifications || [], acc2.id, afterRes.body.deletedIds || [], {
+        ownerUserId: acc2.id,
+        minCreatedAt: acc2.createdAt,
+      });
+      expect(notificationService.getNotifications(acc2.id)).toHaveLength(0);
+
+      await pushServerNotification(acc2.username, {
+        id: `notif_su_tomb_${ts}`,
+        type: 'DEBT_REMINDER_RECEIVED',
+        title: 'تذكير جديد لنفس اسم المستخدم',
+        message: 'يصل للحساب الجديد فقط',
+      });
+      const afterNewPush = await request(app)
+        .get(`/api/notifications?username=${encodeURIComponent(acc2.username)}&userId=${encodeURIComponent(acc2.id)}`)
+        .set('Authorization', `Bearer ${tok2}`);
+      expect((afterNewPush.body.notifications || []).map((n: any) => n.id)).toEqual([`notif_su_tomb_${ts}`]);
+
+      const login2 = await request(app).post('/api/auth/login').set('x-bypass-cooldown', 'true').send({ identifier: sameUser, password: pass2 });
+      expect(login2.status).toBe(200);
+      expect(login2.body.user?.id).toBe(acc2.id);
+    });
+
+    it('6.17 Change Email (oldGmail -> newGmail) -> Accumulate notifications -> Delete -> Re-register with newGmail+sameUser, oldGmail+newUser, and newGmail+anotherUser: 0 old notifications everywhere', async () => {
+      const ts = Date.now() + 4;
+      const uSame = `echg_notif_${ts}`;
+      const uAlt1 = `echg_alt1_${ts}`;
+      const uAlt2 = `echg_alt2_${ts}`;
+      const oldGmail = `echg.notif.old.${ts}@gmail.com`;
+      const newGmail = `echg.notif.new.${ts}@gmail.com`;
+      const pass1 = 'EmailChgNotif1#9!';
+      const pass2 = 'EmailChgNotif2#8!';
+      const pass3 = 'EmailChgNotif3#7!';
+      const pass4 = 'EmailChgNotif4#6!';
+
+      // 1. Register acc1 with oldGmail and push notifications + tombstone BEFORE email change
+      const { user: acc1, token: tok1 } = await registerAndVerifyUser(uSame, oldGmail, pass1, 'Changed Email User');
+      await pushServerNotification(acc1.username, {
+        id: `notif_pre_chg_${ts}`,
+        type: 'TRANSACTION_CONFIRMED',
+        title: 'إشعار قبل تغيير الإيميل',
+        message: 'إشعار قديم قبل تغيير البريد',
+      });
+      await pushServerNotification(acc1.username, {
+        id: `notif_chg_tomb_${ts}`,
+        type: 'DEBT_REMINDER_RECEIVED',
+        title: 'إشعار محذوف قبل التغيير',
+        message: 'سيترك tombstone قبل التغيير',
+      });
+      await request(app)
+        .post('/api/notifications/delete')
+        .set('Authorization', `Bearer ${tok1}`)
+        .send({ username: acc1.username, userId: acc1.id, notificationId: `notif_chg_tomb_${ts}` });
+
+      // 2. Change email oldGmail -> newGmail
+      const chgOtpReq = await request(app)
+        .post('/api/auth/send-email-change-otp')
+        .set('Authorization', `Bearer ${tok1}`)
+        .set('x-bypass-cooldown', 'true')
+        .send({
+          userId: acc1.id,
+          username: acc1.username,
+          currentEmail: oldGmail,
+          newEmail: newGmail,
+          currentPassword: pass1,
+        });
+      expect(chgOtpReq.status).toBe(200);
+      const chgVerify = await request(app)
+        .post('/api/auth/verify-email-change')
+        .set('Authorization', `Bearer ${tok1}`)
+        .send({
+          userId: acc1.id,
+          username: acc1.username,
+          currentEmail: oldGmail,
+          newEmail: newGmail,
+          otp: chgOtpReq.body.code,
+          currentPassword: pass1,
+        });
+      expect(chgVerify.status).toBe(200);
+      expect(chgVerify.body.user.email).toBe(newGmail);
+
+      // Push notification AFTER email change as well + client local alert
+      await pushServerNotification(acc1.username, {
+        id: `notif_post_chg_${ts}`,
+        type: 'DEBT_REMINDER_RECEIVED',
+        title: 'إشعار بعد تغيير الإيميل',
+        message: 'إشعار جديد على البريد المحدث',
+      });
+      notificationService.addNotification({
+        type: 'SECURITY_EMAIL_CHANGED',
+        title: 'تغيير البريد',
+        message: 'تم تغيير البريد',
+        meta: { email: newGmail, oldEmail: oldGmail },
+      }, acc1.id);
+
+      // 3. Delete acc1 (OTP goes only to newGmail)
+      const delOtpReq = await request(app)
+        .post('/api/auth/delete-account/request-otp')
+        .set('Authorization', `Bearer ${tok1}`)
+        .set('x-bypass-cooldown', 'true')
+        .send({ userId: acc1.id, password: pass1 });
+      expect(delOtpReq.status).toBe(200);
+      const delOtpNew = await request(app).get(`/api/test/get-otp?email=${encodeURIComponent(newGmail)}`);
+      expect(delOtpNew.status).toBe(200);
+
+      const delRes1 = await request(app)
+        .post('/api/auth/delete-account')
+        .set('Authorization', `Bearer ${tok1}`)
+        .send({ userId: acc1.id, email: newGmail, username: uSame, password: pass1, otp: delOtpNew.body.otp, secureDelete: true });
+      expect(delRes1.status).toBe(200);
+      notificationService.clearAccountNotifications(acc1.id);
+      notificationService.clearAccountNotifications(acc1.username);
+
+      // Variant A: Re-register with NEW Gmail + SAME username
+      const { user: accA, token: tokA } = await registerAndVerifyUser(uSame, newGmail, pass2, 'Variant A');
+      expect(accA.id).not.toBe(acc1.id);
+      const notifsA = await request(app)
+        .get(`/api/notifications?username=${encodeURIComponent(accA.username)}&userId=${encodeURIComponent(accA.id)}`)
+        .set('Authorization', `Bearer ${tokA}`);
+      expect(notifsA.status).toBe(200);
+      expect(notifsA.body.notifications || []).toHaveLength(0);
+      expect(notifsA.body.deletedIds || []).toHaveLength(0);
+
+      // Delete Variant A so we can test Variant B & Variant C too
+      await request(app).post('/api/auth/delete-account/request-otp').set('Authorization', `Bearer ${tokA}`).set('x-bypass-cooldown', 'true').send({ userId: accA.id, password: pass2 });
+      const delOtpA = await request(app).get(`/api/test/get-otp?email=${encodeURIComponent(newGmail)}`);
+      const delResA = await request(app)
+        .post('/api/auth/delete-account')
+        .set('Authorization', `Bearer ${tokA}`)
+        .send({ userId: accA.id, email: newGmail, username: uSame, password: pass2, otp: delOtpA.body.otp, secureDelete: true });
+      expect(delResA.status).toBe(200);
+
+      // Variant B: Re-register with OLD Gmail + NEW username
+      const { user: accB, token: tokB } = await registerAndVerifyUser(uAlt1, oldGmail, pass3, 'Variant B');
+      expect(accB.id).not.toBe(acc1.id);
+      const notifsB = await request(app)
+        .get(`/api/notifications?username=${encodeURIComponent(accB.username)}&userId=${encodeURIComponent(accB.id)}`)
+        .set('Authorization', `Bearer ${tokB}`);
+      expect(notifsB.status).toBe(200);
+      expect(notifsB.body.notifications || []).toHaveLength(0);
+      expect(notifsB.body.deletedIds || []).toHaveLength(0);
+
+      // Variant C: Re-register with NEW Gmail + DIFFERENT username
+      const { user: accC, token: tokC } = await registerAndVerifyUser(uAlt2, newGmail, pass4, 'Variant C');
+      expect(accC.id).not.toBe(acc1.id);
+      const notifsC = await request(app)
+        .get(`/api/notifications?username=${encodeURIComponent(accC.username)}&userId=${encodeURIComponent(accC.id)}`)
+        .set('Authorization', `Bearer ${tokC}`);
+      expect(notifsC.status).toBe(200);
+      expect(notifsC.body.notifications || []).toHaveLength(0);
+      expect(notifsC.body.deletedIds || []).toHaveLength(0);
+    });
   });
 });
 

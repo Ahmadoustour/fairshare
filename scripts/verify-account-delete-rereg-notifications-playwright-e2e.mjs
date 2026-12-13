@@ -15,6 +15,17 @@
  *      forced logout and purges AccX notifications -> Register/Login AccY (same Gmail & username) on dormant
  *      Device 3 that still holds obsolete AccX localStorage vault & notifications -> Verify AccX vault & notifications
  *      are evicted, AccY's new userId takes over cleanly, and 0 AccX notifications appear before or after reloads.
+ *  - Scenario C (Same Gmail ONLY + Different Username in Chrome UI):
+ *      Register Acc1(u1, sameGmail) -> accumulate notifications & server tombstone -> Delete via UI
+ *      -> Re-register Acc2(u2_diff, sameGmail) via UI -> 0 old notifications, 0 deletedIds, 0 tombstone suppression.
+ *  - Scenario D (Same Username ONLY + Different Gmail in Chrome UI):
+ *      Register Acc1(sameUser, gmail1) -> accumulate notifications & server tombstone -> Delete via UI
+ *      -> Re-register Acc2(sameUser, gmail2_diff) via UI -> 0 old notifications, 0 deletedIds, 0 tombstone suppression.
+ *  - Scenario E (Change Email oldGmail -> newGmail BEFORE Deletion, then Re-register in Chrome UI):
+ *      Register Acc1(uChg, oldGmail) -> verify -> accumulate pre-change notifications -> Change email in Chrome UI
+ *      (oldGmail -> newGmail) verifying SECURITY_EMAIL_CHANGED alert -> accumulate post-change notifications & tombstone
+ *      -> Delete via UI (OTP sent to newGmail) -> Re-register via UI with (newGmail + uChg) AND (oldGmail + uAlt)
+ *      -> Verify 0 old notifications (pre/post-change or SECURITY_EMAIL_CHANGED) & 0 deletedIds in UI + server + reloads.
  *
  * Usage:
  *   node scripts/verify-account-delete-rereg-notifications-playwright-e2e.mjs
@@ -465,6 +476,211 @@ async function deleteActiveAccountViaUI(page, accountUser, password) {
   // Must return cleanly to AuthScreen!
   await page.getByRole('button', { name: 'حساب جديد' }).first().waitFor({ state: 'visible', timeout: 15000 });
   await page.waitForTimeout(300);
+}
+
+async function verifyAccEmailViaApi(acc, token) {
+  const evOtpReq = await apiReq(
+    '/api/auth/send-verification-otp',
+    'POST',
+    { userId: acc.id, email: acc.email, username: acc.username },
+    { bypassCooldown: true, token }
+  );
+  const evOtp = evOtpReq.body?.code || (await getOtpFor(acc.email, acc.id));
+  const evConfirm = await apiReq(
+    '/api/auth/confirm-verify-email-otp',
+    'POST',
+    { userId: acc.id, email: acc.email, otp: evOtp },
+    { token }
+  );
+  assert(evConfirm.status === 200 && evConfirm.body?.success, `Acc email verified (${acc.email})`);
+}
+
+async function accumulateNotificationsAndSettle({ page, acc, accToken, peerAuth, markerTag }) {
+  const frSend = await apiReq(
+    '/api/friends/send-request',
+    'POST',
+    {
+      senderUsername: peerAuth.user.username,
+      senderId: peerAuth.user.id,
+      senderName: peerAuth.user.name,
+      targetUsername: acc.username,
+    },
+    { token: peerAuth.token }
+  );
+  assert(frSend.status === 200 && frSend.body?.success, `[${markerTag}] Peer sent friend request -> @${acc.username}`);
+
+  const frList = await apiReq(`/api/friends/requests?username=${acc.username}&userId=${acc.id}`, 'GET', null, { token: accToken });
+  const frReq = (frList.body?.incoming || []).find((r) => String(r.senderUsername || '').toLowerCase() === peerAuth.user.username);
+  assert(Boolean(frReq?.id), `[${markerTag}] @${acc.username} received friend request`);
+
+  const frAccept = await apiReq(
+    '/api/friends/respond',
+    'POST',
+    { requestId: frReq.id, action: 'ACCEPT', username: acc.username, userId: acc.id },
+    { token: accToken }
+  );
+  assert(frAccept.status === 200 && frAccept.body?.success, `[${markerTag}] @${acc.username} accepted friend request`);
+
+  await apiReq(
+    '/api/test/seed-wallet-cash',
+    'POST',
+    { userId: peerAuth.user.id, accountId: peerAuth.user.id, walletCash: 5000, currency: 'USD', mode: 'ONLINE' },
+    { token: peerAuth.token }
+  );
+
+  const txId = `tx-${crypto.randomUUID()}`;
+  const nowIso = new Date().toISOString();
+  const dueIso = new Date(Date.now() + 3 * 24 * 60 * 60 * 1000).toISOString();
+  const txRes = await apiReq(
+    '/api/transactions/create-online',
+    'POST',
+    {
+      senderUsername: peerAuth.user.username,
+      senderUserId: peerAuth.user.id,
+      accountId: peerAuth.user.id,
+      targetUsername: acc.username,
+      transaction: {
+        id: txId,
+        contactName: `@${acc.username}`,
+        senderUsername: peerAuth.user.username,
+        senderUserId: peerAuth.user.id,
+        targetUsername: acc.username,
+        targetUserId: acc.id,
+        originalAmount: 90,
+        originalCurrency: 'USD',
+        signedAmount: -90,
+        remainingAmount: 90,
+        category: 'General',
+        status: 'PENDING_APPROVAL',
+        settled: false,
+        date: nowIso,
+        dueDate: dueIso,
+        note: `دين إشعارات ${markerTag}`,
+        mode: 'ONLINE',
+      },
+    },
+    { token: peerAuth.token, bypassCooldown: true }
+  );
+  assert(txRes.status === 200 && txRes.body?.success, `[${markerTag}] Peer created debt tx -> @${acc.username}`);
+
+  const confirmTxRes = await apiReq(
+    '/api/transactions/respond-online',
+    'POST',
+    {
+      transactionId: txId,
+      senderUsername: peerAuth.user.username,
+      responderUsername: acc.username,
+      actionType: 'ACCEPT',
+    },
+    { token: accToken }
+  );
+  assert(confirmTxRes.status === 200 && confirmTxRes.body?.success, `[${markerTag}] @${acc.username} confirmed debt tx`);
+
+  const remRes = await apiReq(
+    '/api/transactions/send-debt-reminder',
+    'POST',
+    { transactionId: txId, senderUsername: peerAuth.user.username, targetUsername: acc.username },
+    { token: peerAuth.token, bypassCooldown: true }
+  );
+  assert(remRes.status === 200 && remRes.body?.success, `[${markerTag}] Peer sent reminder to @${acc.username}`);
+
+  const serverNotifsBefore = await apiReq(`/api/notifications?username=${acc.username}&userId=${acc.id}`, 'GET', null, { token: accToken });
+  const serverList = serverNotifsBefore.body?.notifications || [];
+  assert(serverList.length >= 2, `[${markerTag}] @${acc.username} has >= 2 server notifications (got ${serverList.length})`);
+
+  const tombstonedNotifId = serverList[0].id;
+  const delNotifRes = await apiReq(
+    '/api/notifications/delete',
+    'POST',
+    { username: acc.username, userId: acc.id, notificationId: tombstonedNotifId },
+    { token: accToken }
+  );
+  assert(delNotifRes.status === 200 && delNotifRes.body?.success, `[${markerTag}] Created server deletedIds tombstone (${tombstonedNotifId})`);
+
+  await page.reload({ waitUntil: 'networkidle' });
+  await page.locator('aside').getByText('سجل المعاملات').first().waitFor({ state: 'visible', timeout: 15000 });
+  await page.waitForTimeout(1000);
+
+  await page.evaluate(({ uid, tag }) => {
+    const k = `fairshare_notifications_v1_${uid}`;
+    const existing = JSON.parse(localStorage.getItem(k) || '[]');
+    existing.unshift({
+      id: `local_sec_${tag}_${Date.now()}`,
+      type: 'SECURITY_PASSWORD_CHANGED',
+      title: `🔐 تنبيه قديم ${tag}`,
+      message: `OLD_MARKER_${tag}`,
+      createdAt: new Date().toISOString(),
+      read: false,
+    });
+    localStorage.setItem(k, JSON.stringify(existing));
+    window.dispatchEvent(new Event('fairshare_notifications_updated'));
+  }, { uid: acc.id, tag: markerTag });
+
+  const uiBefore = await openNotificationModalAndInspect(page);
+  assert(
+    uiBefore.count >= 2 && uiBefore.texts.some((t) => t.includes(peerAuth.user.username) || t.includes('تم تغيير كلمة المرور') || t.includes('تذكير')),
+    `[${markerTag}] UI NotificationCenterModal renders notifications before deletion (count=${uiBefore.count})`
+  );
+
+  const settleRes = await apiReq(
+    '/api/transactions/partial-repayment',
+    'POST',
+    {
+      debtTransactionId: txId,
+      actorUsername: peerAuth.user.username,
+      payerUsername: acc.username,
+      recipientUsername: peerAuth.user.username,
+      paymentAmount: 90,
+      currency: 'USD',
+      paymentCurrency: 'USD',
+    },
+    { token: peerAuth.token }
+  );
+  assert(settleRes.status === 200 && settleRes.body?.isSettled === true, `[${markerTag}] Settled debt so account has 0.00 balance`);
+
+  return { tombstonedNotifId, txId };
+}
+
+async function changeEmailViaUI(page, acc, oldEmail, newEmail) {
+  await page.locator('aside').getByRole('button', { name: /الحساب والأمان/ }).first().click();
+  await page.getByRole('button', { name: 'تعديل البريد' }).first().waitFor({ state: 'visible', timeout: 10000 });
+  await page.getByRole('button', { name: 'تعديل البريد' }).first().click();
+
+  const newEmailInput = page.getByPlaceholder('new_email@example.com').first();
+  await newEmailInput.waitFor({ state: 'visible', timeout: 10000 });
+  await newEmailInput.fill(newEmail);
+
+  const emailForm = page.locator('form', { has: newEmailInput }).first();
+  await solveAntiBotInUI(page, emailForm);
+
+  const sendOtpPromise = page.waitForResponse(
+    (r) => r.url().includes('/api/auth/send-email-change-otp') && r.request().method() === 'POST',
+    { timeout: 15000 }
+  );
+  await emailForm.getByRole('button', { name: /إرسال رمز التحقق/ }).first().click();
+  const sendOtpResp = await sendOtpPromise;
+  assert(sendOtpResp.status() === 200, `UI send-email-change-otp succeeded (${oldEmail} -> ${newEmail})`);
+
+  const otpInput = page.getByPlaceholder('••••••').first();
+  await otpInput.waitFor({ state: 'visible', timeout: 10000 });
+  const otpCode = await getOtpFor(oldEmail, acc.id);
+  assert(Boolean(otpCode), `Fetched email-change OTP for ${oldEmail} (${acc.id})`);
+  await otpInput.fill(String(otpCode));
+
+  const verifyPromise = page.waitForResponse(
+    (r) => r.url().includes('/api/auth/verify-email-change') && r.request().method() === 'POST',
+    { timeout: 15000 }
+  );
+  await page.getByRole('button', { name: 'تأكيد التغيير' }).first().click();
+  const verifyResp = await verifyPromise;
+  assert(verifyResp.status() === 200, `UI verify-email-change succeeded (${newEmail})`);
+  const verifyBody = await verifyResp.json();
+  assert(
+    String(verifyBody?.user?.email || '').toLowerCase() === newEmail.toLowerCase(),
+    `Server updated user email cleanly to ${newEmail}`
+  );
+  await page.waitForTimeout(400);
+  return verifyBody.user;
 }
 
 async function run() {
@@ -926,8 +1142,387 @@ async function run() {
 
     await dev3Ctx.close();
 
+    // =========================================================================
+    // SCENARIO C: SAME GMAIL ONLY + DIFFERENT USERNAME IN CHROME UI
+    // Register Acc1(u1, sameGmail) -> Notifications + tombstone -> Delete via UI
+    // -> Re-register Acc2(u2_diff, sameGmail) -> 0 old notifs, 0 deletedIds,
+    // and tombstoned notif ID is NOT suppressed if reused.
+    // =========================================================================
+    console.log(boldGreenText('\n▶ SCENARIO C: Chrome UI Same Gmail ONLY + Different Username'));
+
+    const sharedGmailC = `same.gmail.only.${uidRun}@gmail.com`;
+    const userC1 = `c_user1_${uidRun}`;
+    const userC2 = `c_user2_diff_${uidRun}`;
+    const peerUsernameC = `c_peer_${uidRun}`;
+    const peerGmailC = `c.peer.${uidRun}@gmail.com`;
+
+    const peerAuthC = await registerVerifyAndLogin(peerUsernameC, peerGmailC, TEST_PASSWORD, 'Peer C', 'pw_peer_c');
+    const { context: ctxC, page: pageC } = await createCleanContext(browser, 'ScenarioC');
+    await pageC.goto(BASE_URL, { waitUntil: 'networkidle' });
+
+    const regC1 = await registerViaUI(pageC, {
+      name: 'حساب جيميل مشترك 1',
+      username: userC1,
+      email: sharedGmailC,
+      password: TEST_PASSWORD,
+    });
+    const accC1 = regC1.user;
+    const accC1Token = regC1.token;
+    await verifyAccEmailViaApi(accC1, accC1Token);
+
+    const { tombstonedNotifId: tombC } = await accumulateNotificationsAndSettle({
+      page: pageC,
+      acc: accC1,
+      accToken: accC1Token,
+      peerAuth: peerAuthC,
+      markerTag: 'SCEN_C',
+    });
+
+    await deleteActiveAccountViaUI(pageC, accC1, TEST_PASSWORD);
+
+    const regC2 = await registerViaUI(pageC, {
+      name: 'حساب جيميل مشترك 2',
+      username: userC2,
+      email: sharedGmailC,
+      password: 'NewPassC!9',
+    });
+    const accC2 = regC2.user;
+    const accC2Token = regC2.token;
+    assert(accC2.id !== accC1.id && accC2.username === userC2, `AccC2 created with same Gmail & distinct username (${accC2.id}, @${accC2.username})`);
+
+    await pageC.waitForTimeout(3000);
+
+    const serverC2 = await apiReq(`/api/notifications?username=${accC2.username}&userId=${accC2.id}`, 'GET', null, { token: accC2Token });
+    assert(
+      serverC2.status === 200 &&
+      (serverC2.body?.notifications || []).length === 0 &&
+      (serverC2.body?.deletedIds || []).length === 0,
+      `Scenario C: Server /api/notifications has 0 restored notifications & 0 deletedIds for same-Gmail/diff-username AccC2`
+    );
+
+    const uiC2 = await openNotificationModalAndInspect(pageC);
+    assert(
+      uiC2.count === 1 &&
+      uiC2.texts[0].includes('تم إنشاء حساب جديد') &&
+      !uiC2.texts.join('\n').includes(peerUsernameC) &&
+      !uiC2.texts.join('\n').includes('OLD_MARKER_SCEN_C'),
+      `Scenario C: Chrome UI NotificationCenterModal shows ONLY 1 welcome notification (count=${uiC2.count})`
+    );
+
+    // Reload twice to prove no delayed resurrection
+    for (let r = 1; r <= 2; r++) {
+      await pageC.reload({ waitUntil: 'networkidle' });
+      await pageC.locator('aside').getByText('سجل المعاملات').first().waitFor({ state: 'visible', timeout: 15000 });
+      await pageC.waitForTimeout(800);
+      const uiCReload = await openNotificationModalAndInspect(pageC);
+      assert(uiCReload.count === 1 && uiCReload.texts[0].includes('تم إنشاء حساب جديد'), `Scenario C reload #${r}/2 stays clean`);
+    }
+
+    // Verify AccC2 has NO inherited deletedIds in localStorage and receives real new peer notifications cleanly in UI!
+    const accC2DelLs = await pageC.evaluate(({ id2, u2 }) => ({
+      delById: localStorage.getItem(`fairshare_deleted_notifications_v1_${id2}`),
+      delByU: localStorage.getItem(`fairshare_deleted_notifications_v1_${u2}`),
+    }), { id2: accC2.id, u2: accC2.username });
+    assert(
+      (!accC2DelLs.delById || JSON.parse(accC2DelLs.delById).length === 0) &&
+      (!accC2DelLs.delByU || JSON.parse(accC2DelLs.delByU).length === 0),
+      `Scenario C: AccC2 localStorage has ZERO inherited deletedIds tombstones (${tombC} not carried over)`
+    );
+
+    await verifyAccEmailViaApi(accC2, accC2Token);
+    const freshFrC = await apiReq(
+      '/api/friends/send-request',
+      'POST',
+      {
+        senderUsername: peerAuthC.user.username,
+        senderId: peerAuthC.user.id,
+        senderName: peerAuthC.user.name,
+        targetUsername: accC2.username,
+      },
+      { token: peerAuthC.token }
+    );
+    assert(freshFrC.status === 200 && freshFrC.body?.success, `Scenario C: Fresh peer friend request sent to AccC2`);
+    await pageC.reload({ waitUntil: 'networkidle' });
+    await pageC.locator('aside').getByText('سجل المعاملات').first().waitFor({ state: 'visible', timeout: 15000 });
+    await pageC.waitForTimeout(1200);
+    const uiC2Fresh = await openNotificationModalAndInspect(pageC);
+    assert(
+      uiC2Fresh.count === 2 &&
+      uiC2Fresh.texts.join('\n').includes(peerUsernameC) &&
+      !uiC2Fresh.texts.join('\n').includes('OLD_MARKER_SCEN_C'),
+      `Scenario C: Chrome UI displays ONLY AccC2's fresh notification + welcome (count=${uiC2Fresh.count})`
+    );
+
+    await ctxC.close();
+
+    // =========================================================================
+    // SCENARIO D: SAME USERNAME ONLY + DIFFERENT GMAIL IN CHROME UI
+    // Register Acc1(sameUser, g1) -> Notifications + tombstone -> Delete via UI
+    // -> Re-register Acc2(sameUser, g2_diff) -> 0 old notifs, 0 deletedIds,
+    // and tombstoned notif ID is NOT suppressed if reused.
+    // =========================================================================
+    console.log(boldGreenText('\n▶ SCENARIO D: Chrome UI Same Username ONLY + Different Gmail'));
+
+    const sharedUsernameD = `same_user_${uidRun}`;
+    const gmailD1 = `d.first.${uidRun}@gmail.com`;
+    const gmailD2 = `d.second.diff.${uidRun}@gmail.com`;
+    const peerUsernameD = `d_peer_${uidRun}`;
+    const peerGmailD = `d.peer.${uidRun}@gmail.com`;
+
+    const peerAuthD = await registerVerifyAndLogin(peerUsernameD, peerGmailD, TEST_PASSWORD, 'Peer D', 'pw_peer_d');
+    const { context: ctxD, page: pageD } = await createCleanContext(browser, 'ScenarioD');
+    await pageD.goto(BASE_URL, { waitUntil: 'networkidle' });
+
+    const regD1 = await registerViaUI(pageD, {
+      name: 'حساب يوزر مشترك 1',
+      username: sharedUsernameD,
+      email: gmailD1,
+      password: TEST_PASSWORD,
+    });
+    const accD1 = regD1.user;
+    const accD1Token = regD1.token;
+    await verifyAccEmailViaApi(accD1, accD1Token);
+
+    const { tombstonedNotifId: tombD } = await accumulateNotificationsAndSettle({
+      page: pageD,
+      acc: accD1,
+      accToken: accD1Token,
+      peerAuth: peerAuthD,
+      markerTag: 'SCEN_D',
+    });
+
+    await deleteActiveAccountViaUI(pageD, accD1, TEST_PASSWORD);
+
+    const regD2 = await registerViaUI(pageD, {
+      name: 'حساب يوزر مشترك 2',
+      username: sharedUsernameD,
+      email: gmailD2,
+      password: 'NewPassD!9',
+    });
+    const accD2 = regD2.user;
+    const accD2Token = regD2.token;
+    assert(accD2.id !== accD1.id && accD2.email.toLowerCase() === gmailD2.toLowerCase(), `AccD2 created with same username & distinct Gmail (${accD2.id}, ${accD2.email})`);
+
+    await pageD.waitForTimeout(3000);
+
+    const serverD2 = await apiReq(`/api/notifications?username=${accD2.username}&userId=${accD2.id}`, 'GET', null, { token: accD2Token });
+    assert(
+      serverD2.status === 200 &&
+      (serverD2.body?.notifications || []).length === 0 &&
+      (serverD2.body?.deletedIds || []).length === 0,
+      `Scenario D: Server /api/notifications has 0 restored notifications & 0 deletedIds for same-username/diff-Gmail AccD2`
+    );
+
+    const uiD2 = await openNotificationModalAndInspect(pageD);
+    assert(
+      uiD2.count === 1 &&
+      uiD2.texts[0].includes('تم إنشاء حساب جديد') &&
+      !uiD2.texts.join('\n').includes(peerUsernameD) &&
+      !uiD2.texts.join('\n').includes('OLD_MARKER_SCEN_D'),
+      `Scenario D: Chrome UI NotificationCenterModal shows ONLY 1 welcome notification (count=${uiD2.count})`
+    );
+
+    for (let r = 1; r <= 2; r++) {
+      await pageD.reload({ waitUntil: 'networkidle' });
+      await pageD.locator('aside').getByText('سجل المعاملات').first().waitFor({ state: 'visible', timeout: 15000 });
+      await pageD.waitForTimeout(800);
+      const uiDReload = await openNotificationModalAndInspect(pageD);
+      assert(uiDReload.count === 1 && uiDReload.texts[0].includes('تم إنشاء حساب جديد'), `Scenario D reload #${r}/2 stays clean`);
+    }
+
+    const accD2DelLs = await pageD.evaluate(({ id2, u2 }) => ({
+      delById: localStorage.getItem(`fairshare_deleted_notifications_v1_${id2}`),
+      delByU: localStorage.getItem(`fairshare_deleted_notifications_v1_${u2}`),
+    }), { id2: accD2.id, u2: accD2.username });
+    assert(
+      (!accD2DelLs.delById || JSON.parse(accD2DelLs.delById).length === 0) &&
+      (!accD2DelLs.delByU || JSON.parse(accD2DelLs.delByU).length === 0),
+      `Scenario D: AccD2 localStorage has ZERO inherited deletedIds tombstones (${tombD} not carried over)`
+    );
+
+    await verifyAccEmailViaApi(accD2, accD2Token);
+    const freshFrD = await apiReq(
+      '/api/friends/send-request',
+      'POST',
+      {
+        senderUsername: peerAuthD.user.username,
+        senderId: peerAuthD.user.id,
+        senderName: peerAuthD.user.name,
+        targetUsername: accD2.username,
+      },
+      { token: peerAuthD.token }
+    );
+    assert(freshFrD.status === 200 && freshFrD.body?.success, `Scenario D: Fresh peer friend request sent to AccD2`);
+    await pageD.reload({ waitUntil: 'networkidle' });
+    await pageD.locator('aside').getByText('سجل المعاملات').first().waitFor({ state: 'visible', timeout: 15000 });
+    await pageD.waitForTimeout(1200);
+    const uiD2Fresh = await openNotificationModalAndInspect(pageD);
+    assert(
+      uiD2Fresh.count === 2 &&
+      uiD2Fresh.texts.join('\n').includes(peerUsernameD) &&
+      !uiD2Fresh.texts.join('\n').includes('OLD_MARKER_SCEN_D'),
+      `Scenario D: Chrome UI displays ONLY AccD2's fresh notification + welcome (count=${uiD2Fresh.count})`
+    );
+
+    await ctxD.close();
+
+    // =========================================================================
+    // SCENARIO E: CHANGE EMAIL (oldGmail -> newGmail) BEFORE DELETION IN CHROME UI
+    // Register AccE1(uE, oldGmail) -> verify -> pre-change notifs -> change email in UI
+    // -> confirm SECURITY_EMAIL_CHANGED + post-change notif & tombstone -> delete via UI
+    // -> Re-register via UI with (newGmail + uE) AND (oldGmail + uE_alt)
+    // -> Verify ZERO old pre-change, SECURITY_EMAIL_CHANGED, or post-change notifications!
+    // =========================================================================
+    console.log(boldGreenText('\n▶ SCENARIO E: Chrome UI Email Change (oldGmail -> newGmail) -> Delete -> Re-register Paths'));
+
+    const userE = `echg_u_${uidRun}`;
+    const userEAlt = `echg_alt_${uidRun}`;
+    const oldGmailE = `echg.old.${uidRun}@gmail.com`;
+    const newGmailE = `echg.new.${uidRun}@gmail.com`;
+    const peerUsernameE = `echg_peer_${uidRun}`;
+    const peerGmailE = `echg.peer.${uidRun}@gmail.com`;
+
+    const peerAuthE = await registerVerifyAndLogin(peerUsernameE, peerGmailE, TEST_PASSWORD, 'Peer E', 'pw_peer_e');
+    const { context: ctxE, page: pageE } = await createCleanContext(browser, 'ScenarioE');
+    await pageE.goto(BASE_URL, { waitUntil: 'networkidle' });
+
+    const regE1 = await registerViaUI(pageE, {
+      name: 'تغيير البريد قبل الحذف',
+      username: userE,
+      email: oldGmailE,
+      password: TEST_PASSWORD,
+    });
+    const accE1 = regE1.user;
+    const accE1Token = regE1.token;
+    await verifyAccEmailViaApi(accE1, accE1Token);
+
+    // Accumulate pre-change notifications & settle debt
+    await accumulateNotificationsAndSettle({
+      page: pageE,
+      acc: accE1,
+      accToken: accE1Token,
+      peerAuth: peerAuthE,
+      markerTag: 'SCEN_E_PRE',
+    });
+
+    // Change email in Chrome UI: oldGmailE -> newGmailE
+    const updatedUserE = await changeEmailViaUI(pageE, accE1, oldGmailE, newGmailE);
+    accE1.email = updatedUserE.email;
+    await verifyAccEmailViaApi({ ...accE1, email: newGmailE }, accE1Token);
+
+    // Also generate a REAL post-change server notification under accE1 (after email changed to newGmailE)
+    const peerUsernameE2 = `echg_p2_${uidRun}`;
+    const peerGmailE2 = `echg.p2.${uidRun}@gmail.com`;
+    const peerAuthE2 = await registerVerifyAndLogin(peerUsernameE2, peerGmailE2, TEST_PASSWORD, 'Peer E2', 'pw_peer_e2');
+    const postChgFr = await apiReq(
+      '/api/friends/send-request',
+      'POST',
+      {
+        senderUsername: peerAuthE2.user.username,
+        senderId: peerAuthE2.user.id,
+        senderName: peerAuthE2.user.name,
+        targetUsername: accE1.username,
+      },
+      { token: peerAuthE2.token }
+    );
+    assert(postChgFr.status === 200 && postChgFr.body?.success, `Generated post-email-change friend request notification to AccE1 (${peerUsernameE2})`);
+
+    await pageE.reload({ waitUntil: 'networkidle' });
+    await pageE.locator('aside').getByText('سجل المعاملات').first().waitFor({ state: 'visible', timeout: 15000 });
+    await pageE.waitForTimeout(1200);
+    const uiEBeforeDelete = await openNotificationModalAndInspect(pageE);
+    const uiETextBefore = uiEBeforeDelete.texts.join('\n');
+    assert(
+      uiETextBefore.includes('تم تغيير البريد الإلكتروني') && uiETextBefore.includes(peerUsernameE2),
+      `Scenario E: UI displays BOTH SECURITY_EMAIL_CHANGED & post-change friend request (${peerUsernameE2}) before deletion (count=${uiEBeforeDelete.count})`
+    );
+
+    // Delete AccE1 via UI (must fetch OTP for newGmailE)
+    await deleteActiveAccountViaUI(pageE, { ...accE1, email: newGmailE }, TEST_PASSWORD);
+
+    // Path E1: Re-register via UI with newGmailE + same userE
+    const regE2 = await registerViaUI(pageE, {
+      name: 'إعادة تسجيل بالبريد الجديد ونفس الاسم',
+      username: userE,
+      email: newGmailE,
+      password: 'NewPassE2!9',
+    });
+    const accE2 = regE2.user;
+    const accE2Token = regE2.token;
+    assert(accE2.id !== accE1.id, `Path E1 (newGmail + sameUser) minted fresh userId (${accE2.id})`);
+
+    await pageE.waitForTimeout(3000);
+    const serverE2 = await apiReq(`/api/notifications?username=${accE2.username}&userId=${accE2.id}`, 'GET', null, { token: accE2Token });
+    assert(
+      serverE2.status === 200 &&
+      (serverE2.body?.notifications || []).length === 0 &&
+      (serverE2.body?.deletedIds || []).length === 0,
+      `Path E1: Server /api/notifications has 0 old notifications & 0 deletedIds`
+    );
+
+    const uiE2 = await openNotificationModalAndInspect(pageE);
+    const uiE2Txt = uiE2.texts.join('\n');
+    assert(
+      uiE2.count === 1 &&
+      uiE2.texts[0].includes('تم إنشاء حساب جديد') &&
+      !uiE2Txt.includes('تم تغيير البريد الإلكتروني') &&
+      !uiE2Txt.includes(peerUsernameE2) &&
+      !uiE2Txt.includes('OLD_MARKER_SCEN_E_PRE') &&
+      !uiE2Txt.includes(peerUsernameE),
+      `Path E1: Chrome UI NotificationCenterModal shows ONLY 1 welcome notification (count=${uiE2.count})`
+    );
+
+    await pageE.reload({ waitUntil: 'networkidle' });
+    await pageE.locator('aside').getByText('سجل المعاملات').first().waitFor({ state: 'visible', timeout: 15000 });
+    await pageE.waitForTimeout(800);
+    const uiE2Reload = await openNotificationModalAndInspect(pageE);
+    assert(uiE2Reload.count === 1 && uiE2Reload.texts[0].includes('تم إنشاء حساب جديد'), `Path E1 reload stays clean`);
+
+    // Delete AccE2 via UI so we can test Path E2 (oldGmailE + userEAlt) cleanly in Chrome
+    await deleteActiveAccountViaUI(pageE, accE2, 'NewPassE2!9');
+
+    // Path E2: Re-register via UI with oldGmailE + new username userEAlt
+    const regE3 = await registerViaUI(pageE, {
+      name: 'إعادة تسجيل بالبريد القديم واسم آخر',
+      username: userEAlt,
+      email: oldGmailE,
+      password: 'NewPassE3!9',
+    });
+    const accE3 = regE3.user;
+    const accE3Token = regE3.token;
+    assert(accE3.id !== accE1.id && accE3.id !== accE2.id, `Path E2 (oldGmail + newUser) minted fresh userId (${accE3.id})`);
+
+    await pageE.waitForTimeout(3000);
+    const serverE3 = await apiReq(`/api/notifications?username=${accE3.username}&userId=${accE3.id}`, 'GET', null, { token: accE3Token });
+    assert(
+      serverE3.status === 200 &&
+      (serverE3.body?.notifications || []).length === 0 &&
+      (serverE3.body?.deletedIds || []).length === 0,
+      `Path E2: Server /api/notifications has 0 old notifications & 0 deletedIds`
+    );
+
+    const uiE3 = await openNotificationModalAndInspect(pageE);
+    const uiE3Txt = uiE3.texts.join('\n');
+    assert(
+      uiE3.count === 1 &&
+      uiE3.texts[0].includes('تم إنشاء حساب جديد') &&
+      !uiE3Txt.includes('تم تغيير البريد الإلكتروني') &&
+      !uiE3Txt.includes(peerUsernameE2) &&
+      !uiE3Txt.includes('OLD_MARKER_SCEN_E_PRE') &&
+      !uiE3Txt.includes(peerUsernameE),
+      `Path E2: Chrome UI NotificationCenterModal shows ONLY 1 welcome notification (count=${uiE3.count})`
+    );
+
+    await pageE.reload({ waitUntil: 'networkidle' });
+    await pageE.locator('aside').getByText('سجل المعاملات').first().waitFor({ state: 'visible', timeout: 15000 });
+    await pageE.waitForTimeout(800);
+    const uiE3Reload = await openNotificationModalAndInspect(pageE);
+    assert(uiE3Reload.count === 1 && uiE3Reload.texts[0].includes('تم إنشاء حساب جديد'), `Path E2 reload stays clean`);
+
+    await ctxE.close();
+
     assert(collectedErrors.length === 0, `Zero unexpected browser console/page errors (found ${collectedErrors.length}: ${collectedErrors.join(' | ')})`);
-    console.log(boldGreenText('\n🎉 ALL PLAYWRIGHT ACCOUNT-DELETE & SAME-GMAIL/USERNAME RE-REGISTER NOTIFICATION ISOLATION TESTS PASSED!'));
+    console.log(boldGreenText('\n🎉 ALL PLAYWRIGHT ACCOUNT-DELETE & GMAIL/USERNAME/EMAIL-CHANGE RE-REGISTER NOTIFICATION ISOLATION TESTS PASSED!'));
   } finally {
     await browser.close().catch(() => {});
     if (spawnedChild && spawnedChild.pid) {

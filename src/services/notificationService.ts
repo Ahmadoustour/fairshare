@@ -547,7 +547,14 @@ class NotificationService {
     return newNotif;
   }
 
-  mergeServerNotifications(serverItems: any[], accountId?: string, deletedIds?: string[]): void {
+  mergeServerNotifications(
+    serverItems: any[],
+    accountId?: string,
+    deletedIds?: string[],
+    options?: { ownerUserId?: string; minCreatedAt?: string }
+  ): void {
+    const ownerIdLow = String(options?.ownerUserId || '').trim().toLowerCase();
+    const minCreatedMs = options?.minCreatedAt ? new Date(options.minCreatedAt).getTime() : NaN;
     const incomingDeletedSet = new Set(
       (Array.isArray(deletedIds) ? deletedIds : []).filter(Boolean).map(String)
     );
@@ -555,7 +562,7 @@ class NotificationService {
       this.markDeletedLocally(Array.from(incomingDeletedSet), accountId);
     }
     const hasServerItems = Array.isArray(serverItems) && serverItems.length > 0;
-    if (!hasServerItems && incomingDeletedSet.size === 0) return;
+    if (!hasServerItems && incomingDeletedSet.size === 0 && !ownerIdLow) return;
 
     const deletedMap = this.getDeletedIdsMap(accountId);
     const oneWeekAgo = Date.now() - SEVEN_DAYS_MS;
@@ -568,6 +575,10 @@ class NotificationService {
         changed = true;
         continue;
       }
+      if (ownerIdLow && item.ownerUserId && String(item.ownerUserId).trim().toLowerCase() !== ownerIdLow) {
+        changed = true;
+        continue;
+      }
       byId.set(item.id, item);
     }
 
@@ -576,7 +587,13 @@ class NotificationService {
       if (sItem.type === 'ACCOUNT_SWITCHED') continue;
       if (deletedMap[sItem.id] || incomingDeletedSet.has(String(sItem.id))) continue;
       if (isSettlementNotification(sItem)) continue;
+      if (ownerIdLow && sItem.ownerUserId && String(sItem.ownerUserId).trim().toLowerCase() !== ownerIdLow) {
+        continue;
+      }
       const createdMs = new Date(sItem.createdAt).getTime();
+      if (!sItem.ownerUserId && !Number.isNaN(minCreatedMs) && !isNaN(createdMs) && createdMs < minCreatedMs) {
+        continue;
+      }
       if (!isNaN(createdMs) && createdMs < oneWeekAgo) continue;
 
       // Deduplicate request & deadline notifications by transactionId + type so client sync polling & server push never stack duplicates
@@ -630,6 +647,12 @@ class NotificationService {
           read: Boolean(sItem.read),
           transactionId: sItem.transactionId,
           accountId: accountId || sItem.accountId,
+          ...(sItem.ownerUserId
+            ? { ownerUserId: sItem.ownerUserId }
+            : options?.ownerUserId
+              ? { ownerUserId: options.ownerUserId }
+              : {}),
+          ...(sItem.ownerCreatedAt ? { ownerCreatedAt: sItem.ownerCreatedAt } : {}),
           meta: sItem.meta,
         });
         changed = true;
@@ -849,18 +872,25 @@ class NotificationService {
     try {
       const storage = this.getStorage();
       if (storage) {
-        storage.removeItem(this.getStorageKey(accountId));
-        storage.removeItem(this.getDeletedStorageKey(accountId));
-        storage.removeItem(`fairshare_notifications_${accountId}`);
+        const trimmed = String(accountId).trim();
+        const cleanLow = trimmed.toLowerCase().replace(/^@+/, '');
+        const candidates = Array.from(
+          new Set([accountId, trimmed, trimmed.toLowerCase(), cleanLow, cleanLow ? `@${cleanLow}` : ''].filter(Boolean))
+        );
+        for (const cand of candidates) {
+          storage.removeItem(this.getStorageKey(cand));
+          storage.removeItem(this.getDeletedStorageKey(cand));
+          storage.removeItem(`fairshare_notifications_${cand}`);
+        }
         const deadlineRaw = storage.getItem(NOTIFIED_CACHE_KEY);
         if (deadlineRaw) {
           try {
             const parsed = JSON.parse(deadlineRaw);
             if (parsed && typeof parsed === 'object') {
-              const prefix = `deadline_${accountId}_`;
+              const prefixes = candidates.map((c) => `deadline_${c}_`);
               let changed = false;
               for (const k of Object.keys(parsed)) {
-                if (k.startsWith(prefix)) {
+                if (prefixes.some((p) => k.startsWith(p))) {
                   delete parsed[k];
                   changed = true;
                 }

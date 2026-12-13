@@ -1067,8 +1067,9 @@ export default function App() {
         if (notifRes && notifRes.success) {
           notificationService.mergeServerNotifications(
             Array.isArray(notifRes.notifications) ? notifRes.notifications : [],
-            activeAccount.id,
-            notifRes.deletedIds
+            syncAccId,
+            notifRes.deletedIds,
+            { ownerUserId: syncUid, minCreatedAt: authUser.createdAt }
           );
         }
 
@@ -13471,12 +13472,18 @@ export default function App() {
       storageService.clearOfflineDirectQuarantine(serverUserId);
       storageService.purgeOnlineVault(serverUserId);
     }
+    if (authUser?.id && authUser.id !== id && authUser.id !== serverUserId) {
+      notificationService.clearAccountNotifications(authUser.id);
+    }
     if (targetUsername) {
       notificationService.clearAccountNotifications(targetUsername);
       const cleanU = cleanUsername(targetUsername);
       if (cleanU && cleanU !== targetUsername) {
         notificationService.clearAccountNotifications(cleanU);
       }
+    }
+    if (authUser?.username) {
+      notificationService.clearAccountNotifications(authUser.username);
     }
     refreshOfflineDirectOutboxCount();
     storageService.purgeOnlineVault(id);
@@ -13612,13 +13619,25 @@ export default function App() {
     setContacts([]);
     setTransactions([]);
     setNotifications([]);
+    const preCleanU = cleanUsername(user.username || '');
+    const preCleanEmail = (user.email || '').trim().toLowerCase();
+    for (const acc of storageService.getAccounts()) {
+      if (!acc || !acc.id || acc.id === user.id) continue;
+      const aU = cleanUsername(acc.username || '');
+      const aE = (acc.email || '').trim().toLowerCase();
+      if ((preCleanU && aU && aU === preCleanU) || (preCleanEmail && aE && areEmailsEqual(aE, preCleanEmail))) {
+        notificationService.clearAccountNotifications(acc.id);
+        if (acc.username) notificationService.clearAccountNotifications(acc.username);
+        storageService.purgeOnlineVault(acc.id);
+        clearBackupCancellationForAccount(acc.id, acc.id);
+      }
+    }
     if (isNewRegistration) {
       notificationService.clearAccountNotifications(user.id);
       if (user.username) {
         notificationService.clearAccountNotifications(user.username);
-        const cleanRegU = cleanUsername(user.username);
-        if (cleanRegU && cleanRegU !== user.username) {
-          notificationService.clearAccountNotifications(cleanRegU);
+        if (preCleanU && preCleanU !== user.username) {
+          notificationService.clearAccountNotifications(preCleanU);
         }
       }
       notificationService.clearAccountNotifications('acc_current');
@@ -13759,17 +13778,7 @@ export default function App() {
       const isRegArabic = (regSettings.language || settingsRef.current.language || 'ar') === 'ar';
       notificationService.addNotification({
         type: 'ACCOUNT_CREATED',
-        title: isRegArabic ? '✨ تم إنشاء حساب جديد' : '✨ New Account Created',
-        message: isRegArabic
-          ? `مرحباً بك! تم تسجيل حسابك الجديد "${user.name || user.username}" بنجاح في تطبيق FairShare.`
-          : `Welcome! Your new account "${user.name || user.username}" was registered successfully in FairShare.`,
-      }, user.id);
-    }
-    if (isNewRegistration) {
-      const regSettings = storageService.getSettings(targetAcc.id, targetAcc.mode);
-      const isRegArabic = (regSettings.language || settingsRef.current.language || 'ar') === 'ar';
-      notificationService.addNotification({
-        type: 'ACCOUNT_CREATED',
+        ownerUserId: user.id,
         title: isRegArabic ? '✨ تم إنشاء حساب جديد' : '✨ New Account Created',
         message: isRegArabic
           ? `مرحباً بك! تم تسجيل حسابك الجديد "${user.name || user.username}" بنجاح في تطبيق FairShare.`
@@ -14066,6 +14075,7 @@ export default function App() {
       );
       notificationService.addNotification({
         type: 'SECURITY_LOGIN_DETECTED',
+        ownerUserId: user.id,
         title: isActivelyArabic ? '🔑 تسجيل دخول ناجح' : '🔑 Successful Login',
         message: isActivelyArabic
           ? `تم تسجيل الدخول بنجاح إلى حساب "${user.name || user.username}" في تطبيق FairShare.`
@@ -14083,6 +14093,7 @@ export default function App() {
       );
       notificationService.addNotification({
         type: 'SECURITY_LOGIN_DETECTED',
+        ownerUserId: user.id,
         title: isActivelyArabic ? '🔑 تسجيل دخول ناجح' : '🔑 Successful Login',
         message: isActivelyArabic
           ? `تم تسجيل الدخول بنجاح إلى حساب "${user.name || user.username}" في تطبيق FairShare.`
@@ -14126,6 +14137,9 @@ export default function App() {
         storageService.clearOfflineDirectOutbox(logoutAuthId);
         storageService.clearOfflineDirectQuarantine(logoutAuthId);
       }
+      notificationService.clearAccountNotifications('acc_current');
+      notificationService.clearAccountNotifications('acc_main');
+      notificationService.clearAccountNotifications('default');
     }
     refreshOfflineDirectOutboxCount(undefined);
 
