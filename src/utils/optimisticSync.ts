@@ -415,3 +415,179 @@ export function shouldBilateralTxKeepLocalFinalStatus(params: {
   return false;
 }
 
+export interface SurgicalSettlementRollbackParams {
+  currentTxs: Transaction[];
+  txAliases: Set<string>;
+  prevTxsById: Map<string, Transaction>;
+  removeTxIds?: Set<string>;
+  currentContacts: Contact[];
+  currentCash: number;
+  walletCashDeltaApplied: number;
+  walletCurrency: CurrencyCode;
+  ownerUsername?: string;
+}
+
+/**
+ * Surgically reverts ONLY the failed settlement / multi-debt / netting / waiver mutation
+ * and reverses ONLY its own walletCashDeltaApplied, leaving all sibling concurrent transactions untouched.
+ */
+export function applySurgicalSettlementRollback(params: SurgicalSettlementRollbackParams): {
+  transactions: Transaction[];
+  contacts: Contact[];
+  walletCash: number;
+} {
+  const {
+    currentTxs,
+    txAliases,
+    prevTxsById,
+    removeTxIds,
+    currentContacts,
+    currentCash,
+    walletCashDeltaApplied,
+    walletCurrency,
+    ownerUsername,
+  } = params;
+
+  const restoredPrevIds = new Set<string>();
+  const updatedTxs: Transaction[] = [];
+
+  for (const tx of currentTxs) {
+    if (!tx || !tx.id) {
+      updatedTxs.push(tx);
+      continue;
+    }
+    if (removeTxIds && (removeTxIds.has(tx.id) || (tx.originalTxId && removeTxIds.has(tx.originalTxId)))) {
+      continue;
+    }
+    const isTargetMatch =
+      txAliases.has(tx.id) || Boolean(tx.originalTxId && txAliases.has(tx.originalTxId));
+    if (isTargetMatch) {
+      const prev =
+        prevTxsById.get(tx.id) ||
+        (tx.originalTxId ? prevTxsById.get(tx.originalTxId) : undefined);
+      if (prev) {
+        restoredPrevIds.add(prev.id);
+        updatedTxs.push({ ...prev });
+      } else {
+        updatedTxs.push(tx);
+      }
+    } else {
+      updatedTxs.push(tx);
+    }
+  }
+
+  for (const [prevId, prevTx] of prevTxsById.entries()) {
+    if (!restoredPrevIds.has(prevId)) {
+      updatedTxs.push({ ...prevTx });
+    }
+  }
+
+  const nextWalletCash =
+    Math.abs(walletCashDeltaApplied) > 0.0001
+      ? Math.max(0, roundCurrencyAmount(currentCash - walletCashDeltaApplied, walletCurrency))
+      : currentCash;
+
+  const summary = recalculateAndSummarizeContacts(currentContacts, updatedTxs, ownerUsername);
+  return {
+    transactions: updatedTxs,
+    contacts: summary.contacts,
+    walletCash: nextWalletCash,
+  };
+}
+
+export interface SurgicalExtensionRollbackParams {
+  currentTxs: Transaction[];
+  txAliases: Set<string>;
+  prevTxsById: Map<string, Transaction>;
+  currentContacts: Contact[];
+  ownerUsername?: string;
+}
+
+/**
+ * Surgically reverts ONLY a failed due-date extension mutation while preserving all sibling transactions.
+ */
+export function applySurgicalExtensionRollback(params: SurgicalExtensionRollbackParams): {
+  transactions: Transaction[];
+  contacts: Contact[];
+} {
+  const { currentTxs, txAliases, prevTxsById, currentContacts, ownerUsername } = params;
+  const restoredPrevIds = new Set<string>();
+  const updatedTxs = currentTxs.map((tx) => {
+    if (!tx || !tx.id) return tx;
+    const isTargetMatch =
+      txAliases.has(tx.id) || Boolean(tx.originalTxId && txAliases.has(tx.originalTxId));
+    if (!isTargetMatch) return tx;
+    const prev =
+      prevTxsById.get(tx.id) ||
+      (tx.originalTxId ? prevTxsById.get(tx.originalTxId) : undefined);
+    if (prev) {
+      restoredPrevIds.add(prev.id);
+      return { ...prev };
+    }
+    return tx;
+  });
+
+  for (const [prevId, prevTx] of prevTxsById.entries()) {
+    if (!restoredPrevIds.has(prevId)) {
+      updatedTxs.push({ ...prevTx });
+    }
+  }
+
+  const summary = recalculateAndSummarizeContacts(currentContacts, updatedTxs, ownerUsername);
+  return {
+    transactions: updatedTxs,
+    contacts: summary.contacts,
+  };
+}
+
+export interface SurgicalDeleteRollbackParams {
+  currentTxs: Transaction[];
+  prevTxsById: Map<string, Transaction>;
+  currentContacts: Contact[];
+  currentCash: number;
+  walletCashDeltaApplied: number;
+  walletCurrency: CurrencyCode;
+  ownerUsername?: string;
+}
+
+/**
+ * Surgically restores deleted transaction(s) from prevTxsById and reverses ONLY the delete's
+ * walletCashDeltaApplied, preserving any concurrent sibling additions/edits/settlements.
+ */
+export function applySurgicalDeleteRollback(params: SurgicalDeleteRollbackParams): {
+  transactions: Transaction[];
+  contacts: Contact[];
+  walletCash: number;
+} {
+  const {
+    currentTxs,
+    prevTxsById,
+    currentContacts,
+    currentCash,
+    walletCashDeltaApplied,
+    walletCurrency,
+    ownerUsername,
+  } = params;
+
+  const existingIds = new Set<string>(currentTxs.map((t) => t?.id).filter(Boolean) as string[]);
+  const restoredTxs: Transaction[] = [...currentTxs];
+  const missingRestores: Transaction[] = [];
+  for (const [prevId, prevTx] of prevTxsById.entries()) {
+    if (!existingIds.has(prevId)) {
+      missingRestores.push({ ...prevTx });
+    }
+  }
+  const updatedTxs = [...missingRestores, ...restoredTxs];
+
+  const nextWalletCash =
+    Math.abs(walletCashDeltaApplied) > 0.0001
+      ? Math.max(0, roundCurrencyAmount(currentCash - walletCashDeltaApplied, walletCurrency))
+      : currentCash;
+
+  const summary = recalculateAndSummarizeContacts(currentContacts, updatedTxs, ownerUsername);
+  return {
+    transactions: updatedTxs,
+    contacts: summary.contacts,
+    walletCash: nextWalletCash,
+  };
+}

@@ -196,6 +196,83 @@ function getAuthHeadersSnapshot(extra?: Record<string, string>, targetUserId?: s
   return headers;
 }
 
+async function safeParseJsonResponse(res: Response | null | undefined): Promise<{ data: any; isNonJson: boolean }> {
+  if (!res) return { data: {}, isNonJson: true };
+  try {
+    if (typeof (res as any).text === 'function') {
+      const rawText = await res.text();
+      const trimmed = typeof rawText === 'string' ? rawText.trim() : '';
+      if (!trimmed) return { data: {}, isNonJson: false };
+      try {
+        const parsed = JSON.parse(trimmed);
+        return {
+          data: parsed && typeof parsed === 'object' ? parsed : {},
+          isNonJson: false,
+        };
+      } catch {
+        return { data: {}, isNonJson: true };
+      }
+    }
+    if (typeof (res as any).json === 'function') {
+      const parsed = await res.json();
+      return {
+        data: parsed && typeof parsed === 'object' ? parsed : {},
+        isNonJson: false,
+      };
+    }
+    return { data: {}, isNonJson: true };
+  } catch {
+    return { data: {}, isNonJson: true };
+  }
+}
+
+function isTransientHttpOrPayloadError(status: number, data: any, isNonJson: boolean): boolean {
+  return (
+    status === 502 ||
+    status === 503 ||
+    status === 504 ||
+    Boolean(data?.retryable) ||
+    (isNonJson && status >= 500)
+  );
+}
+
+function getPoliteApiErrorMessage(
+  status: number,
+  rawErr: unknown,
+  fallbackAr: string,
+  fallbackEn: string
+): string {
+  const isAr = getActiveAppLanguage() !== 'en';
+  const msg = typeof rawErr === 'string' ? rawErr.trim() : '';
+  const lower = msg.toLowerCase();
+  const looksInternalOrRaw =
+    !msg ||
+    lower.includes('distributed lock') ||
+    lower.includes('development') ||
+    lower.includes('syntaxerror') ||
+    lower.includes('unexpected token') ||
+    lower.includes('<!doctype') ||
+    lower.includes('<html') ||
+    lower.startsWith('<') ||
+    lower.includes('econn') ||
+    lower.includes('vercel') ||
+    status >= 500;
+  if (looksInternalOrRaw) {
+    if (status === 502 || status === 503 || status === 504 || status >= 500) {
+      return isAr
+        ? 'الخادم مشغول حالياً أو الاتصال غير مستقر، يرجى المحاولة مرة أخرى بعد لحظات.'
+        : 'Server is temporarily busy or unreachable, please try again shortly.';
+    }
+    if (status === 409) {
+      return isAr
+        ? 'العملية قيد المعالجة بالفعل أو هناك تعارض لحظي، يرجى التحديث والمحاولة مجدداً.'
+        : 'Operation is already being processed or conflicted, please refresh and try again.';
+    }
+    return isAr ? fallbackAr : fallbackEn;
+  }
+  return safeString(msg);
+}
+
 let unloadBackupSeq = 0;
 const UNLOAD_BACKUP_TAB_ID = `${Date.now()}_${getSecureRandomHex(4)}`;
 
@@ -373,8 +450,8 @@ export function flushPendingBackupsOnUnload(): void {
           if (loggedOutSinceFlush || isBackupScopeCancelled(slot.params.userId, slot.params.accountId, startedAt)) {
             return;
           }
-          if (res && typeof res.json === 'function') {
-            const data = await res.json().catch(() => null);
+          if (res) {
+            const { data } = await safeParseJsonResponse(res);
             if (data?.accountDeleted || data?.sessionRevoked || data?.forceLogout) {
               clearPendingUnloadBackup(slot.params.userId, slot.params.accountId);
               return;
@@ -453,7 +530,7 @@ export function flushPendingBackupsNow(): void {
             settleAll({ success: false, error: 'Backup cancelled' });
             return;
           }
-          const data = await res.json().catch(() => ({ success: false }));
+          const { data } = await safeParseJsonResponse(res);
           if (data?.accountDeleted || data?.sessionRevoked || data?.forceLogout) {
             clearPendingUnloadBackup(slot.params.userId, slot.params.accountId);
             settleAll({ ...data, success: false });
@@ -1146,7 +1223,7 @@ export const apiService = {
         return null;
       }
       if (res.ok) {
-        const data = await res.json();
+        const { data } = await safeParseJsonResponse(res);
         if (data && data.success && data.user) {
           const merged: AuthUser = {
             ...(current?.user || {}),
@@ -1196,7 +1273,7 @@ export const apiService = {
       const headers = getAuthHeadersSnapshot(cleanUid ? { 'x-user-id': cleanUid } : undefined);
       const res = await fetch(`/api/auth/me?${q.toString()}`, { headers, credentials: 'include' });
       if (res.ok) {
-        const data = await res.json();
+        const { data } = await safeParseJsonResponse(res);
         if (data && data.success && data.user) {
           return data.user as AuthUser;
         }
@@ -1218,7 +1295,7 @@ export const apiService = {
         credentials: 'include',
       });
       if (res.ok) {
-        const data = await res.json();
+        const { data } = await safeParseJsonResponse(res);
         if (data && data.success) {
           return { success: true, email: data.email, username: data.username, user: data };
         }
@@ -1250,7 +1327,7 @@ export const apiService = {
           credentials: 'include',
         });
         if (res.ok) {
-          const data = await res.json();
+          const { data } = await safeParseJsonResponse(res);
           if (data && data.success && data.token) {
             cachedRegistrationHandshake = {
               token: data.token,
@@ -1361,7 +1438,7 @@ export const apiService = {
       clearTimeout(internalTimeout);
 
       if (res.ok) {
-        const data = await res.json();
+        const { data } = await safeParseJsonResponse(res);
         if (data && data.success && data.serverVerified) {
           const usernameTaken = Boolean(cleanUser && data.usernameChecked && data.usernameTaken);
           const emailTaken = Boolean(cleanEmail && data.emailChecked && data.emailTaken);
@@ -1380,7 +1457,7 @@ export const apiService = {
           };
         }
       } else {
-        const errData = await res.json().catch(() => null);
+        const { data: errData } = await safeParseJsonResponse(res);
         if (res.status === 403 && (errData?.botBlocked || errData?.isBot || errData?.tokenExpired)) {
           this.clearHandshakeToken();
           return {
@@ -1897,7 +1974,8 @@ export const apiService = {
           credentials: 'include',
           body: JSON.stringify(tok ? { ...params, stepUpToken: tok } : params),
         });
-        const serverRes = await res.json().catch(() => null);
+        const { data: parsedServerRes, isNonJson } = await safeParseJsonResponse(res);
+        const serverRes = isNonJson ? null : parsedServerRes;
         return { res, serverRes };
       };
       let { res, serverRes } = await executeChangePassword(params.stepUpToken);
@@ -1960,7 +2038,8 @@ export const apiService = {
         credentials: 'include',
         body: JSON.stringify(params),
       });
-      const data = await res.json().catch(() => null);
+      const { data: parsedData, isNonJson } = await safeParseJsonResponse(res);
+      const data = isNonJson ? null : parsedData;
       if (!data || typeof data !== 'object') {
         return {
           success: false,
@@ -2020,7 +2099,8 @@ export const apiService = {
         credentials: 'include',
         body: JSON.stringify(params),
       });
-      const data = await res.json().catch(() => null);
+      const { data: parsedData, isNonJson } = await safeParseJsonResponse(res);
+      const data = isNonJson ? null : parsedData;
 
       if (data && data.success) {
         return {
@@ -2080,7 +2160,7 @@ export const apiService = {
           credentials: 'include',
           body: JSON.stringify(tok ? { ...params, stepUpToken: tok } : params),
         });
-        const data = await res.json().catch(() => ({}));
+        const { data } = await safeParseJsonResponse(res);
         return { res, data };
       };
       let { res, data } = await executeReq(params.stepUpToken);
@@ -2139,7 +2219,7 @@ export const apiService = {
           credentials: 'include',
           body: JSON.stringify(tok ? { ...params, stepUpToken: tok } : params),
         });
-        const data = await res.json().catch(() => ({}));
+        const { data } = await safeParseJsonResponse(res);
         return { res, data };
       };
       let { res, data } = await executeVerify(params.stepUpToken);
@@ -2262,7 +2342,7 @@ export const apiService = {
           body: bodyStr,
           ...(utf8ByteLength(bodyStr) <= 60 * 1024 ? { keepalive: true } : {}),
         });
-        const d = await r.json().catch(() => ({}));
+        const { data: d } = await safeParseJsonResponse(r);
         return { res: r, data: d };
       };
 
@@ -2351,7 +2431,7 @@ export const apiService = {
           body: bodyStr,
           ...(withKeepAlive ? { keepalive: true } : {}),
         });
-        const data = await res.json().catch(() => ({}));
+        const { data, isNonJson } = await safeParseJsonResponse(res);
         if (res.status === 401 && (data?.accountDeleted || data?.sessionRevoked || data?.forceLogout)) {
           return {
             ...(data || {}),
@@ -2367,8 +2447,19 @@ export const apiService = {
         }
         return {
           ...(data || {}),
-          success: Boolean(res.ok && data?.success),
+          success: Boolean(res.ok && data?.success && !isNonJson),
           statusCode: res.status,
+          ...(isTransientHttpOrPayloadError(res.status, data, isNonJson) ? { retryable: true } : {}),
+          ...(!res.ok || isNonJson
+            ? {
+                error: getPoliteApiErrorMessage(
+                  res.status,
+                  data?.error,
+                  'تعذر حفظ النسخة الاحتياطية على السيرفر، سيتم إعادة المحاولة تلقائياً.',
+                  'Unable to save backup on server; will retry automatically.'
+                ),
+              }
+            : {}),
           ...(res.status === 413 ? { payloadTooLarge: true } : {}),
           ...(res.status === 429 ? { rateLimitExceeded: true } : {}),
           ...(res.status === 403 ? { forbidden: true } : {}),
@@ -2473,8 +2564,8 @@ export const apiService = {
     walletCurrency?: CurrencyCode;
     secondaryCurrency?: CurrencyCode;
     mode?: AppSyncMode;
-  }): Promise<{ success: boolean; walletCash?: number; walletCashUpdatedAt?: number; walletCashVersion?: number; walletCurrency?: CurrencyCode }> {
-    try {
+  }): Promise<{ success: boolean; walletCash?: number; walletCashUpdatedAt?: number; walletCashVersion?: number; walletCurrency?: CurrencyCode; error?: string }> {
+    const execSync = async () => {
       const res = await fetch('/api/sync/wallet-cash', {
         method: 'POST',
         headers: getAuthHeadersSnapshot(),
@@ -2482,7 +2573,21 @@ export const apiService = {
         body: JSON.stringify(params),
         keepalive: true,
       });
-      const data = await res.json();
+      const { data, isNonJson } = await safeParseJsonResponse(res);
+      return { res, data, isNonJson };
+    };
+    try {
+      let { res, data, isNonJson } = await execSync();
+      if (!res.ok && isTransientHttpOrPayloadError(res.status, data, isNonJson)) {
+        await new Promise((r) => setTimeout(r, 320));
+        ({ res, data, isNonJson } = await execSync());
+      }
+      if (!res.ok) {
+        return {
+          success: false,
+          error: getPoliteApiErrorMessage(res.status, data?.error || data?.message, 'تعذر مزامنة رصيد المحفظة مع الخادم', 'Unable to sync wallet balance with server'),
+        };
+      }
       return {
         success: Boolean(data?.success),
         ...(typeof data?.walletCash === 'number' ? { walletCash: data.walletCash } : {}),
@@ -2491,7 +2596,20 @@ export const apiService = {
         ...(data?.walletCurrency ? { walletCurrency: data.walletCurrency } : {}),
       };
     } catch {
-      return { success: false };
+      try {
+        await new Promise((r) => setTimeout(r, 320));
+        const { res, data } = await execSync();
+        if (!res.ok) return { success: false };
+        return {
+          success: Boolean(data?.success),
+          ...(typeof data?.walletCash === 'number' ? { walletCash: data.walletCash } : {}),
+          ...(typeof data?.walletCashUpdatedAt === 'number' ? { walletCashUpdatedAt: data.walletCashUpdatedAt } : {}),
+          ...(typeof data?.walletCashVersion === 'number' ? { walletCashVersion: data.walletCashVersion } : {}),
+          ...(data?.walletCurrency ? { walletCurrency: data.walletCurrency } : {}),
+        };
+      } catch {
+        return { success: false };
+      }
     }
   },
 
@@ -2500,14 +2618,30 @@ export const apiService = {
     accountId: string;
     mode: AppSyncMode;
   }): Promise<SyncResponse> {
-    try {
+    const execRestore = async () => {
       const res = await fetch('/api/sync/restore', {
         method: 'POST',
         headers: getAuthHeadersSnapshot(undefined, params.userId),
         credentials: 'include',
         body: JSON.stringify(params),
       });
-      const data = await res.json();
+      const { data, isNonJson } = await safeParseJsonResponse(res);
+      return { res, data, isNonJson };
+    };
+    try {
+      let res: Response;
+      let data: any;
+      let isNonJson = false;
+      try {
+        ({ res, data, isNonJson } = await execRestore());
+      } catch {
+        await new Promise((r) => setTimeout(r, 320));
+        ({ res, data, isNonJson } = await execRestore());
+      }
+      if (!res.ok && isTransientHttpOrPayloadError(res.status, data, isNonJson)) {
+        await new Promise((r) => setTimeout(r, 320));
+        ({ res, data, isNonJson } = await execRestore());
+      }
       if (res.status === 401 && (data?.accountDeleted || data?.sessionRevoked || data?.forceLogout)) {
         return {
           ...data,
@@ -2517,12 +2651,22 @@ export const apiService = {
           forceLogout: Boolean(data?.forceLogout || data?.accountDeleted),
         };
       }
+      if (!res.ok) {
+        return {
+          ...data,
+          success: false,
+          error: getPoliteApiErrorMessage(res.status, data?.error || data?.message, 'تعذر استرجاع السجلات من السيرفر', 'Unable to restore records from server'),
+        };
+      }
       if (data && data.success && data.hasData) {
         return data;
       }
       return data;
-    } catch (err: any) {
-      return { success: false, error: 'تعذر استرجاع السجلات من السيرفر' };
+    } catch {
+      return {
+        success: false,
+        error: getPoliteApiErrorMessage(503, '', 'تعذر استرجاع السجلات من السيرفر', 'Unable to restore records from server'),
+      };
     }
   },
 
@@ -2621,7 +2765,7 @@ export const apiService = {
           body: bodyStr,
           ...(canKeepAliveCreate ? { keepalive: true } : {}),
         });
-        const data = await res.json().catch(() => ({}));
+        const { data, isNonJson } = await safeParseJsonResponse(res);
         if (res.status === 403 && data?.stepUpRequired && !activeStepUpToken) {
           const autoTok = await this.resolveBiometricStepUp(data?.action || 'CREATE_TRANSACTION', params.senderUserId);
           if (autoTok) {
@@ -2638,18 +2782,46 @@ export const apiService = {
             error: data?.error ? safeString(data.error) : undefined,
           };
         }
+        if (!res.ok) {
+          const isTransient = isTransientHttpOrPayloadError(res.status, data, isNonJson);
+          if (isTransient && attempt + 1 < maxAttempts) {
+            attempt++;
+            await new Promise((r) => setTimeout(r, delayMs));
+            delayMs *= 2;
+            continue;
+          }
+          const politeErr = getPoliteApiErrorMessage(
+            res.status,
+            data?.error || data?.message,
+            'تعذر إرسال المعاملة أونلاين',
+            'Unable to create online transaction'
+          );
+          return {
+            ...data,
+            success: false,
+            retryable: isTransient,
+            error: politeErr,
+            message: politeErr,
+          };
+        }
         return data;
-      } catch (err: any) {
+      } catch {
         attempt++;
         if (attempt >= maxAttempts) {
-          return { success: false, message: 'تعذر إرسال إشعار المعاملة أونلاين بعد عدة محاولات بسبب انقطاع الاتصال' };
+          const msg = getActiveAppLanguage() !== 'en'
+            ? 'تعذر إرسال إشعار المعاملة أونلاين بعد عدة محاولات بسبب انقطاع الاتصال'
+            : 'Unable to send online transaction after several attempts due to connection drop';
+          return { success: false, error: msg, message: msg };
         }
         await new Promise((r) => setTimeout(r, delayMs));
         delayMs *= 2;
       }
     }
 
-    return { success: false, message: 'تعذر إرسال إشعار المعاملة أونلاين' };
+    const fallbackMsg = getActiveAppLanguage() !== 'en'
+      ? 'تعذر إرسال إشعار المعاملة أونلاين'
+      : 'Unable to send online transaction';
+    return { success: false, error: fallbackMsg, message: fallbackMsg };
   },
 
   /**
@@ -2705,20 +2877,20 @@ export const apiService = {
           body: bodyStr,
           ...(utf8ByteLength(bodyStr) <= 60 * 1024 ? { keepalive: true } : {}),
         });
-        const data = await res.json().catch(() => ({}));
-        return { res, data };
+        const { data, isNonJson } = await safeParseJsonResponse(res);
+        return { res, data, isNonJson };
       };
-      let { res, data } = await executeRespond(params.stepUpToken);
+      let { res, data, isNonJson } = await executeRespond(params.stepUpToken);
       if (res.status === 403 && data?.stepUpRequired && !params.stepUpToken) {
         const uid = this.getCurrentSession()?.user?.id;
         const autoTok = uid ? await this.resolveBiometricStepUp(data?.action || 'RESPOND_TRANSACTION', uid) : undefined;
         if (autoTok) {
-          ({ res, data } = await executeRespond(autoTok));
+          ({ res, data, isNonJson } = await executeRespond(autoTok));
         }
       }
-      if (!res.ok && (res.status === 502 || res.status === 503 || res.status === 504 || Boolean(data?.retryable))) {
-        await new Promise((r) => setTimeout(r, 350));
-        ({ res, data } = await executeRespond(params.stepUpToken));
+      if ((!res.ok || isNonJson) && isTransientHttpOrPayloadError(res.status, data, isNonJson)) {
+        await new Promise((r) => setTimeout(r, 320));
+        ({ res, data, isNonJson } = await executeRespond(params.stepUpToken));
       }
       if (res.status === 401 && (data?.accountDeleted || data?.sessionRevoked || data?.forceLogout)) {
         return {
@@ -2734,16 +2906,17 @@ export const apiService = {
           success: false,
           conflict: true,
           statusCode: res.status,
-          error: data?.error || (isAr ? 'تم البت في هذه المعاملة مسبقاً' : 'Conflict'),
-          message: data?.error || data?.message,
+          error: sanitizeRespondErr(data?.error || (isAr ? 'تم البت في هذه المعاملة مسبقاً' : 'Conflict'), res.status),
+          message: sanitizeRespondErr(data?.error || data?.message, res.status),
         };
       }
-      if (!res.ok) {
+      if (!res.ok || isNonJson) {
         const safeErr = sanitizeRespondErr(data?.error || data?.message, res.status);
         return {
           ...data,
           success: false,
           statusCode: res.status,
+          retryable: isTransientHttpOrPayloadError(res.status, data, isNonJson),
           rateLimitExceeded: Boolean(data?.rateLimitExceeded || res.status === 429),
           error: safeErr,
           message: safeErr,
@@ -2799,29 +2972,30 @@ export const apiService = {
           body: bodyStr,
           ...(utf8ByteLength(bodyStr) <= 60 * 1024 ? { keepalive: true } : {}),
         });
-        const data = await res.json().catch(() => ({}));
-        return { res, data };
+        const { data, isNonJson } = await safeParseJsonResponse(res);
+        return { res, data, isNonJson };
       };
       let activeStepUpTok = params.stepUpToken;
       let res: Response;
       let data: any;
+      let isNonJson = false;
       try {
-        ({ res, data } = await executeEditPend(activeStepUpTok));
+        ({ res, data, isNonJson } = await executeEditPend(activeStepUpTok));
       } catch {
-        await new Promise((r) => setTimeout(r, 350));
-        ({ res, data } = await executeEditPend(activeStepUpTok));
+        await new Promise((r) => setTimeout(r, 320));
+        ({ res, data, isNonJson } = await executeEditPend(activeStepUpTok));
       }
       if (res.status === 403 && data?.stepUpRequired && !activeStepUpTok) {
         const uid = this.getCurrentSession()?.user?.id;
         const autoTok = uid ? await this.resolveBiometricStepUp(data?.action || 'EDIT_TRANSACTION', uid) : undefined;
         if (autoTok) {
           activeStepUpTok = autoTok;
-          ({ res, data } = await executeEditPend(activeStepUpTok));
+          ({ res, data, isNonJson } = await executeEditPend(activeStepUpTok));
         }
       }
-      if (!res.ok && (res.status === 502 || res.status === 503 || res.status === 504 || Boolean(data?.retryable))) {
-        await new Promise((r) => setTimeout(r, 350));
-        ({ res, data } = await executeEditPend(activeStepUpTok));
+      if ((!res.ok || isNonJson) && isTransientHttpOrPayloadError(res.status, data, isNonJson)) {
+        await new Promise((r) => setTimeout(r, 320));
+        ({ res, data, isNonJson } = await executeEditPend(activeStepUpTok));
       }
       if (res.status === 401 && (data?.accountDeleted || data?.sessionRevoked || data?.forceLogout)) {
         return {
@@ -2831,20 +3005,20 @@ export const apiService = {
           error: data?.error ? safeString(data.error) : undefined,
         };
       }
-      if (!res.ok) {
+      if (!res.ok || isNonJson) {
         return {
           ...data,
           success: false,
           statusCode: res.status,
           conflict: Boolean(res.status === 409 || data?.conflict),
-          retryable: Boolean(data?.retryable || res.status === 502 || res.status === 503 || res.status === 504),
+          retryable: isTransientHttpOrPayloadError(res.status, data, isNonJson),
           rateLimitExceeded: Boolean(data?.rateLimitExceeded || res.status === 429),
-          error: data?.error || data?.message || 'تعذر تعديل المعاملة المعلقة',
+          error: getPoliteApiErrorMessage(res.status, data?.error || data?.message, 'تعذر تعديل المعاملة المعلقة', 'Unable to edit pending transaction'),
         };
       }
       return data;
     } catch {
-      return { success: false, retryable: true, error: 'تعذر تعديل المعاملة المعلقة' };
+      return { success: false, retryable: true, error: getPoliteApiErrorMessage(503, '', 'تعذر تعديل المعاملة المعلقة', 'Unable to edit pending transaction') };
     }
   },
 
@@ -2859,24 +3033,56 @@ export const apiService = {
     transactionId: string;
     mode?: string;
     stepUpToken?: string;
-  }): Promise<{ success: boolean; deletedCount?: number; debtDeletionForbidden?: boolean; walletCash?: number; message?: string; error?: string; stepUpRequired?: boolean; accountDeleted?: boolean; sessionRevoked?: boolean }> {
+    idempotencyKey?: string;
+  }): Promise<{
+    success: boolean;
+    deletedCount?: number;
+    debtDeletionForbidden?: boolean;
+    walletCash?: number;
+    message?: string;
+    error?: string;
+    stepUpRequired?: boolean;
+    accountDeleted?: boolean;
+    sessionRevoked?: boolean;
+    statusCode?: number;
+    conflict?: boolean;
+    retryable?: boolean;
+    rateLimitExceeded?: boolean;
+  }> {
+    const idempKey = params.idempotencyKey || `del_${params.transactionId}`;
     try {
       const sendReq = async (stepUpToken?: string) => {
+        const extraHeaders: Record<string, string> = { 'x-idempotency-key': idempKey };
+        if (stepUpToken) extraHeaders['x-step-up-token'] = stepUpToken;
+        const bodyStr = JSON.stringify(stepUpToken ? { ...params, stepUpToken } : params);
         const res = await fetch('/api/transactions/delete-direct', {
           method: 'POST',
-          headers: getAuthHeadersSnapshot(stepUpToken ? { 'x-step-up-token': stepUpToken } : undefined),
+          headers: getAuthHeadersSnapshot(extraHeaders),
           credentials: 'include',
-          body: JSON.stringify(stepUpToken ? { ...params, stepUpToken } : params),
-          keepalive: true,
+          body: bodyStr,
+          ...(utf8ByteLength(bodyStr) <= 60 * 1024 ? { keepalive: true } : {}),
         });
-        return { status: res.status, data: await res.json().catch(() => ({})) };
+        const { data, isNonJson } = await safeParseJsonResponse(res);
+        return { res, status: res.status, data, isNonJson };
       };
-      let current = await sendReq(params.stepUpToken);
-      if (current.status === 403 && current.data?.stepUpRequired && !params.stepUpToken) {
+      let activeStepUpTok = params.stepUpToken;
+      let current: { res: Response; status: number; data: any; isNonJson: boolean };
+      try {
+        current = await sendReq(activeStepUpTok);
+      } catch {
+        await new Promise((r) => setTimeout(r, 320));
+        current = await sendReq(activeStepUpTok);
+      }
+      if (current.status === 403 && current.data?.stepUpRequired && !activeStepUpTok) {
         const token = await apiService.resolveBiometricStepUp(current.data?.action || 'DELETE_TRANSACTION', params.userId);
         if (token) {
-          current = await sendReq(token);
+          activeStepUpTok = token;
+          current = await sendReq(activeStepUpTok);
         }
+      }
+      if ((!current.res.ok || current.isNonJson) && isTransientHttpOrPayloadError(current.status, current.data, current.isNonJson)) {
+        await new Promise((r) => setTimeout(r, 320));
+        current = await sendReq(activeStepUpTok);
       }
       if (current.status === 401 && (current.data?.accountDeleted || current.data?.sessionRevoked || current.data?.forceLogout)) {
         return {
@@ -2886,9 +3092,20 @@ export const apiService = {
           error: current.data?.error ? safeString(current.data.error) : undefined,
         };
       }
+      if (!current.res.ok || current.isNonJson) {
+        return {
+          ...current.data,
+          success: false,
+          statusCode: current.status,
+          conflict: Boolean(current.status === 409 || current.data?.conflict),
+          retryable: isTransientHttpOrPayloadError(current.status, current.data, current.isNonJson),
+          rateLimitExceeded: Boolean(current.data?.rateLimitExceeded || current.status === 429),
+          error: getPoliteApiErrorMessage(current.status, current.data?.error || current.data?.message, 'تعذر حذف المعاملة من السيرفر', 'Unable to delete transaction from server'),
+        };
+      }
       return current.data;
-    } catch (err: any) {
-      return { success: false, error: 'تعذر حذف المعاملة من السيرفر' };
+    } catch {
+      return { success: false, retryable: true, error: getPoliteApiErrorMessage(503, '', 'تعذر حذف المعاملة من السيرفر', 'Unable to delete transaction from server') };
     }
   },
 
@@ -2942,28 +3159,30 @@ export const apiService = {
           body: bodyStr,
           ...(utf8ByteLength(bodyStr) <= 60 * 1024 ? { keepalive: true } : {}),
         });
-        return { res, data: await res.json().catch(() => ({})) };
+        const { data, isNonJson } = await safeParseJsonResponse(res);
+        return { res, data, isNonJson };
       };
       let activeStepUpTok = params.stepUpToken;
       let res: Response;
       let data: any;
+      let isNonJson = false;
       try {
-        ({ res, data } = await sendReq(activeStepUpTok));
+        ({ res, data, isNonJson } = await sendReq(activeStepUpTok));
       } catch {
-        await new Promise((r) => setTimeout(r, 350));
-        ({ res, data } = await sendReq(activeStepUpTok));
+        await new Promise((r) => setTimeout(r, 320));
+        ({ res, data, isNonJson } = await sendReq(activeStepUpTok));
       }
       if (res.status === 403 && data?.stepUpRequired && !activeStepUpTok) {
         const uid = params.userId || this.getCurrentSession()?.user?.id;
         const autoTok = uid ? await this.resolveBiometricStepUp(data?.action || 'EDIT_TRANSACTION', uid) : undefined;
         if (autoTok) {
           activeStepUpTok = autoTok;
-          ({ res, data } = await sendReq(activeStepUpTok));
+          ({ res, data, isNonJson } = await sendReq(activeStepUpTok));
         }
       }
-      if (!res.ok && (res.status === 502 || res.status === 503 || res.status === 504 || Boolean(data?.retryable))) {
-        await new Promise((r) => setTimeout(r, 350));
-        ({ res, data } = await sendReq(activeStepUpTok));
+      if ((!res.ok || isNonJson) && isTransientHttpOrPayloadError(res.status, data, isNonJson)) {
+        await new Promise((r) => setTimeout(r, 320));
+        ({ res, data, isNonJson } = await sendReq(activeStepUpTok));
       }
       if (res.status === 401 && (data?.accountDeleted || data?.sessionRevoked || data?.forceLogout)) {
         return {
@@ -2973,20 +3192,20 @@ export const apiService = {
           error: data?.error ? safeString(data.error) : undefined,
         };
       }
-      if (!res.ok) {
+      if (!res.ok || isNonJson) {
         return {
           ...data,
           success: false,
           statusCode: res.status,
           conflict: Boolean(res.status === 409 || data?.conflict),
-          retryable: Boolean(data?.retryable || res.status === 502 || res.status === 503 || res.status === 504),
+          retryable: isTransientHttpOrPayloadError(res.status, data, isNonJson),
           rateLimitExceeded: Boolean(data?.rateLimitExceeded || res.status === 429),
-          error: data?.error || data?.message || 'تعذر تعديل المعاملة على السيرفر',
+          error: getPoliteApiErrorMessage(res.status, data?.error || data?.message, 'تعذر تعديل المعاملة على السيرفر', 'Unable to edit transaction on server'),
         };
       }
       return data;
     } catch {
-      return { success: false, retryable: true, error: 'تعذر تعديل المعاملة على السيرفر' };
+      return { success: false, retryable: true, error: getPoliteApiErrorMessage(503, '', 'تعذر تعديل المعاملة على السيرفر', 'Unable to edit transaction on server') };
     }
   },
 
@@ -3046,28 +3265,30 @@ export const apiService = {
           body: bodyStr,
           ...(utf8ByteLength(bodyStr) <= 60 * 1024 ? { keepalive: true } : {}),
         });
-        return { res, data: await res.json().catch(() => ({})) };
+        const { data, isNonJson } = await safeParseJsonResponse(res);
+        return { res, data, isNonJson };
       };
       let activeStepUpTok = params.stepUpToken;
       let res: Response;
       let data: any;
+      let isNonJson = false;
       try {
-        ({ res, data } = await sendReq(activeStepUpTok));
+        ({ res, data, isNonJson } = await sendReq(activeStepUpTok));
       } catch {
-        await new Promise((r) => setTimeout(r, 350));
-        ({ res, data } = await sendReq(activeStepUpTok));
+        await new Promise((r) => setTimeout(r, 320));
+        ({ res, data, isNonJson } = await sendReq(activeStepUpTok));
       }
       if (res.status === 403 && data?.stepUpRequired && !activeStepUpTok) {
         const uid = this.getCurrentSession()?.user?.id;
         const autoTok = uid ? await this.resolveBiometricStepUp(data?.action || 'EDIT_TRANSACTION', uid) : undefined;
         if (autoTok) {
           activeStepUpTok = autoTok;
-          ({ res, data } = await sendReq(activeStepUpTok));
+          ({ res, data, isNonJson } = await sendReq(activeStepUpTok));
         }
       }
-      if (!res.ok && (res.status === 502 || res.status === 503 || res.status === 504 || Boolean(data?.retryable))) {
-        await new Promise((r) => setTimeout(r, 350));
-        ({ res, data } = await sendReq(activeStepUpTok));
+      if (!res.ok && isTransientHttpOrPayloadError(res.status, data, isNonJson)) {
+        await new Promise((r) => setTimeout(r, 320));
+        ({ res, data, isNonJson } = await sendReq(activeStepUpTok));
       }
       if (res.status === 401 && (data?.accountDeleted || data?.sessionRevoked || data?.forceLogout)) {
         return {
@@ -3078,19 +3299,20 @@ export const apiService = {
         };
       }
       if (!res.ok) {
+        const politeErr = getPoliteApiErrorMessage(res.status, data?.error || data?.message, 'تعذر إرسال تعديل مبلغ الدين للسيرفر', 'Unable to submit debt modification');
         return {
           ...data,
           success: false,
           statusCode: res.status,
           conflict: Boolean(res.status === 409 || data?.conflict),
-          retryable: Boolean(data?.retryable || res.status === 502 || res.status === 503 || res.status === 504),
+          retryable: isTransientHttpOrPayloadError(res.status, data, isNonJson),
           rateLimitExceeded: Boolean(data?.rateLimitExceeded || res.status === 429),
-          error: data?.error || data?.message || 'تعذر إرسال تعديل مبلغ الدين للسيرفر',
+          error: politeErr,
         };
       }
       return data;
     } catch {
-      return { success: false, retryable: true, error: 'تعذر إرسال تعديل مبلغ الدين للسيرفر' };
+      return { success: false, retryable: true, error: getPoliteApiErrorMessage(503, '', 'تعذر إرسال تعديل مبلغ الدين للسيرفر', 'Unable to submit debt modification') };
     }
   },
 
@@ -3126,14 +3348,22 @@ export const apiService = {
     repaymentHistory?: any[];
     message?: string;
     error?: string;
+    statusCode?: number;
+    conflict?: boolean;
+    retryable?: boolean;
     stepUpRequired?: boolean;
     accountDeleted?: boolean;
     sessionRevoked?: boolean;
   }> {
+    const effClientRepaymentId = params.clientRepaymentId || `rep_${Date.now()}_${getSecureRandomHex(4)}`;
+    const payloadBase = { ...params, clientRepaymentId: effClientRepaymentId };
     try {
       const sendReq = async (tok?: string) => {
-        const bodyStr = JSON.stringify(tok ? { ...params, stepUpToken: tok } : params);
-        const extraHeaders = tok ? { 'x-step-up-token': tok } : undefined;
+        const bodyStr = JSON.stringify(tok ? { ...payloadBase, stepUpToken: tok } : payloadBase);
+        const extraHeaders: Record<string, string> = {
+          'x-idempotency-key': effClientRepaymentId,
+          ...(tok ? { 'x-step-up-token': tok } : {}),
+        };
         const res = await fetch('/api/transactions/partial-repayment', {
           method: 'POST',
           headers: getAuthHeadersSnapshot(extraHeaders),
@@ -3141,15 +3371,30 @@ export const apiService = {
           body: bodyStr,
           ...(utf8ByteLength(bodyStr) <= 60 * 1024 ? { keepalive: true } : {}),
         });
-        return { res, data: await res.json() };
+        const { data, isNonJson } = await safeParseJsonResponse(res);
+        return { res, data, isNonJson };
       };
-      let { res, data } = await sendReq(params.stepUpToken);
-      if (res.status === 403 && data?.stepUpRequired && !params.stepUpToken) {
+      let activeTok = params.stepUpToken;
+      let res: Response;
+      let data: any;
+      let isNonJson = false;
+      try {
+        ({ res, data, isNonJson } = await sendReq(activeTok));
+      } catch {
+        await new Promise((r) => setTimeout(r, 320));
+        ({ res, data, isNonJson } = await sendReq(activeTok));
+      }
+      if (res.status === 403 && data?.stepUpRequired && !activeTok) {
         const uid = this.getCurrentSession()?.user?.id;
         const autoTok = uid ? await this.resolveBiometricStepUp(data?.action || 'SETTLE_DEBT', uid) : undefined;
         if (autoTok) {
-          ({ res, data } = await sendReq(autoTok));
+          activeTok = autoTok;
+          ({ res, data, isNonJson } = await sendReq(activeTok));
         }
+      }
+      if (!res.ok && isTransientHttpOrPayloadError(res.status, data, isNonJson)) {
+        await new Promise((r) => setTimeout(r, 320));
+        ({ res, data, isNonJson } = await sendReq(activeTok));
       }
       if (res.status === 401 && (data?.accountDeleted || data?.sessionRevoked || data?.forceLogout)) {
         return {
@@ -3159,9 +3404,20 @@ export const apiService = {
           error: data?.error ? safeString(data.error) : undefined,
         };
       }
+      if (!res.ok) {
+        const politeErr = getPoliteApiErrorMessage(res.status, data?.error || data?.message, 'تعذر معالجة سداد الدين', 'Unable to process debt repayment');
+        return {
+          ...data,
+          success: false,
+          statusCode: res.status,
+          conflict: Boolean(res.status === 409 || data?.conflict),
+          retryable: isTransientHttpOrPayloadError(res.status, data, isNonJson),
+          error: politeErr,
+        };
+      }
       return data;
-    } catch (err: any) {
-      return { success: false, error: 'تعذر معالجة سداد الدين' };
+    } catch {
+      return { success: false, retryable: true, error: getPoliteApiErrorMessage(503, '', 'تعذر معالجة سداد الدين', 'Unable to process debt repayment') };
     }
   },
 
@@ -3190,6 +3446,8 @@ export const apiService = {
     activeLimitReached?: boolean;
     contactQuotaExceeded?: boolean;
     networkError?: boolean;
+    statusCode?: number;
+    retryable?: boolean;
     error?: string;
     stepUpRequired?: boolean;
     accountDeleted?: boolean;
@@ -3206,16 +3464,30 @@ export const apiService = {
           body: bodyStr,
           ...(utf8ByteLength(bodyStr) <= 60 * 1024 ? { keepalive: true } : {}),
         });
-        const data = await res.json().catch(() => ({}));
-        return { res, data };
+        const { data, isNonJson } = await safeParseJsonResponse(res);
+        return { res, data, isNonJson };
       };
-      let { res, data } = await sendReq(params.stepUpToken);
-      if (res.status === 403 && data?.stepUpRequired && !params.stepUpToken) {
+      let activeTok = params.stepUpToken;
+      let res: Response;
+      let data: any;
+      let isNonJson = false;
+      try {
+        ({ res, data, isNonJson } = await sendReq(activeTok));
+      } catch {
+        await new Promise((r) => setTimeout(r, 320));
+        ({ res, data, isNonJson } = await sendReq(activeTok));
+      }
+      if (res.status === 403 && data?.stepUpRequired && !activeTok) {
         const uid = params.userId || this.getCurrentSession()?.user?.id;
         const autoTok = uid ? await this.resolveBiometricStepUp(data?.action || 'CREATE_TRANSACTION', uid) : undefined;
         if (autoTok) {
-          ({ res, data } = await sendReq(autoTok));
+          activeTok = autoTok;
+          ({ res, data, isNonJson } = await sendReq(activeTok));
         }
+      }
+      if (!res.ok && isTransientHttpOrPayloadError(res.status, data, isNonJson)) {
+        await new Promise((r) => setTimeout(r, 320));
+        ({ res, data, isNonJson } = await sendReq(activeTok));
       }
       if (res.status === 401 && (data?.accountDeleted || data?.sessionRevoked || data?.forceLogout)) {
         return {
@@ -3225,12 +3497,22 @@ export const apiService = {
           error: data?.error ? safeString(data.error) : undefined,
         };
       }
+      if (!res.ok) {
+        const politeErr = getPoliteApiErrorMessage(res.status, data?.error || data?.message, 'تعذر حفظ المعاملة المباشرة على السيرفر', 'Unable to save direct transaction');
+        return {
+          ...(data || {}),
+          success: false,
+          statusCode: res.status,
+          retryable: isTransientHttpOrPayloadError(res.status, data, isNonJson),
+          error: politeErr,
+        };
+      }
       return {
         ...(data || {}),
         success: Boolean(res.ok && data?.success),
       };
     } catch {
-      return { success: false, networkError: true, error: 'تعذر حفظ المعاملة المباشرة على السيرفر' };
+      return { success: false, networkError: true, retryable: true, error: getPoliteApiErrorMessage(503, '', 'تعذر حفظ المعاملة المباشرة على السيرفر', 'Unable to save direct transaction') };
     }
   },
 
@@ -3271,6 +3553,7 @@ export const apiService = {
     action?: string;
     frozen?: boolean;
     statusCode?: number;
+    retryable?: boolean;
     rateLimitExceeded?: boolean;
     retryAfter?: number;
     networkError?: boolean;
@@ -3305,17 +3588,31 @@ export const apiService = {
           credentials: 'include',
           body: bodyStr,
         });
-        const data = await res.json().catch(() => ({}));
-        return { res, data };
+        const { data, isNonJson } = await safeParseJsonResponse(res);
+        return { res, data, isNonJson };
       };
 
-      let { res, data } = await sendBatchReq(params.stepUpToken);
-      if (res.status === 403 && data?.stepUpRequired && !params.stepUpToken) {
+      let activeTok = params.stepUpToken;
+      let res: Response;
+      let data: any;
+      let isNonJson = false;
+      try {
+        ({ res, data, isNonJson } = await sendBatchReq(activeTok));
+      } catch {
+        await new Promise((r) => setTimeout(r, 320));
+        ({ res, data, isNonJson } = await sendBatchReq(activeTok));
+      }
+      if (res.status === 403 && data?.stepUpRequired && !activeTok) {
         const uid = params.userId || this.getCurrentSession()?.user?.id;
         const autoTok = uid ? await this.resolveBiometricStepUp(data?.action || 'CREATE_TRANSACTION', uid) : undefined;
         if (autoTok) {
-          ({ res, data } = await sendBatchReq(autoTok));
+          activeTok = autoTok;
+          ({ res, data, isNonJson } = await sendBatchReq(activeTok));
         }
+      }
+      if (!res.ok && isTransientHttpOrPayloadError(res.status, data, isNonJson)) {
+        await new Promise((r) => setTimeout(r, 320));
+        ({ res, data, isNonJson } = await sendBatchReq(activeTok));
       }
       if (res.status === 401 && (data?.accountDeleted || data?.sessionRevoked || data?.forceLogout)) {
         return {
@@ -3324,6 +3621,17 @@ export const apiService = {
           accountDeleted: Boolean(data?.accountDeleted || data?.forceLogout),
           sessionRevoked: Boolean(data?.sessionRevoked || data?.forceLogout),
           error: data?.error ? safeString(data.error) : undefined,
+        };
+      }
+      if (!res.ok) {
+        const politeErr = getPoliteApiErrorMessage(res.status, data?.error || data?.message, 'تعذر الوصول للسيرفر لمزامنة المعاملات المباشرة', 'Unable to sync direct transactions batch');
+        return {
+          ...(data || {}),
+          success: false,
+          statusCode: res.status,
+          retryable: isTransientHttpOrPayloadError(res.status, data, isNonJson),
+          ...(res.status === 429 ? { rateLimitExceeded: true } : {}),
+          error: politeErr,
         };
       }
       return {
@@ -3336,7 +3644,8 @@ export const apiService = {
       return {
         success: false,
         networkError: true,
-        error: 'تعذر الوصول للسيرفر لمزامنة المعاملات المباشرة',
+        retryable: true,
+        error: getPoliteApiErrorMessage(503, '', 'تعذر الوصول للسيرفر لمزامنة المعاملات المباشرة', 'Unable to sync direct transactions batch'),
       };
     }
   },
@@ -3374,15 +3683,35 @@ export const apiService = {
     peerSettleRequired?: boolean;
     immutableError?: boolean;
     networkError?: boolean;
+    statusCode?: number;
+    conflict?: boolean;
+    retryable?: boolean;
     error?: string;
     stepUpRequired?: boolean;
     accountDeleted?: boolean;
     sessionRevoked?: boolean;
   }> {
+    const batchFallbackId = `rep_dir_${Date.now()}_${getSecureRandomHex(4)}`;
+    const normalizedSettlements = Array.isArray(params.settlements)
+      ? params.settlements.map((it, idx) => ({
+          ...it,
+          clientRepaymentId: it.clientRepaymentId || `${batchFallbackId}_${idx}`,
+        }))
+      : undefined;
+    const effTopRepId = params.clientRepaymentId || (!normalizedSettlements ? batchFallbackId : undefined);
+    const idempHeader = effTopRepId || normalizedSettlements?.[0]?.clientRepaymentId || batchFallbackId;
+    const payloadBase = {
+      ...params,
+      ...(effTopRepId ? { clientRepaymentId: effTopRepId } : {}),
+      ...(normalizedSettlements ? { settlements: normalizedSettlements } : {}),
+    };
     try {
       const sendReq = async (tok?: string) => {
-        const bodyStr = JSON.stringify(tok ? { ...params, stepUpToken: tok } : params);
-        const extraHeaders = tok ? { 'x-step-up-token': tok } : undefined;
+        const bodyStr = JSON.stringify(tok ? { ...payloadBase, stepUpToken: tok } : payloadBase);
+        const extraHeaders: Record<string, string> = {
+          'x-idempotency-key': idempHeader,
+          ...(tok ? { 'x-step-up-token': tok } : {}),
+        };
         const res = await fetch('/api/transactions/settle-direct', {
           method: 'POST',
           headers: getAuthHeadersSnapshot(extraHeaders),
@@ -3390,16 +3719,30 @@ export const apiService = {
           body: bodyStr,
           ...(utf8ByteLength(bodyStr) <= 60 * 1024 ? { keepalive: true } : {}),
         });
-        const data = await res.json().catch(() => ({}));
-        return { res, data };
+        const { data, isNonJson } = await safeParseJsonResponse(res);
+        return { res, data, isNonJson };
       };
-      let { res, data } = await sendReq(params.stepUpToken);
-      if (res.status === 403 && data?.stepUpRequired && !params.stepUpToken) {
+      let activeTok = params.stepUpToken;
+      let res: Response;
+      let data: any;
+      let isNonJson = false;
+      try {
+        ({ res, data, isNonJson } = await sendReq(activeTok));
+      } catch {
+        await new Promise((r) => setTimeout(r, 320));
+        ({ res, data, isNonJson } = await sendReq(activeTok));
+      }
+      if (res.status === 403 && data?.stepUpRequired && !activeTok) {
         const uid = params.userId || this.getCurrentSession()?.user?.id;
         const autoTok = uid ? await this.resolveBiometricStepUp(data?.action || 'SETTLE_DEBT', uid) : undefined;
         if (autoTok) {
-          ({ res, data } = await sendReq(autoTok));
+          activeTok = autoTok;
+          ({ res, data, isNonJson } = await sendReq(activeTok));
         }
+      }
+      if (!res.ok && isTransientHttpOrPayloadError(res.status, data, isNonJson)) {
+        await new Promise((r) => setTimeout(r, 320));
+        ({ res, data, isNonJson } = await sendReq(activeTok));
       }
       if (res.status === 401 && (data?.accountDeleted || data?.sessionRevoked || data?.forceLogout)) {
         return {
@@ -3409,12 +3752,23 @@ export const apiService = {
           error: data?.error ? safeString(data.error) : undefined,
         };
       }
+      if (!res.ok) {
+        const politeErr = getPoliteApiErrorMessage(res.status, data?.error || data?.message, 'تعذر تسوية المعاملة المباشرة على السيرفر', 'Unable to settle direct transaction');
+        return {
+          ...(data || {}),
+          success: false,
+          statusCode: res.status,
+          conflict: Boolean(res.status === 409 || data?.conflict),
+          retryable: isTransientHttpOrPayloadError(res.status, data, isNonJson),
+          error: politeErr,
+        };
+      }
       return {
         ...(data || {}),
         success: Boolean(res.ok && data?.success),
       };
     } catch {
-      return { success: false, networkError: true, error: 'تعذر تسوية المعاملة المباشرة على السيرفر' };
+      return { success: false, networkError: true, retryable: true, error: getPoliteApiErrorMessage(503, '', 'تعذر تسوية المعاملة المباشرة على السيرفر', 'Unable to settle direct transaction') };
     }
   },
 
@@ -3437,7 +3791,7 @@ export const apiService = {
           body: bodyStr,
           ...(utf8ByteLength(bodyStr) <= 60 * 1024 ? { keepalive: true } : {}),
         });
-        const data = await res.json().catch(() => ({}));
+        const { data } = await safeParseJsonResponse(res);
         return { res, data };
       };
       let { res, data } = await sendReq(stepUpToken);
@@ -3466,7 +3820,7 @@ export const apiService = {
         credentials: 'include',
         body: JSON.stringify({ userId }),
       });
-      const data = await res.json();
+      const { data } = await safeParseJsonResponse(res);
       if (data && data.success && data.hasData && Array.isArray(data.accounts) && data.accounts.length > 0) {
         return data.accounts;
       }
@@ -3489,7 +3843,7 @@ export const apiService = {
         credentials: 'include',
         body: JSON.stringify(activeToken ? { token: activeToken } : {}),
       });
-      const data = await res.json();
+      const { data } = await safeParseJsonResponse(res);
       if (res.status === 401 && (data?.sessionRevoked || data?.accountDeleted || data?.forceLogout)) {
         this.clearSession();
         return {
@@ -3530,7 +3884,8 @@ export const apiService = {
           cache: 'no-store',
           headers: { Accept: 'application/json' },
         });
-        const data = await res.json().catch(() => null);
+        const { data: parsedData, isNonJson } = await safeParseJsonResponse(res);
+        const data = isNonJson ? null : parsedData;
         if (data && data.success && data.challengeId) {
           return data;
         }
@@ -3582,7 +3937,8 @@ export const apiService = {
           ...(turnstileToken ? { turnstileToken } : {}),
         }),
       });
-      const data = await res.json().catch(() => null);
+      const { data: parsedData, isNonJson } = await safeParseJsonResponse(res);
+      const data = isNonJson ? null : parsedData;
       if (!data || typeof data !== 'object') {
         return { success: false, error: 'الاتصال بالإنترنت ضعيف أو تعذر الوصول للسيرفر، يرجى المحاولة مجدداً' };
       }
@@ -3612,27 +3968,47 @@ export const apiService = {
     extendedAt?: string;
     requestedAt?: string;
     stepUpToken?: string;
-  }): Promise<{ success: boolean; message?: string; error?: string; transaction?: Transaction; deletedNotificationIds?: string[]; stepUpRequired?: boolean; accountDeleted?: boolean; sessionRevoked?: boolean }> {
+  }): Promise<{ success: boolean; message?: string; error?: string; statusCode?: number; conflict?: boolean; retryable?: boolean; transaction?: Transaction; deletedNotificationIds?: string[]; stepUpRequired?: boolean; accountDeleted?: boolean; sessionRevoked?: boolean }> {
+    const effExtId = params.extId || `ext_${Date.now()}_${getSecureRandomHex(4)}`;
+    const payloadBase = { ...params, extId: effExtId };
     try {
       const executeExtend = async (tok?: string) => {
-        const bodyStr = JSON.stringify(tok ? { ...params, stepUpToken: tok } : params);
+        const bodyStr = JSON.stringify(tok ? { ...payloadBase, stepUpToken: tok } : payloadBase);
+        const extraHeaders: Record<string, string> = {
+          'x-idempotency-key': effExtId,
+          ...(tok ? { 'x-step-up-token': tok } : {}),
+        };
         const res = await fetch('/api/transactions/extend-debt', {
           method: 'POST',
-          headers: getAuthHeadersSnapshot(tok ? { 'x-step-up-token': tok } : undefined),
+          headers: getAuthHeadersSnapshot(extraHeaders),
           credentials: 'include',
           body: bodyStr,
           ...(utf8ByteLength(bodyStr) <= 60 * 1024 ? { keepalive: true } : {}),
         });
-        const data = await res.json().catch(() => ({}));
-        return { res, data };
+        const { data, isNonJson } = await safeParseJsonResponse(res);
+        return { res, data, isNonJson };
       };
-      let { res, data } = await executeExtend(params.stepUpToken);
-      if (res.status === 403 && data?.stepUpRequired && !params.stepUpToken) {
+      let activeTok = params.stepUpToken;
+      let res: Response;
+      let data: any;
+      let isNonJson = false;
+      try {
+        ({ res, data, isNonJson } = await executeExtend(activeTok));
+      } catch {
+        await new Promise((r) => setTimeout(r, 320));
+        ({ res, data, isNonJson } = await executeExtend(activeTok));
+      }
+      if (res.status === 403 && data?.stepUpRequired && !activeTok) {
         const uid = this.getCurrentSession()?.user?.id;
         const autoTok = uid ? await this.resolveBiometricStepUp(data?.action || 'EDIT_TRANSACTION', uid) : undefined;
         if (autoTok) {
-          ({ res, data } = await executeExtend(autoTok));
+          activeTok = autoTok;
+          ({ res, data, isNonJson } = await executeExtend(activeTok));
         }
+      }
+      if (!res.ok && isTransientHttpOrPayloadError(res.status, data, isNonJson)) {
+        await new Promise((r) => setTimeout(r, 320));
+        ({ res, data, isNonJson } = await executeExtend(activeTok));
       }
       if (res.status === 401 && (data?.accountDeleted || data?.sessionRevoked || data?.forceLogout)) {
         return {
@@ -3642,9 +4018,20 @@ export const apiService = {
           error: data?.error ? safeString(data.error) : undefined,
         };
       }
+      if (!res.ok) {
+        const politeErr = getPoliteApiErrorMessage(res.status, data?.error || data?.message, 'تعذر تمديد الأجل', 'Unable to extend due date');
+        return {
+          ...data,
+          success: false,
+          statusCode: res.status,
+          conflict: Boolean(res.status === 409 || data?.conflict),
+          retryable: isTransientHttpOrPayloadError(res.status, data, isNonJson),
+          error: politeErr,
+        };
+      }
       return data;
-    } catch (err: any) {
-      return { success: false, error: err?.message || 'تعذر تمديد الأجل' };
+    } catch {
+      return { success: false, retryable: true, error: getPoliteApiErrorMessage(503, '', 'تعذر تمديد الأجل', 'Unable to extend due date') };
     }
   },
 
@@ -3659,19 +4046,58 @@ export const apiService = {
     amount: number;
     currency: string;
     customMessage?: string;
-  }): Promise<{ success: boolean; message?: string; error?: string; emailSent?: boolean }> {
-    try {
-      const bodyStr = JSON.stringify(params);
+  }): Promise<{ success: boolean; message?: string; error?: string; emailSent?: boolean; statusCode?: number; retryable?: boolean; accountDeleted?: boolean; sessionRevoked?: boolean }> {
+    const bodyStr = JSON.stringify(params);
+    const useKeepAlive = utf8ByteLength(bodyStr) <= 60 * 1024;
+    const execReminder = async () => {
       const res = await fetch('/api/transactions/send-debt-reminder', {
         method: 'POST',
         headers: getAuthHeadersSnapshot(),
         credentials: 'include',
         body: bodyStr,
-        ...(utf8ByteLength(bodyStr) <= 60 * 1024 ? { keepalive: true } : {}),
+        ...(useKeepAlive ? { keepalive: true } : {}),
       });
-      return await res.json();
+      const { data, isNonJson } = await safeParseJsonResponse(res);
+      return { res, data, isNonJson };
+    };
+    try {
+      let res: Response;
+      let data: any;
+      let isNonJson = false;
+      try {
+        ({ res, data, isNonJson } = await execReminder());
+      } catch {
+        await new Promise((r) => setTimeout(r, 320));
+        ({ res, data, isNonJson } = await execReminder());
+      }
+      if (!res.ok && isTransientHttpOrPayloadError(res.status, data, isNonJson)) {
+        await new Promise((r) => setTimeout(r, 320));
+        ({ res, data, isNonJson } = await execReminder());
+      }
+      if (res.status === 401 && (data?.accountDeleted || data?.sessionRevoked || data?.forceLogout)) {
+        return {
+          success: false,
+          statusCode: res.status,
+          accountDeleted: Boolean(data?.accountDeleted || data?.forceLogout),
+          sessionRevoked: Boolean(data?.sessionRevoked || data?.forceLogout),
+          error: data?.error ? safeString(data.error) : undefined,
+        };
+      }
+      if (!res.ok || isNonJson) {
+        const politeErr = getPoliteApiErrorMessage(res.status, data?.error || data?.message, 'تعذر إرسال التنبيه عبر السيرفر', 'Unable to send reminder via server');
+        return {
+          ...data,
+          success: false,
+          statusCode: res.status,
+          retryable: isTransientHttpOrPayloadError(res.status, data, isNonJson),
+          error: politeErr,
+          message: politeErr,
+        };
+      }
+      return data;
     } catch {
-      return { success: false, message: 'تعذر إرسال التنبيه عبر السيرفر' };
+      const msg = getPoliteApiErrorMessage(503, '', 'تعذر إرسال التنبيه عبر السيرفر', 'Unable to send reminder via server');
+      return { success: false, statusCode: 503, retryable: true, error: msg, message: msg };
     }
   },
 
@@ -3684,6 +4110,8 @@ export const apiService = {
     paymentAmount: number;
     currency?: string;
     debtTransactionIds?: string[];
+    clientMultiSettleId?: string;
+    idempotencyKey?: string;
     stepUpToken?: string;
   }): Promise<{
     success: boolean;
@@ -3692,14 +4120,22 @@ export const apiService = {
     totalApplied?: number;
     message?: string;
     error?: string;
+    statusCode?: number;
+    conflict?: boolean;
+    retryable?: boolean;
     stepUpRequired?: boolean;
     accountDeleted?: boolean;
     sessionRevoked?: boolean;
   }> {
+    const effMultiId = params.clientMultiSettleId || params.idempotencyKey || `multi_${Date.now()}_${getSecureRandomHex(4)}`;
+    const payloadBase = { ...params, clientMultiSettleId: effMultiId };
     try {
       const sendReq = async (stepUpToken?: string) => {
-        const bodyStr = JSON.stringify(stepUpToken ? { ...params, stepUpToken } : params);
-        const extraHeaders = stepUpToken ? { 'x-step-up-token': stepUpToken } : undefined;
+        const bodyStr = JSON.stringify(stepUpToken ? { ...payloadBase, stepUpToken } : payloadBase);
+        const extraHeaders: Record<string, string> = {
+          'x-idempotency-key': effMultiId,
+          ...(stepUpToken ? { 'x-step-up-token': stepUpToken } : {}),
+        };
         const res = await fetch('/api/transactions/settle-multi-debt', {
           method: 'POST',
           headers: getAuthHeadersSnapshot(extraHeaders),
@@ -3707,15 +4143,28 @@ export const apiService = {
           body: bodyStr,
           ...(utf8ByteLength(bodyStr) <= 60 * 1024 ? { keepalive: true } : {}),
         });
-        return { status: res.status, data: await res.json() };
+        const { data, isNonJson } = await safeParseJsonResponse(res);
+        return { res, status: res.status, data, isNonJson };
       };
-      let current = await sendReq(params.stepUpToken);
-      if (current.status === 403 && current.data?.stepUpRequired && !params.stepUpToken) {
+      let activeTok = params.stepUpToken;
+      let current: { res: Response; status: number; data: any; isNonJson: boolean };
+      try {
+        current = await sendReq(activeTok);
+      } catch {
+        await new Promise((r) => setTimeout(r, 320));
+        current = await sendReq(activeTok);
+      }
+      if (current.status === 403 && current.data?.stepUpRequired && !activeTok) {
         const uid = apiService.getCurrentSession()?.user?.id;
         const token = uid ? await apiService.resolveBiometricStepUp(current.data?.action || 'SETTLE_DEBT', uid) : undefined;
         if (token) {
-          current = await sendReq(token);
+          activeTok = token;
+          current = await sendReq(activeTok);
         }
+      }
+      if (!current.res.ok && isTransientHttpOrPayloadError(current.status, current.data, current.isNonJson)) {
+        await new Promise((r) => setTimeout(r, 320));
+        current = await sendReq(activeTok);
       }
       if (current.status === 401 && (current.data?.accountDeleted || current.data?.sessionRevoked || current.data?.forceLogout)) {
         return {
@@ -3725,9 +4174,20 @@ export const apiService = {
           error: current.data?.error ? safeString(current.data.error) : undefined,
         };
       }
+      if (!current.res.ok) {
+        const politeErr = getPoliteApiErrorMessage(current.status, current.data?.error || current.data?.message, 'تعذر معالجة السداد المتعدد', 'Unable to process multi-debt settlement');
+        return {
+          ...current.data,
+          success: false,
+          statusCode: current.status,
+          conflict: Boolean(current.status === 409 || current.data?.conflict),
+          retryable: isTransientHttpOrPayloadError(current.status, current.data, current.isNonJson),
+          error: politeErr,
+        };
+      }
       return current.data;
-    } catch (err: any) {
-      return { success: false, error: err?.message || 'تعذر معالجة السداد المتعدد' };
+    } catch {
+      return { success: false, retryable: true, error: getPoliteApiErrorMessage(503, '', 'تعذر معالجة السداد المتعدد', 'Unable to process multi-debt settlement') };
     }
   },
 
@@ -3740,6 +4200,8 @@ export const apiService = {
     currency?: string;
     mode?: string;
     debtTransactionIds?: string[];
+    clientNettingId?: string;
+    idempotencyKey?: string;
     stepUpToken?: string;
   }): Promise<{
     success: boolean;
@@ -3755,29 +4217,51 @@ export const apiService = {
     updatedTransactions?: Transaction[];
     message?: string;
     error?: string;
+    statusCode?: number;
+    conflict?: boolean;
+    retryable?: boolean;
     stepUpRequired?: boolean;
     accountDeleted?: boolean;
     sessionRevoked?: boolean;
   }> {
+    const effNetId = params.clientNettingId || params.idempotencyKey || `net_${Date.now()}_${getSecureRandomHex(4)}`;
+    const payloadBase = { ...params, clientNettingId: effNetId };
     try {
       const sendReq = async (stepUpToken?: string) => {
-        const bodyStr = JSON.stringify(stepUpToken ? { ...params, stepUpToken } : params);
+        const bodyStr = JSON.stringify(stepUpToken ? { ...payloadBase, stepUpToken } : payloadBase);
+        const extraHeaders: Record<string, string> = {
+          'x-idempotency-key': effNetId,
+          ...(stepUpToken ? { 'x-step-up-token': stepUpToken } : {}),
+        };
         const res = await fetch('/api/debts/netting', {
           method: 'POST',
-          headers: getAuthHeadersSnapshot(stepUpToken ? { 'x-step-up-token': stepUpToken } : undefined),
+          headers: getAuthHeadersSnapshot(extraHeaders),
           credentials: 'include',
           body: bodyStr,
           ...(utf8ByteLength(bodyStr) <= 60 * 1024 ? { keepalive: true } : {}),
         });
-        return { status: res.status, data: await res.json().catch(() => ({})) };
+        const { data, isNonJson } = await safeParseJsonResponse(res);
+        return { res, status: res.status, data, isNonJson };
       };
-      let current = await sendReq(params.stepUpToken);
-      if (current.status === 403 && current.data?.stepUpRequired && !params.stepUpToken) {
+      let activeTok = params.stepUpToken;
+      let current: { res: Response; status: number; data: any; isNonJson: boolean };
+      try {
+        current = await sendReq(activeTok);
+      } catch {
+        await new Promise((r) => setTimeout(r, 320));
+        current = await sendReq(activeTok);
+      }
+      if (current.status === 403 && current.data?.stepUpRequired && !activeTok) {
         const uid = apiService.getCurrentSession()?.user?.id;
         const token = uid ? await apiService.resolveBiometricStepUp(current.data?.action || 'NETTING_SETTLEMENT', uid) : undefined;
         if (token) {
-          current = await sendReq(token);
+          activeTok = token;
+          current = await sendReq(activeTok);
         }
+      }
+      if (!current.res.ok && isTransientHttpOrPayloadError(current.status, current.data, current.isNonJson)) {
+        await new Promise((r) => setTimeout(r, 320));
+        current = await sendReq(activeTok);
       }
       if (current.status === 401 && (current.data?.accountDeleted || current.data?.sessionRevoked || current.data?.forceLogout)) {
         return {
@@ -3787,9 +4271,20 @@ export const apiService = {
           error: current.data?.error ? safeString(current.data.error) : undefined,
         };
       }
+      if (!current.res.ok) {
+        const politeErr = getPoliteApiErrorMessage(current.status, current.data?.error || current.data?.message, 'تعذر إجراء المقاصة التلقائية', 'Unable to perform bilateral netting');
+        return {
+          ...current.data,
+          success: false,
+          statusCode: current.status,
+          conflict: Boolean(current.status === 409 || current.data?.conflict),
+          retryable: isTransientHttpOrPayloadError(current.status, current.data, current.isNonJson),
+          error: politeErr,
+        };
+      }
       return current.data;
-    } catch (err: any) {
-      return { success: false, error: err?.message || 'تعذر إجراء المقاصة التلقائية' };
+    } catch {
+      return { success: false, retryable: true, error: getPoliteApiErrorMessage(503, '', 'تعذر إجراء المقاصة التلقائية', 'Unable to perform bilateral netting') };
     }
   },
 
@@ -3801,7 +4296,8 @@ export const apiService = {
         credentials: 'include',
         body: JSON.stringify({}),
       });
-      return await res.json().catch(() => ({ success: false }));
+      const { data } = await safeParseJsonResponse(res);
+      return data?.challenge || data?.success ? data : { success: false };
     } catch {
       return { success: false, error: 'الاتصال بالإنترنت ضعيف أو تعذر الوصول للسيرفر، يرجى المحاولة مجدداً' };
     }
@@ -3846,7 +4342,7 @@ export const apiService = {
             ...(tok ? { stepUpToken: tok } : {}),
           }),
         });
-        const data = await res.json().catch(() => ({}));
+        const { data } = await safeParseJsonResponse(res);
         return { res, data };
       };
 
@@ -3900,7 +4396,7 @@ export const apiService = {
         credentials: 'include',
         body: JSON.stringify(params),
       });
-      const data = await res.json().catch(() => ({}));
+      const { data } = await safeParseJsonResponse(res);
       return {
         ...data,
         status: res.status,
@@ -4019,7 +4515,8 @@ export const apiService = {
             ...(tok ? { stepUpToken: tok } : {}),
           }),
         });
-        return { res, data: await res.json().catch(() => ({})) };
+        const { data } = await safeParseJsonResponse(res);
+        return { res, data };
       };
       let { res, data } = await sendReq(stepUpToken);
       if (res.status === 403 && data?.stepUpRequired && !stepUpToken) {
@@ -4054,7 +4551,8 @@ export const apiService = {
           credentials: 'include',
           body: JSON.stringify(tok ? { ...params, stepUpToken: tok } : params),
         });
-        return { res, data: await res.json().catch(() => ({})) };
+        const { data } = await safeParseJsonResponse(res);
+        return { res, data };
       };
       let { res, data } = await sendReq(params.stepUpToken);
       if (res.status === 403 && data?.stepUpRequired && !params.stepUpToken) {
@@ -4089,7 +4587,8 @@ export const apiService = {
           credentials: 'include',
           body: JSON.stringify(tok ? { ...params, stepUpToken: tok } : params),
         });
-        return { res, data: await res.json().catch(() => ({})) };
+        const { data } = await safeParseJsonResponse(res);
+        return { res, data };
       };
       let { res, data } = await sendReq(params.stepUpToken);
       if (res.status === 403 && data?.stepUpRequired && !params.stepUpToken) {
@@ -4141,7 +4640,7 @@ export const apiService = {
         credentials: 'include',
         body: JSON.stringify({ stepUpToken, action }),
       });
-      const data = await res.json();
+      const { data } = await safeParseJsonResponse(res);
       if (res.ok && data?.success) {
         consumedStepUpTokensLocal.add(stepUpToken);
       } else if (res.status === 409 || res.status === 401 || data?.tokenAlreadyConsumed) {
@@ -4189,7 +4688,7 @@ export const apiService = {
         body: bodyStr,
         ...(utf8ByteLength(bodyStr) <= 60 * 1024 ? { keepalive: true } : {}),
       });
-      const data = await res.json();
+      const { data } = await safeParseJsonResponse(res);
       return data;
     } catch (err: any) {
       return { success: false, error: err?.message || 'تعذر إرسال طلب الصداقة' };
@@ -4218,7 +4717,7 @@ export const apiService = {
         headers,
         credentials: 'include',
       });
-      const data = await res.json();
+      const { data } = await safeParseJsonResponse(res);
       if (res.status === 401 && (data?.accountDeleted || data?.sessionRevoked || data?.forceLogout)) {
         return {
           success: false,
@@ -4270,7 +4769,7 @@ export const apiService = {
         body: bodyStr,
         ...(utf8ByteLength(bodyStr) <= 60 * 1024 ? { keepalive: true } : {}),
       });
-      const data = await res.json();
+      const { data } = await safeParseJsonResponse(res);
       return data;
     } catch (err: any) {
       return { success: false, error: err?.message || 'تعذر الرد على طلب الصداقة' };
@@ -4297,7 +4796,7 @@ export const apiService = {
         headers: getAuthHeadersSnapshot(),
         credentials: 'include',
       });
-      const data = await res.json();
+      const { data } = await safeParseJsonResponse(res);
       return data;
     } catch (err: any) {
       return {
@@ -4329,7 +4828,7 @@ export const apiService = {
         headers,
         credentials: 'include',
       });
-      const data = await res.json();
+      const { data } = await safeParseJsonResponse(res);
       if (res.status === 401 && (data?.accountDeleted || data?.sessionRevoked || data?.forceLogout)) {
         return {
           success: false,
@@ -4368,7 +4867,7 @@ export const apiService = {
         body: bodyStr,
         ...(utf8ByteLength(bodyStr) <= 60 * 1024 ? { keepalive: true } : {}),
       });
-      const data = await res.json();
+      const { data } = await safeParseJsonResponse(res);
       return { success: Boolean(data?.success) };
     } catch {
       return { success: false };
@@ -4393,7 +4892,7 @@ export const apiService = {
         body: bodyStr,
         ...(utf8ByteLength(bodyStr) <= 60 * 1024 ? { keepalive: true } : {}),
       });
-      const data = await res.json();
+      const { data } = await safeParseJsonResponse(res);
       return { success: Boolean(data?.success) };
     } catch {
       return { success: false };
@@ -4434,7 +4933,8 @@ export const apiService = {
           body: bodyStr,
           ...(utf8ByteLength(bodyStr) <= 60 * 1024 ? { keepalive: true } : {}),
         });
-        return { res, data: await res.json() };
+        const { data } = await safeParseJsonResponse(res);
+        return { res, data };
       };
       let { res, data } = await sendReq(params.stepUpToken);
       if (res.status === 403 && data?.stepUpRequired && !params.stepUpToken) {
@@ -4498,7 +4998,7 @@ export const apiService = {
         credentials: 'include',
         body: JSON.stringify(params),
       });
-      const data = await res.json();
+      const { data } = await safeParseJsonResponse(res);
       let summary = data?.blockerSummary;
       if (!summary && data?.blockers && !Array.isArray(data.blockers)) {
         summary = data.blockers;
@@ -4583,7 +5083,8 @@ export const apiService = {
           credentials: 'include',
           body: JSON.stringify(stepUpToken ? { ...params, stepUpToken } : params),
         });
-        return { status: res.status, data: await res.json().catch(() => ({})) };
+        const { data } = await safeParseJsonResponse(res);
+        return { status: res.status, data };
       };
       let current = await sendReq(params.stepUpToken);
       if (current.status === 403 && current.data?.stepUpRequired && !params.stepUpToken) {
@@ -4645,7 +5146,8 @@ export const apiService = {
           credentials: 'include',
           body: JSON.stringify({ ...params, ...(stepUpToken ? { stepUpToken } : {}), secureDelete: true }),
         });
-        return { status: res.status, data: await res.json().catch(() => ({})) };
+        const { data } = await safeParseJsonResponse(res);
+        return { status: res.status, data };
       };
       let current = await sendReq(params.stepUpToken);
       if (current.status === 403 && current.data?.stepUpRequired && !params.stepUpToken) {
@@ -4680,7 +5182,8 @@ export const apiService = {
           credentials: 'include',
           body: JSON.stringify(stepUpToken ? { ...params, stepUpToken } : params),
         });
-        return { status: res.status, data: await res.json().catch(() => ({})) };
+        const { data } = await safeParseJsonResponse(res);
+        return { status: res.status, data };
       };
       let current = await sendReq(params.stepUpToken);
       if (current.status === 403 && current.data?.stepUpRequired && !params.stepUpToken) {

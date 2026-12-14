@@ -4554,6 +4554,7 @@ interface ServerLedgerEntry {
   deletedTransactionIds?: string[];
   deletedContactIds?: string[];
   unfriendedPeers?: string[];
+  processedIdempotencyOps?: Array<{ key: string; status?: number; body: any; at: string }>;
   updatedAt: string;
 }
 
@@ -8737,6 +8738,56 @@ async function saveChangedLedgerKeys(
   }
   if (Object.keys(dirty).length > 0) {
     await saveLedgerKeys(dirty, [], beforeSnap);
+  }
+}
+
+function findPersistedLedgerIdempotencyOp(
+  ledgers: Record<string, ServerLedgerEntry>,
+  scopedKey: string
+): { status: number; body: any; at: string } | null {
+  if (!scopedKey || !ledgers) return null;
+  for (const entry of Object.values(ledgers)) {
+    if (!entry || !Array.isArray(entry.processedIdempotencyOps)) continue;
+    const hit = entry.processedIdempotencyOps.find((op) => op && op.key === scopedKey);
+    if (hit && hit.body !== undefined) {
+      return {
+        status: typeof hit.status === 'number' ? hit.status : 200,
+        body: hit.body,
+        at: String(hit.at || ''),
+      };
+    }
+  }
+  return null;
+}
+
+function recordPersistedLedgerIdempotencyOp(
+  ledgers: Record<string, ServerLedgerEntry>,
+  scopedKey: string,
+  status: number,
+  body: any,
+  targetEntries?: Iterable<ServerLedgerEntry> | null,
+  ownerKeySet?: Set<string>
+): void {
+  if (!scopedKey || !ledgers) return;
+  const nowAt = new Date().toISOString();
+  const candidates: ServerLedgerEntry[] = [];
+  if (targetEntries) {
+    for (const e of targetEntries) {
+      if (e && !candidates.includes(e)) candidates.push(e);
+    }
+  } else {
+    for (const [k, e] of Object.entries(ledgers)) {
+      if (!e || k.endsWith('_accounts_list')) continue;
+      if (ownerKeySet && ownerKeySet.size > 0 && !doesLedgerKeyBelongToKeys(k, e, ownerKeySet)) continue;
+      if (!candidates.includes(e)) candidates.push(e);
+    }
+  }
+  for (const entry of candidates) {
+    const existing = Array.isArray(entry.processedIdempotencyOps)
+      ? entry.processedIdempotencyOps.filter((op) => op && op.key !== scopedKey)
+      : [];
+    existing.push({ key: scopedKey, status, body, at: nowAt });
+    entry.processedIdempotencyOps = existing.slice(-40);
   }
 }
 
@@ -20871,7 +20922,13 @@ app.post(['/api/sync/backup', '/sync/backup', '/api/sync-ledgers', '/sync-ledger
     });
     });
   } catch (err: any) {
-    return res.status(500).json({ success: false, error: getSafeServerErrorMessage(err, 'خطأ في المزامنة') });
+    const status = err?.statusCode || 500;
+    return res.status(status).json({
+      success: false,
+      retryable: Boolean(err?.retryable),
+      invalidCurrency: Boolean(err?.invalidCurrency),
+      error: getSafeServerErrorMessage(err, 'خطأ في المزامنة', status),
+    });
   }
 });
 
@@ -21078,7 +21135,13 @@ app.post(['/api/sync/wallet-cash', '/sync/wallet-cash', '/api/ledger/sync-wallet
       });
     });
   } catch (err: any) {
-    return res.status(500).json({ success: false, error: getSafeServerErrorMessage(err, 'خطأ في تحديث العملة') });
+    const status = err?.statusCode || 500;
+    return res.status(status).json({
+      success: false,
+      retryable: Boolean(err?.retryable),
+      invalidCurrency: Boolean(err?.invalidCurrency),
+      error: getSafeServerErrorMessage(err, 'خطأ في تحديث العملة', status),
+    });
   }
 });
 
@@ -22294,7 +22357,12 @@ const handleSyncRestore = async (req: express.Request, res: express.Response) =>
     });
     });
   } catch (err: any) {
-    return res.status(500).json({ success: false, error: getSafeServerErrorMessage(err, 'خطأ في استرجاع البيانات') });
+    const status = err?.statusCode || 500;
+    return res.status(status).json({
+      success: false,
+      retryable: Boolean(err?.retryable),
+      error: getSafeServerErrorMessage(err, 'خطأ في استرجاع البيانات', status),
+    });
   }
 };
 app.get(['/api/sync/restore', '/sync/restore', '/api/sync/pull', '/sync/pull', '/api/pull-ledgers', '/pull-ledgers', '/api/ledgers/get', '/ledgers/get', '/api/sync-ledgers', '/sync-ledgers', '/api/ledger/restore', '/ledger/restore'], handleSyncRestore);
@@ -24660,6 +24728,9 @@ app.post(['/api/transactions/create-online', '/transactions/create-online'], asy
       transaction?.idempotencyKey ||
       ''
     ).trim();
+    if (idempotencyKey && !transaction.idempotencyKey) {
+      transaction.idempotencyKey = idempotencyKey;
+    }
     const scopedIdempotencyKey = idempotencyKey
       ? `${String(auth.authUser.id || cleanSenderUser || '').toLowerCase()}:${idempotencyKey}`
       : '';
@@ -24734,6 +24805,20 @@ app.post(['/api/transactions/create-online', '/transactions/create-online'], asy
     );
 
     const ledgers = await getUserLedgers(bilateralLedgerKeys);
+    if (scopedIdempotencyKey) {
+      const persistedCreateOp = findPersistedLedgerIdempotencyOp(ledgers, scopedIdempotencyKey);
+      if (persistedCreateOp) {
+        idempotencyCache.set(scopedIdempotencyKey, {
+          status: persistedCreateOp.status,
+          body: persistedCreateOp.body,
+          createdAt: Date.now(),
+        });
+        return res.status(persistedCreateOp.status).json({
+          ...persistedCreateOp.body,
+          isIdempotentReplay: true,
+        });
+      }
+    }
     await pruneExpiredPendingRequestsForLedgers(ledgers);
     const ledgerBeforeSnap = snapshotLedgerEntries(ledgers);
     let hasActiveSettlementBetweenPeers = false;
@@ -26087,6 +26172,43 @@ app.post(['/api/transactions/create-online', '/transactions/create-online'], asy
       }
     }
 
+    const respSenderOwnerKeys = new Set<string>(
+      senderIsSubWithoutOwnServerUser
+        ? ([reqCreateAccId, cleanSenderUser].filter(Boolean) as string[]).map((v) => String(v).toLowerCase())
+        : ([sId, senderUserId, sender?.id, cleanSenderUser].filter(Boolean) as string[]).map((v) => String(v).toLowerCase())
+    );
+    const respSenderWallet = resolveCanonicalOnlineWalletServer(
+      ledgers,
+      senderIsSubWithoutOwnServerUser ? undefined : sender,
+      respSenderOwnerKeys,
+      String(
+        (!senderIsSubWithoutOwnServerUser && (sender?.walletCurrency || sender?.preferredCurrency)) ||
+        transaction.originalCurrency ||
+        'USD'
+      ),
+      isSenderSubAccount && reqCreateAccId
+        ? { isSpecificSubAccount: true, subAccountId: reqCreateAccId, subUsername: cleanSenderUser }
+        : undefined
+    );
+
+    const responsePayload = {
+      success: true,
+      targetUserFound: !!targetUser,
+      emailSent: false,
+      transaction: sanitizedSenderTx,
+      walletCash: respSenderWallet.hasExplicitCash ? respSenderWallet.cash : 0,
+      ...(respSenderWallet.cashUpdatedAt > 0 ? { walletCashUpdatedAt: respSenderWallet.cashUpdatedAt } : {}),
+      ...(respSenderWallet.cashVersion > 0 ? { walletCashVersion: respSenderWallet.cashVersion } : {}),
+      targetNotificationCreated: !!targetUser,
+      message: targetUser
+        ? `تم إرسال إشعار المعاملة إلى حساب @${cleanTargetUser} وبانتظار موافقته!`
+        : `تم تسجيل المعاملة بنجاح (المعرف @${cleanTargetUser} غير مسجل حالياً بالسيرفر)`,
+    };
+
+    if (scopedIdempotencyKey && shouldSaveLedgers) {
+      recordPersistedLedgerIdempotencyOp(ledgers, scopedIdempotencyKey, 200, responsePayload, undefined, respSenderOwnerKeys);
+    }
+
     if (shouldSaveLedgers) {
       try {
         await saveChangedLedgerKeys(ledgers, ledgerBeforeSnap);
@@ -26131,39 +26253,6 @@ app.post(['/api/transactions/create-online', '/transactions/create-online'], asy
       });
     }
 
-    const respSenderOwnerKeys = new Set<string>(
-      senderIsSubWithoutOwnServerUser
-        ? ([reqCreateAccId, cleanSenderUser].filter(Boolean) as string[]).map((v) => String(v).toLowerCase())
-        : ([sId, senderUserId, sender?.id, cleanSenderUser].filter(Boolean) as string[]).map((v) => String(v).toLowerCase())
-    );
-    const respSenderWallet = resolveCanonicalOnlineWalletServer(
-      ledgers,
-      senderIsSubWithoutOwnServerUser ? undefined : sender,
-      respSenderOwnerKeys,
-      String(
-        (!senderIsSubWithoutOwnServerUser && (sender?.walletCurrency || sender?.preferredCurrency)) ||
-        transaction.originalCurrency ||
-        'USD'
-      ),
-      isSenderSubAccount && reqCreateAccId
-        ? { isSpecificSubAccount: true, subAccountId: reqCreateAccId, subUsername: cleanSenderUser }
-        : undefined
-    );
-
-    const responsePayload = {
-      success: true,
-      targetUserFound: !!targetUser,
-      emailSent: false,
-      transaction: sanitizedSenderTx,
-      walletCash: respSenderWallet.hasExplicitCash ? respSenderWallet.cash : 0,
-      ...(respSenderWallet.cashUpdatedAt > 0 ? { walletCashUpdatedAt: respSenderWallet.cashUpdatedAt } : {}),
-      ...(respSenderWallet.cashVersion > 0 ? { walletCashVersion: respSenderWallet.cashVersion } : {}),
-      targetNotificationCreated: !!targetUser,
-      message: targetUser
-        ? `تم إرسال إشعار المعاملة إلى حساب @${cleanTargetUser} وبانتظار موافقته!`
-        : `تم تسجيل المعاملة بنجاح (المعرف @${cleanTargetUser} غير مسجل حالياً بالسيرفر)`,
-    };
-
     if (scopedIdempotencyKey) {
       idempotencyCache.set(scopedIdempotencyKey, {
         status: 200,
@@ -26175,7 +26264,13 @@ app.post(['/api/transactions/create-online', '/transactions/create-online'], asy
     return res.json(responsePayload);
     });
   } catch (err: any) {
-    return res.status(500).json({ success: false, error: getSafeServerErrorMessage(err, 'خطأ في معالجة المعاملة أونلاين') });
+    const status = err?.statusCode || 500;
+    return res.status(status).json({
+      success: false,
+      retryable: Boolean(err?.retryable),
+      invalidCurrency: Boolean(err?.invalidCurrency),
+      error: getSafeServerErrorMessage(err, 'خطأ في معالجة المعاملة أونلاين', status),
+    });
   }
 });
 
@@ -28092,9 +28187,7 @@ app.post(['/api/transactions/respond-online', '/transactions/respond-online', '/
           : `تم تسجيل رفض المعاملة وتحديث السجلات`,
       });
     } finally {
-      if (!didCommitRespond) {
-        await releaseCloudflareTxLocks(respCloudLockHandle);
-      }
+      await releaseCloudflareTxLocks(respCloudLockHandle);
       for (const a of respTxAliases) {
         activeResolvingTransactions.delete(a);
         if (didCommitRespond) {
@@ -28106,9 +28199,7 @@ app.post(['/api/transactions/respond-online', '/transactions/respond-online', '/
     }
       });
     } finally {
-      if (!didCommitRespond) {
-        await releaseCloudflareTxLocks(respCloudLockHandle);
-      }
+      await releaseCloudflareTxLocks(respCloudLockHandle);
       for (const a of respTxAliases) activeResolvingTransactions.delete(a);
     }
   } catch (err: any) {
@@ -28150,11 +28241,44 @@ app.post(['/api/transactions/extend-debt', '/transactions/extend-debt'], async (
     if (!enforceSensitiveActionFreeze(req, res, auth.authUser, isAr)) return;
     if (!(await requireStepUpIfConfigured(req, res, auth.authUser, 'EDIT_TRANSACTION', { forcePrimary: true }))) return;
 
+    const rawExtIdemp = String(req.headers['x-idempotency-key'] || req.body?.extId || req.body?.clientExtId || req.body?.idempotencyKey || '').trim().slice(0, 128);
+    const scopedExtKey = rawExtIdemp ? `${String(auth.authUser.id || cleanActor).toLowerCase()}:ext:${rawExtIdemp}` : '';
+
     const extTxAliases = expandTxLockAliases(cleanTxId);
+    if (hasAnyActiveTxAlias(extTxAliases)) {
+      return res.status(409).json({
+        success: false,
+        conflict: true,
+        error: isAr
+          ? 'تعارض لحظي: المعاملة قيد التمديد أو التعديل في طلب متزامن آخر (409 Conflict)'
+          : 'Concurrent conflict: transaction extension or modification is already in progress',
+      });
+    }
+    for (const a of extTxAliases) activeResolvingTransactions.add(a);
+    const extCloudLockHandle: CloudflareTxLockHandle = { lockKeys: [] };
+    try {
+    if (!(await acquireCloudflareTxLocks(extTxAliases, { action: 'EXTEND_DEBT' }, extCloudLockHandle))) {
+      return res.status(409).json({
+        success: false,
+        conflict: true,
+        error: isAr
+          ? 'تعارض لحظي: المعاملة قيد التمديد في طلب متزامن آخر (409 Conflict)'
+          : 'Concurrent conflict: transaction extension is already in progress',
+      });
+    }
     return await withExpandedUserLocks([cleanActor, cleanCounter, ...extTxAliases].filter(Boolean), async ({ requestRelock }) => {
     const extLoadKeys = [cleanActor, cleanCounter, auth.authUser.id].filter(Boolean);
     await getUsersByKeys(extLoadKeys);
     const ledgers = await loadLedgersByTxOrUserKeys(cleanTxId, extLoadKeys);
+    if (scopedExtKey) {
+      const persistedExtOp = findPersistedLedgerIdempotencyOp(ledgers, scopedExtKey);
+      if (persistedExtOp) {
+        return res.status(persistedExtOp.status).json({
+          ...persistedExtOp.body,
+          isIdempotentReplay: true,
+        });
+      }
+    }
     const beforeSnap = snapshotLedgerEntries(ledgers);
 
     // 1. Locate transaction to validate state, participant ownership, and role
@@ -28478,7 +28602,7 @@ app.post(['/api/transactions/extend-debt', '/transactions/extend-debt'], async (
       quotaExtMs += 1;
     }
     const quotaExtIso = new Date(quotaExtMs).toISOString();
-    const effExtId = generateCsprngToken('ext');
+    const effExtId = rawExtIdemp || generateCsprngToken('ext');
 
     let updatedActorExtTx: any = null;
     for (const entry of Object.values(ledgers)) {
@@ -28618,9 +28742,6 @@ app.post(['/api/transactions/extend-debt', '/transactions/extend-debt'], async (
       }
     }
 
-    await saveChangedLedgerKeys(ledgers, beforeSnap);
-
-    // Push persistent in-app notification for Request debt extension ONLY (never for Direct transactions)
     const isDirectTxExt = isDirectTxExtEarly;
     const fallbackCounter = [
       matchedTargetTx?.pendingExtension?.requestedBy,
@@ -28639,6 +28760,33 @@ app.post(['/api/transactions/extend-debt', '/transactions/extend-debt'], async (
       isShorteningRequest ||
       (!isNaN(prevExtMsFinal) && !isNaN(newExtMsFinal) && newExtMsFinal < prevExtMsFinal)
     );
+    const updatedTx = updatedActorExtTx || {
+      ...matchedTargetTx,
+      dueDate: (actionType === 'DIRECT_EXTEND' || actionType === 'ACCEPT') ? effectiveExtNewDue : matchedTargetTx.dueDate,
+    };
+    const extMessage =
+      actionType === 'DIRECT_EXTEND'
+        ? (finalIsShortening ? 'تم تقصير مهلة المعاملة بنجاح وتحديث السجلات' : 'تم تمديد مهلة الدين بنجاح وتحديث السجلات')
+        : actionType === 'REQUEST'
+        ? (finalIsShortening ? 'تم إرسال طلب تقصير المهلة للطرف الآخر وبانتظار موافقته' : 'تم إرسال طلب تمديد مهلة الدين للدائن وبانتظار موافقته')
+        : actionType === 'ACCEPT'
+        ? (finalIsShortening ? 'تم قبول واعتماد تقصير المهلة بنجاح' : 'تم قبول واعتماد تمديد المهلة بنجاح')
+        : actionType === 'CANCEL'
+        ? (finalIsShortening ? 'تم سحب وإلغاء طلب تقصير المهلة بنجاح وبقي الموعد الأصلي دون تغيير' : 'تم سحب وإلغاء طلب تمديد المهلة بنجاح وبقي الموعد الأصلي دون تغيير')
+        : (finalIsShortening ? 'تم رفض طلب تقصير المهلة' : 'تم رفض طلب تمديد المهلة');
+    const extBasePayload = {
+      success: true,
+      updatedCount,
+      transaction: updatedTx,
+      message: extMessage,
+    };
+    if (scopedExtKey) {
+      recordPersistedLedgerIdempotencyOp(ledgers, scopedExtKey, 200, extBasePayload);
+    }
+
+    await saveChangedLedgerKeys(ledgers, beforeSnap);
+
+    // Push persistent in-app notification for Request debt extension ONLY (never for Direct transactions)
     if (actionType !== 'CANCEL' && !isDirectTxExt && resolvedCounter && resolvedCounter !== cleanActor) {
       const extAmt = Math.abs(Number(matchedTargetTx?.remainingAmount ?? matchedTargetTx?.originalAmount ?? matchedTargetTx?.signedAmount ?? 0));
       const extCurr = matchedTargetTx?.originalCurrency || 'USD';
@@ -28711,30 +28859,22 @@ app.post(['/api/transactions/extend-debt', '/transactions/extend-debt'], async (
       } catch {}
     }
 
-    const updatedTx = updatedActorExtTx || {
-      ...matchedTargetTx,
-      dueDate: (actionType === 'DIRECT_EXTEND' || actionType === 'ACCEPT') ? effectiveExtNewDue : matchedTargetTx.dueDate,
-    };
-
     return res.json({
-      success: true,
-      updatedCount,
+      ...extBasePayload,
       ...(deletedExtNotificationIds.length > 0 ? { deletedNotificationIds: deletedExtNotificationIds } : {}),
-      transaction: updatedTx,
-      message:
-        actionType === 'DIRECT_EXTEND'
-          ? (finalIsShortening ? 'تم تقصير مهلة المعاملة بنجاح وتحديث السجلات' : 'تم تمديد مهلة الدين بنجاح وتحديث السجلات')
-          : actionType === 'REQUEST'
-          ? (finalIsShortening ? 'تم إرسال طلب تقصير المهلة للطرف الآخر وبانتظار موافقته' : 'تم إرسال طلب تمديد مهلة الدين للدائن وبانتظار موافقته')
-          : actionType === 'ACCEPT'
-          ? (finalIsShortening ? 'تم قبول واعتماد تقصير المهلة بنجاح' : 'تم قبول واعتماد تمديد المهلة بنجاح')
-          : actionType === 'CANCEL'
-          ? (finalIsShortening ? 'تم سحب وإلغاء طلب تقصير المهلة بنجاح وبقي الموعد الأصلي دون تغيير' : 'تم سحب وإلغاء طلب تمديد المهلة بنجاح وبقي الموعد الأصلي دون تغيير')
-          : (finalIsShortening ? 'تم رفض طلب تقصير المهلة' : 'تم رفض طلب تمديد المهلة'),
     });
     });
+    } finally {
+      await releaseCloudflareTxLocks(extCloudLockHandle);
+      for (const a of extTxAliases) activeResolvingTransactions.delete(a);
+    }
   } catch (err: any) {
-    return res.status(500).json({ success: false, error: getSafeServerErrorMessage(err, 'خطأ في تمديد المهلة') });
+    const status = err?.statusCode || 500;
+    return res.status(status).json({
+      success: false,
+      retryable: Boolean(err?.retryable),
+      error: getSafeServerErrorMessage(err, 'خطأ في تمديد المهلة', status),
+    });
   }
 });
 
@@ -29066,7 +29206,12 @@ app.post('/api/transactions/send-debt-reminder', async (req, res) => {
     });
     });
   } catch (err: any) {
-    return res.status(500).json({ success: false, error: getSafeServerErrorMessage(err, 'خطأ في إرسال التنبيه') });
+    const status = err?.statusCode || 500;
+    return res.status(status).json({
+      success: false,
+      retryable: Boolean(err?.retryable),
+      error: getSafeServerErrorMessage(err, 'خطأ في إرسال التنبيه', status),
+    });
   }
 });
 
@@ -29243,7 +29388,7 @@ app.post('/api/transactions/edit-pending', async (req, res) => {
       }
 
       const clientModIdRawPend = typeof modId === 'string' ? modId.trim() : '';
-      const hasValidClientPendModId = /^[a-zA-Z0-9_-]{8,96}$/.test(clientModIdRawPend);
+      const hasValidClientPendModId = /^mod_[a-zA-Z0-9_-]{4,92}$/.test(clientModIdRawPend);
       const effModId = hasValidClientPendModId
         ? clientModIdRawPend
         : generateCsprngToken(`mod_pend_${cleanTxId}`);
@@ -30221,7 +30366,13 @@ app.post('/api/transactions/create-direct', async (req, res) => {
       });
     });
   } catch (err: any) {
-    return res.status(500).json({ success: false, error: getSafeServerErrorMessage(err, 'خطأ في إنشاء المعاملة المباشرة') });
+    const status = err?.statusCode || 500;
+    return res.status(status).json({
+      success: false,
+      retryable: Boolean(err?.retryable),
+      invalidCurrency: Boolean(err?.invalidCurrency),
+      error: getSafeServerErrorMessage(err, 'خطأ في إنشاء المعاملة المباشرة', status),
+    });
   }
 });
 
@@ -30893,7 +31044,13 @@ app.post(['/api/transactions/sync-direct-batch', '/transactions/sync-direct-batc
       });
     });
   } catch (err: any) {
-    return res.status(500).json({ success: false, error: getSafeServerErrorMessage(err, 'خطأ في مزامنة دفعة المعاملات المباشرة') });
+    const status = err?.statusCode || 500;
+    return res.status(status).json({
+      success: false,
+      retryable: Boolean(err?.retryable),
+      invalidCurrency: Boolean(err?.invalidCurrency),
+      error: getSafeServerErrorMessage(err, 'خطأ في مزامنة دفعة المعاملات المباشرة', status),
+    });
   }
 });
 
@@ -30946,7 +31103,29 @@ app.post('/api/transactions/settle-direct', async (req, res) => {
     if (!(await requireStepUpIfConfigured(req, res, auth.authUser, 'SETTLE_DEBT', isSubAccSettleTarget ? { targetAccountId: cleanAccId } : { forcePrimary: true }))) return;
 
     const txIds = Array.from(new Set(rawItems.map((it) => String(it.transactionId).trim())));
-    return await withUserLocks([cleanUid, cleanUsername, cleanAccId, ...txIds].filter(Boolean), async () => {
+    const settleDirAliases = Array.from(new Set(txIds.flatMap((id) => expandTxLockAliases(id))));
+    if (hasAnyActiveTxAlias(settleDirAliases)) {
+      return res.status(409).json({
+        success: false,
+        conflict: true,
+        error: isArSettle
+          ? 'تعارض لحظي: هناك عملية سداد أو تعديل متزامنة لهذه المعاملة (409 Conflict)'
+          : 'Concurrent conflict: settlement or modification is already in progress',
+      });
+    }
+    for (const a of settleDirAliases) activeResolvingTransactions.add(a);
+    const settleDirCloudLockHandle: CloudflareTxLockHandle = { lockKeys: [] };
+    try {
+    if (!(await acquireCloudflareTxLocks(settleDirAliases, { action: 'SETTLE_DIRECT' }, settleDirCloudLockHandle))) {
+      return res.status(409).json({
+        success: false,
+        conflict: true,
+        error: isArSettle
+          ? 'تعارض لحظي: المعاملة قيد السداد في طلب متزامن آخر (409 Conflict)'
+          : 'Concurrent conflict: transaction settlement is already in progress',
+      });
+    }
+    return await withUserLocks([cleanUid, cleanUsername, cleanAccId, ...settleDirAliases].filter(Boolean), async () => {
       await getUsersByKeys([cleanUid, cleanUsername, cleanAccId, String(auth.authUser.id || '')].filter(Boolean));
       const users = getUsers();
       const callerUser = users.find(
@@ -31198,8 +31377,18 @@ app.post('/api/transactions/settle-direct', async (req, res) => {
         walletCash: runningCash,
       });
     });
+    } finally {
+      await releaseCloudflareTxLocks(settleDirCloudLockHandle);
+      for (const a of settleDirAliases) activeResolvingTransactions.delete(a);
+    }
   } catch (err: any) {
-    return res.status(500).json({ success: false, error: getSafeServerErrorMessage(err, 'خطأ في تسوية المعاملة المباشرة') });
+    const status = err?.statusCode || 500;
+    return res.status(status).json({
+      success: false,
+      retryable: Boolean(err?.retryable),
+      invalidCurrency: Boolean(err?.invalidCurrency),
+      error: getSafeServerErrorMessage(err, 'خطأ في تسوية المعاملة المباشرة', status),
+    });
   }
 });
 
@@ -31240,7 +31429,29 @@ app.post(['/api/transactions/delete-direct', '/api/transactions/delete'], async 
     if (!enforceSensitiveActionFreeze(req, res, auth.authUser, isAr)) return;
     if (!(await requireStepUpIfConfigured(req, res, auth.authUser, 'DELETE_TRANSACTION', isSubAccDelTarget ? { targetAccountId: cleanAccId } : { forcePrimary: true }))) return;
 
-    const delLockKeys = [cleanUid, cleanUsername, cleanAccId, cleanTxId].filter(Boolean);
+    const delTxAliases = expandTxLockAliases(cleanTxId);
+    if (hasAnyActiveTxAlias(delTxAliases)) {
+      return res.status(409).json({
+        success: false,
+        conflict: true,
+        error: isAr
+          ? 'تعارض لحظي: هناك عملية جارية بالفعل على هذه المعاملة (409 Conflict)'
+          : 'Concurrent conflict: an operation is already in progress on this transaction',
+      });
+    }
+    for (const a of delTxAliases) activeResolvingTransactions.add(a);
+    const delCloudLockHandle: CloudflareTxLockHandle = { lockKeys: [] };
+    try {
+    if (!(await acquireCloudflareTxLocks(delTxAliases, { action: 'DELETE_DIRECT' }, delCloudLockHandle))) {
+      return res.status(409).json({
+        success: false,
+        conflict: true,
+        error: isAr
+          ? 'تعارض لحظي: المعاملة قيد المعالجة في طلب متزامن آخر (409 Conflict)'
+          : 'Concurrent conflict: transaction operation is already in progress',
+      });
+    }
+    const delLockKeys = [cleanUid, cleanUsername, cleanAccId, ...delTxAliases].filter(Boolean);
     return await withUserLocks(delLockKeys, async () => {
     const ledgers = await loadLedgersByTxOrUserKeys(cleanTxId, [cleanUid, cleanUsername, cleanAccId].filter(Boolean));
     const beforeSnap = snapshotLedgerEntries(ledgers);
@@ -31669,8 +31880,17 @@ app.post(['/api/transactions/delete-direct', '/api/transactions/delete'], async 
       message: 'تم حذف معاملة العوائد/المصاريف وتحديث رصيد المحفظة بنجاح ✓',
     });
     });
+    } finally {
+      await releaseCloudflareTxLocks(delCloudLockHandle);
+      for (const a of delTxAliases) activeResolvingTransactions.delete(a);
+    }
   } catch (err: any) {
-    return res.status(500).json({ success: false, error: getSafeServerErrorMessage(err, 'خطأ في حذف المعاملة') });
+    const status = err?.statusCode || 500;
+    return res.status(status).json({
+      success: false,
+      retryable: Boolean(err?.retryable),
+      error: getSafeServerErrorMessage(err, 'خطأ في حذف المعاملة', status),
+    });
   }
 });
 
@@ -34989,7 +35209,7 @@ app.post(['/api/ledger/settle', '/api/transactions/settle'], async (req, res) =>
     (req as any).__settleAuthContext = auth;
   } catch (err: any) {
     const status = err?.statusCode || 500;
-    return res.status(status).json({ success: false, invalidCurrency: Boolean(err?.invalidCurrency), error: getSafeServerErrorMessage(err, 'خطأ في معالجة التصفية', status) });
+    return res.status(status).json({ success: false, retryable: Boolean(err?.retryable), invalidCurrency: Boolean(err?.invalidCurrency), error: getSafeServerErrorMessage(err, 'خطأ في معالجة التصفية', status) });
   }
   const auth = (req as any).__settleAuthContext as NonNullable<Awaited<ReturnType<typeof requireAuth>>>;
 
@@ -35532,7 +35752,7 @@ app.post(['/api/ledger/settle', '/api/transactions/settle'], async (req, res) =>
     });
   } catch (err: any) {
     const status = err?.statusCode || 500;
-    return res.status(status).json({ success: false, invalidCurrency: Boolean(err?.invalidCurrency), error: getSafeServerErrorMessage(err, 'خطأ في معالجة التصفية', status) });
+    return res.status(status).json({ success: false, retryable: Boolean(err?.retryable), invalidCurrency: Boolean(err?.invalidCurrency), error: getSafeServerErrorMessage(err, 'خطأ في معالجة التصفية', status) });
   } finally {
     if (!didSettle) {
       await releaseCloudflareTxLocks(settleCloudLockHandle);
@@ -35561,6 +35781,12 @@ app.post('/api/transactions/settle-multi-debt', async (req, res) => {
     const isArMulti = !String(req.body?.lang || req.query?.lang || req.headers['x-lang'] || req.headers['accept-language'] || '').toLowerCase().startsWith('en');
 
     const { payerUsername, recipientUsername, paymentAmount, debtTransactionIds, paymentCurrency, currency } = req.body || {};
+    const rawMultiIdemp = String(
+      req.headers['x-idempotency-key'] ||
+      req.body?.clientMultiSettleId ||
+      req.body?.idempotencyKey ||
+      ''
+    ).trim().slice(0, 128);
     const payAmt = Number(paymentAmount);
     if (!Number.isFinite(payAmt) || payAmt <= 0 || payAmt > MAX_SAFE_FINANCIAL_AMOUNT) {
       return res.status(400).json({ success: false, error: 'مبلغ السداد يجب أن يكون رقماً موجباً صالحاً ومحدوداً' });
@@ -35577,6 +35803,9 @@ app.post('/api/transactions/settle-multi-debt', async (req, res) => {
 
     const cleanPayer = String(payerUsername || '').trim().toLowerCase().replace(/^@/, '');
     const cleanRecipient = String(recipientUsername || '').trim().toLowerCase().replace(/^@/, '');
+    const scopedMultiKey = rawMultiIdemp
+      ? `${String(auth.authUser.id || cleanPayer || cleanRecipient).toLowerCase()}:multi:${rawMultiIdemp}`
+      : '';
     const canActPayer = cleanPayer ? await canActForUser(auth.authUser, cleanPayer) : false;
     const canActRecipient = cleanRecipient ? await canActForUser(auth.authUser, cleanRecipient) : false;
     if (!canActPayer && !canActRecipient) {
@@ -35722,6 +35951,15 @@ app.post('/api/transactions/settle-multi-debt', async (req, res) => {
     }
 
     const beforeSnap = snapshotLedgerEntries(ledgers);
+    if (scopedMultiKey) {
+      const persistedMultiOp = findPersistedLedgerIdempotencyOp(ledgers, scopedMultiKey);
+      if (persistedMultiOp) {
+        return res.status(persistedMultiOp.status).json({
+          ...persistedMultiOp.body,
+          isIdempotentReplay: true,
+        });
+      }
+    }
     const users = getUsers();
     const payerUserRecord = cleanPayer
       ? users.find((u) => sanitizeUsername(u.username) === cleanPayer || u.id.toLowerCase() === cleanPayer)
@@ -36237,6 +36475,7 @@ app.post('/api/transactions/settle-multi-debt', async (req, res) => {
 
       const repaymentRecord = {
         repaymentId: generateCsprngToken(`rep_${String(debt.originalTxId || debt.id || 'debt').replace(/^tx_mirror_/, '')}`),
+        ...(rawMultiIdemp ? { multiSettleId: rawMultiIdemp } : {}),
         payerUsername: cleanPayer,
         amount: appliedInDebtCurr,
         paidAmount: appliedInPoolCurr,
@@ -36341,6 +36580,24 @@ app.post('/api/transactions/settle-multi-debt', async (req, res) => {
       recalculateLedgerEntryContactsServer(entry, users);
     }
 
+    const multiResponsePayload = {
+      success: true,
+      settledTxIds,
+      partiallySettledTxIds,
+      remainingPool,
+      totalApplied: roundServerCurrency(payAmt - remainingPool, poolCurrency),
+      message: `تم سداد ${settledTxIds.length} معاملة بالكامل و ${partiallySettledTxIds.length} معاملة جزئياً بنظام FIFO ✓`,
+    };
+    if (scopedMultiKey) {
+      recordPersistedLedgerIdempotencyOp(
+        ledgers,
+        scopedMultiKey,
+        200,
+        multiResponsePayload,
+        modifiedLedgers.size > 0 ? modifiedLedgers : undefined
+      );
+    }
+
     await saveChangedLedgerKeys(ledgers, beforeSnap);
     if (dirtyCreditors.size > 0) {
       await Promise.all(Array.from(dirtyCreditors.values()).map((u) => saveUserRecord(u, { strict: true })));
@@ -36349,14 +36606,7 @@ app.post('/api/transactions/settle-multi-debt', async (req, res) => {
       markRecentlySettledAliases(settledTxIds.flatMap((id) => expandTxLockAliases(id)));
     }
 
-    return res.json({
-      success: true,
-      settledTxIds,
-      partiallySettledTxIds,
-      remainingPool,
-      totalApplied: roundServerCurrency(payAmt - remainingPool, poolCurrency),
-      message: `تم سداد ${settledTxIds.length} معاملة بالكامل و ${partiallySettledTxIds.length} معاملة جزئياً بنظام FIFO ✓`,
-    });
+    return res.json(multiResponsePayload);
     } finally {
       await releaseCloudflareTxLocks(multiCloudLockHandle);
       for (const ch of multiCandLockHandles) {
@@ -36392,8 +36642,15 @@ app.post(['/api/debts/netting', '/api/transactions/netting'], async (req, res) =
     const isArNet = !String(req.body?.lang || req.query?.lang || req.headers['x-lang'] || req.headers['accept-language'] || '').toLowerCase().startsWith('en');
 
     const { userA, userB, senderUsername, targetUsername, currency, mode, debtTransactionIds } = req.body || {};
+    const rawNetIdemp = String(
+      req.headers['x-idempotency-key'] ||
+      req.body?.clientNettingId ||
+      req.body?.idempotencyKey ||
+      ''
+    ).trim().slice(0, 128);
     const cleanA = String(userA || senderUsername || '').trim().toLowerCase().replace(/^@/, '');
     const cleanB = String(userB || targetUsername || '').trim().toLowerCase().replace(/^@/, '');
+    const scopedNetKey = rawNetIdemp ? `${String(auth.authUser.id || cleanA).toLowerCase()}:net:${rawNetIdemp}` : '';
     const rawReqCurrency = String(currency || '').trim().toUpperCase();
     const isAutoOrMultiCurrency = !rawReqCurrency || rawReqCurrency === 'MULTI' || rawReqCurrency === 'ALL' || rawReqCurrency === 'AUTO';
     const requestedSingleCurrency = isAutoOrMultiCurrency ? '' : rawReqCurrency;
@@ -36502,6 +36759,15 @@ app.post(['/api/debts/netting', '/api/transactions/netting'], async (req, res) =
       ledgers = await loadLedgersByTxOrUserKeys(String(debtTransactionIds[0]), netQueryKeys);
     }
     const beforeSnap = snapshotLedgerEntries(ledgers);
+    if (scopedNetKey) {
+      const persistedNetOp = findPersistedLedgerIdempotencyOp(ledgers, scopedNetKey);
+      if (persistedNetOp) {
+        return res.status(persistedNetOp.status).json({
+          ...persistedNetOp.body,
+          isIdempotentReplay: true,
+        });
+      }
+    }
 
     const isNetLedgerFor = (key: string, entry: any, uname: string, uObj?: ServerUser): boolean => {
       if (uObj && !isUserRecordSubAccountServer(uObj) && isSubAccountLedgerEntryServer(key, entry, uObj)) {
@@ -36819,9 +37085,7 @@ app.post(['/api/debts/netting', '/api/transactions/netting'], async (req, res) =
       entry.updatedAt = nowNetIso;
     }
 
-    await saveChangedLedgerKeys(ledgers, beforeSnap);
-
-    return res.json({
+    const netResponsePayload = {
       success: true,
       isNetting: true,
       offsetAmount,
@@ -36832,7 +37096,20 @@ app.post(['/api/debts/netting', '/api/transactions/netting'], async (req, res) =
       settledDebtsCount,
       updatedTransactions: Array.from(updatedNetDebtSnapshots.values()),
       message: `تم إجراء المقاصة الآلية بنجاح: تم إسقاط ${offsetAmount} ${activeCurrency} متقابلة، والصافي المتبقي ${netBalance} ${activeCurrency} بذمة @${netDebtor} ✓`,
-    });
+    };
+    if (scopedNetKey) {
+      recordPersistedLedgerIdempotencyOp(
+        ledgers,
+        scopedNetKey,
+        200,
+        netResponsePayload,
+        touchedLedgers.size > 0 ? touchedLedgers : undefined
+      );
+    }
+
+    await saveChangedLedgerKeys(ledgers, beforeSnap);
+
+    return res.json(netResponsePayload);
     } finally {
       for (const lid of lockIdsToCheck) {
         activeResolvingTransactions.delete(lid);
@@ -36914,7 +37191,15 @@ app.post('/api/transactions/tri-currency-settle', async (req, res) => {
       });
     }
 
+    const rawTriIdemp = String(
+      req.headers['x-idempotency-key'] ||
+      req.body?.clientTriSettleId ||
+      req.body?.clientRepaymentId ||
+      req.body?.idempotencyKey ||
+      ''
+    ).trim().slice(0, 128);
     const cleanTriTxId = String(debtTransactionId).trim();
+    const scopedTriKey = rawTriIdemp ? `${String(auth.authUser.id || cleanTriTxId).toLowerCase()}:tri:${rawTriIdemp}` : '';
     const triAliases = expandTxLockAliases(cleanTriTxId);
     if (hasAnyActiveTxAlias(triAliases) || hasAnyRecentlySettledAlias(triAliases)) {
       return res.status(409).json({
@@ -36944,6 +37229,15 @@ app.post('/api/transactions/tri-currency-settle', async (req, res) => {
     await getUsersByKeys(triLockKeys);
     const ledgers = await loadLedgersByTxOrUserKeys(cleanTriTxId, triLockKeys);
     const beforeSnap = snapshotLedgerEntries(ledgers);
+    if (scopedTriKey) {
+      const persistedTriOp = findPersistedLedgerIdempotencyOp(ledgers, scopedTriKey);
+      if (persistedTriOp) {
+        return res.status(persistedTriOp.status).json({
+          ...persistedTriOp.body,
+          isIdempotentReplay: true,
+        });
+      }
+    }
     let debtTx: any = null;
     let callerCopyTriTx: any = null;
     const triMatchingCopies: any[] = [];
@@ -37274,7 +37568,7 @@ app.post('/api/transactions/tri-currency-settle', async (req, res) => {
 
     const triNowIso = new Date().toISOString();
     const repaymentRecord = {
-      repaymentId: generateCsprngToken('tri'),
+      repaymentId: rawTriIdemp || generateCsprngToken('tri'),
       payerUsername: payerUsername || auth.authUser.username || '',
       amount: settledAmountInA,
       paidAmount: payAmtB,
@@ -37404,15 +37698,7 @@ app.post('/api/transactions/tri-currency-settle', async (req, res) => {
       }
     }
 
-    await saveChangedLedgerKeys(ledgers, beforeSnap);
-    if (dirtyTriCreditors.size > 0) {
-      await Promise.all(Array.from(dirtyTriCreditors.values()).map((u) => saveUserRecord(u, { strict: true })));
-    }
-    if (isSettled && triAliases.length > 0) {
-      markRecentlySettledAliases(triAliases);
-    }
-
-    return res.json({
+    const triResponsePayload = {
       success: true,
       triCurrencySettled: true,
       currencyA: currA,
@@ -37426,7 +37712,20 @@ app.post('/api/transactions/tri-currency-settle', async (req, res) => {
       isSettled,
       repaymentHistory: latestTriHistory,
       message: `تمت التصفية ثلاثية العملات بنجاح دون أي انحراف في أسعار الصرف ✓`,
-    });
+    };
+    if (scopedTriKey) {
+      recordPersistedLedgerIdempotencyOp(ledgers, scopedTriKey, 200, triResponsePayload);
+    }
+
+    await saveChangedLedgerKeys(ledgers, beforeSnap);
+    if (dirtyTriCreditors.size > 0) {
+      await Promise.all(Array.from(dirtyTriCreditors.values()).map((u) => saveUserRecord(u, { strict: true })));
+    }
+    if (isSettled && triAliases.length > 0) {
+      markRecentlySettledAliases(triAliases);
+    }
+
+    return res.json(triResponsePayload);
     });
     } finally {
       await releaseCloudflareTxLocks(triCloudLockHandle);
@@ -38018,7 +38317,12 @@ app.post('/api/sync/backup-merge', async (req, res) => {
     });
     });
   } catch (err: any) {
-    return res.status(500).json({ success: false, error: getSafeServerErrorMessage(err, 'خطأ في دمج النسخة الاحتياطية') });
+    const status = err?.statusCode || 500;
+    return res.status(status).json({
+      success: false,
+      retryable: Boolean(err?.retryable),
+      error: getSafeServerErrorMessage(err, 'خطأ في دمج النسخة الاحتياطية', status),
+    });
   }
 });
 
