@@ -616,7 +616,7 @@ export default function App() {
       walletCurrency: walletCurr,
       ownerUsername: authUserRef.current?.username,
     });
-    const cleanRolledTxs = deduplicateLedgerTransactions(surgical.transactions);
+    const cleanRolledTxs = deduplicateLedgerTransactions(surgical.transactions, { skipClientExistingMerge: true });
     const rolledContacts = recalculateContactBalances(surgical.contacts, cleanRolledTxs);
     contactsRef.current = rolledContacts;
     setContacts(rolledContacts);
@@ -667,7 +667,7 @@ export default function App() {
       walletCurrency: walletCurr,
       ownerUsername: authUserRef.current?.username,
     });
-    const cleanRolledTxs = deduplicateLedgerTransactions(surgical.transactions);
+    const cleanRolledTxs = deduplicateLedgerTransactions(surgical.transactions, { skipClientExistingMerge: true });
     const rolledContacts = recalculateContactBalances(surgical.contacts, cleanRolledTxs);
     contactsRef.current = rolledContacts;
     setContacts(rolledContacts);
@@ -709,7 +709,7 @@ export default function App() {
       currentContacts: latestContacts,
       ownerUsername: authUserRef.current?.username,
     });
-    const cleanRolledTxs = deduplicateLedgerTransactions(surgical.transactions);
+    const cleanRolledTxs = deduplicateLedgerTransactions(surgical.transactions, { skipClientExistingMerge: true });
     const rolledContacts = recalculateContactBalances(surgical.contacts, cleanRolledTxs);
     contactsRef.current = rolledContacts;
     setContacts(rolledContacts);
@@ -749,7 +749,7 @@ export default function App() {
       walletCurrency: walletCurr,
       ownerUsername: authUserRef.current?.username,
     });
-    const cleanRolledTxs = deduplicateLedgerTransactions(surgical.transactions);
+    const cleanRolledTxs = deduplicateLedgerTransactions(surgical.transactions, { skipClientExistingMerge: true });
     const rolledContacts = recalculateContactBalances(surgical.contacts, cleanRolledTxs);
     contactsRef.current = rolledContacts;
     setContacts(rolledContacts);
@@ -801,7 +801,7 @@ export default function App() {
     });
   };
 
-  const deduplicateLedgerTransactions = (txList: Transaction[]): Transaction[] => {
+  const deduplicateLedgerTransactions = (txList: Transaction[], opts?: { skipClientExistingMerge?: boolean }): Transaction[] => {
     if (!Array.isArray(txList) || txList.length === 0) return [];
     const result: Transaction[] = [];
 
@@ -866,22 +866,24 @@ export default function App() {
         return false;
       });
 
-      const clientExisting = transactionsRef.current?.find((t) => {
-        if (isSettlementTransaction(t) !== isSettlementTransaction(tx)) {
-          return t.id === tx.id;
-        }
-        if (isSettlementTransaction(tx)) {
-          const tKey = t.id.startsWith('tx_mirror_') && t.originalTxId ? t.originalTxId : t.id;
-          const txKey = tx.id.startsWith('tx_mirror_') && tx.originalTxId ? tx.originalTxId : tx.id;
-          return t.id === tx.id || (Boolean(tKey) && tKey === txKey);
-        }
-        return (
-          t.id === tx.id ||
-          (tx.originalTxId && (t.id === tx.originalTxId || t.originalTxId === tx.originalTxId)) ||
-          (t.originalTxId && (t.originalTxId === tx.id || t.originalTxId === tx.originalTxId)) ||
-          ((t.originalTxId || t.id) === (tx.originalTxId || tx.id))
-        );
-      });
+      const clientExisting = opts?.skipClientExistingMerge
+        ? undefined
+        : transactionsRef.current?.find((t) => {
+            if (isSettlementTransaction(t) !== isSettlementTransaction(tx)) {
+              return t.id === tx.id;
+            }
+            if (isSettlementTransaction(tx)) {
+              const tKey = t.id.startsWith('tx_mirror_') && t.originalTxId ? t.originalTxId : t.id;
+              const txKey = tx.id.startsWith('tx_mirror_') && tx.originalTxId ? tx.originalTxId : tx.id;
+              return t.id === tx.id || (Boolean(tKey) && tKey === txKey);
+            }
+            return (
+              t.id === tx.id ||
+              (tx.originalTxId && (t.id === tx.originalTxId || t.originalTxId === tx.originalTxId)) ||
+              (t.originalTxId && (t.originalTxId === tx.id || t.originalTxId === tx.originalTxId)) ||
+              ((t.originalTxId || t.id) === (tx.originalTxId || tx.id))
+            );
+          });
 
       if (matchIndex === -1) {
         // Even when tx is the first entry matching this ID in result,
@@ -6253,7 +6255,7 @@ export default function App() {
                     !storageService.isTransactionDeleted(t.id, activeAccount.id, activeAccount.mode) &&
                     (!t.originalTxId || !storageService.isTransactionDeleted(t.originalTxId, activeAccount.id, activeAccount.mode))
                 );
-              const srvTxs = deduplicateLedgerTransactions(rawSrvTxs);
+              const srvTxs = deduplicateLedgerTransactions(rawSrvTxs, { skipClientExistingMerge: true });
               const deletedContactKeysRollback = Array.from(new Set([
                 ...storageService.getDeletedContactKeys(activeAccount.id, activeAccount.mode),
                 ...(Array.isArray(restored.deletedContactIds) ? restored.deletedContactIds : []),
@@ -12247,7 +12249,7 @@ export default function App() {
           walletCurrency: walletCurr,
           ownerUsername: authUser?.username,
         });
-        const cleanRolledTxs = deduplicateLedgerTransactions(surgical.transactions);
+        const cleanRolledTxs = deduplicateLedgerTransactions(surgical.transactions, { skipClientExistingMerge: true });
         const rolledContacts = recalculateContactBalances(surgical.contacts, cleanRolledTxs);
         contactsRef.current = rolledContacts;
         setContacts(rolledContacts);
@@ -12367,7 +12369,8 @@ export default function App() {
                           delete cleanedConflictTx.confirmedBy;
                         }
                         return cleanedConflictTx as Transaction;
-                      })
+                      }),
+                      { skipClientExistingMerge: true }
                     );
                     const recContacts = recalculateContactBalances(contactsRef.current, reconciled);
                     contactsRef.current = recContacts;

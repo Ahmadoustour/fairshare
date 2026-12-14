@@ -28242,7 +28242,8 @@ app.post(['/api/transactions/extend-debt', '/transactions/extend-debt'], async (
     if (!(await requireStepUpIfConfigured(req, res, auth.authUser, 'EDIT_TRANSACTION', { forcePrimary: true }))) return;
 
     const rawExtIdemp = String(req.headers['x-idempotency-key'] || req.body?.extId || req.body?.clientExtId || req.body?.idempotencyKey || '').trim().slice(0, 128);
-    const scopedExtKey = rawExtIdemp ? `${String(auth.authUser.id || cleanActor).toLowerCase()}:ext:${rawExtIdemp}` : '';
+    const scopedExtAction = String(actionType || '').trim().toUpperCase();
+    const scopedExtKey = rawExtIdemp ? `${String(auth.authUser.id || cleanActor).toLowerCase()}:ext:${scopedExtAction}:${cleanTxId}:${rawExtIdemp}` : '';
 
     const extTxAliases = expandTxLockAliases(cleanTxId);
     if (hasAnyActiveTxAlias(extTxAliases)) {
