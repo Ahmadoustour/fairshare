@@ -321,6 +321,81 @@ export function applySurgicalVerificationRollback(params: SurgicalVerificationRo
   };
 }
 
+export interface SurgicalEditRollbackParams {
+  currentTxs: Transaction[];
+  txAliases: Set<string>;
+  prevTxsById: Map<string, Transaction>;
+  currentContacts: Contact[];
+  currentCash: number;
+  walletCashDeltaApplied: number;
+  walletCurrency: CurrencyCode;
+  ownerUsername?: string;
+}
+
+/**
+ * Surgically reverts ONLY a single failed edit/modification transaction + reverses ONLY
+ * its own wallet delta, leaving all sibling concurrent edits and balances intact.
+ */
+export function applySurgicalEditRollback(params: SurgicalEditRollbackParams): {
+  transactions: Transaction[];
+  contacts: Contact[];
+  walletCash: number;
+} {
+  const {
+    currentTxs,
+    txAliases,
+    prevTxsById,
+    currentContacts,
+    currentCash,
+    walletCashDeltaApplied,
+    walletCurrency,
+    ownerUsername,
+  } = params;
+
+  const matchedPrevIds = new Set<string>();
+  const updatedTxs: Transaction[] = [];
+
+  for (const tx of currentTxs) {
+    if (!tx || !tx.id) {
+      updatedTxs.push(tx);
+      continue;
+    }
+    const isTargetMatch =
+      txAliases.has(tx.id) || Boolean(tx.originalTxId && txAliases.has(tx.originalTxId));
+    if (isTargetMatch) {
+      const prev =
+        prevTxsById.get(tx.id) ||
+        (tx.originalTxId ? prevTxsById.get(tx.originalTxId) : undefined);
+      if (prev) {
+        matchedPrevIds.add(prev.id);
+        updatedTxs.push({ ...prev });
+      } else {
+        updatedTxs.push(tx);
+      }
+    } else {
+      updatedTxs.push(tx);
+    }
+  }
+
+  for (const [prevId, prevTx] of prevTxsById.entries()) {
+    if (!matchedPrevIds.has(prevId)) {
+      updatedTxs.push({ ...prevTx });
+    }
+  }
+
+  const nextWalletCash =
+    Math.abs(walletCashDeltaApplied) > 0.0001
+      ? Math.max(0, roundCurrencyAmount(currentCash - walletCashDeltaApplied, walletCurrency))
+      : currentCash;
+
+  const summary = recalculateAndSummarizeContacts(currentContacts, updatedTxs, ownerUsername);
+  return {
+    transactions: updatedTxs,
+    contacts: summary.contacts,
+    walletCash: nextWalletCash,
+  };
+}
+
 /**
  * Determines whether a bilateral transaction should retain a locally finalized status
  * when the authoritative server copy is still PENDING_APPROVAL.

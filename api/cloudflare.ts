@@ -38,6 +38,30 @@ let verificationCache: {
   error?: string;
 } | null = null;
 
+const CLOUDFLARE_FETCH_TIMEOUT_MS = 8000;
+
+async function fetchWithCloudflareTimeout(
+  url: string,
+  init: RequestInit = {},
+  timeoutMs: number = CLOUDFLARE_FETCH_TIMEOUT_MS
+): Promise<Response> {
+  if (typeof AbortController === 'undefined') {
+    return fetch(url, init);
+  }
+  const controller = new AbortController();
+  const timer = setTimeout(() => {
+    try {
+      controller.abort();
+    } catch {}
+  }, timeoutMs);
+  if (typeof (timer as any)?.unref === 'function') (timer as any).unref();
+  try {
+    return await fetch(url, { ...init, signal: controller.signal });
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 /**
  * Verifies Cloudflare API Token validity via:
  * GET https://api.cloudflare.com/client/v4/user/tokens/verify
@@ -59,7 +83,7 @@ export async function verifyCloudflareToken(force: boolean = false): Promise<{
   }
 
   try {
-    const res = await fetch('https://api.cloudflare.com/client/v4/user/tokens/verify', {
+    const res = await fetchWithCloudflareTimeout('https://api.cloudflare.com/client/v4/user/tokens/verify', {
       method: 'GET',
       headers: {
         Authorization: `Bearer ${cfg.apiToken}`,
@@ -97,6 +121,8 @@ export async function verifyCloudflareToken(force: boolean = false): Promise<{
 }
 
 let d1InitializedForDbId = '';
+let d1InitPromise: Promise<boolean> | null = null;
+let d1InitPromiseDbId = '';
 
 export const D1_SCHEMA_STATEMENTS = [
   'CREATE TABLE IF NOT EXISTS fairshare_kv (key TEXT PRIMARY KEY, value TEXT, updated_at INTEGER);',
@@ -247,18 +273,41 @@ export async function ensureD1Table(): Promise<boolean> {
   const cfg = getCloudflareConfig();
   if (!cfg.apiToken || !cfg.accountId || !cfg.d1DatabaseId) return false;
   if (d1InitializedForDbId === cfg.d1DatabaseId) return true;
-  try {
-    for (const sql of D1_SCHEMA_STATEMENTS) {
-      await queryCloudflareD1(sql);
-    }
-    try {
-      await queryCloudflareD1('ALTER TABLE users ADD COLUMN avatar_image TEXT;');
-    } catch {}
-    d1InitializedForDbId = cfg.d1DatabaseId;
-    return true;
-  } catch {
-    return false;
+  if (d1InitPromise && d1InitPromiseDbId === cfg.d1DatabaseId) {
+    return d1InitPromise;
   }
+
+  const targetDbId = cfg.d1DatabaseId;
+  const runInit = async (): Promise<boolean> => {
+    try {
+      // Fast path: Cloudflare D1 REST /query supports multi-statement SQL in 1 HTTP roundtrip
+      const batchRes = await queryCloudflareD1(D1_SCHEMA_STATEMENTS.join('\n'));
+      if (batchRes === null) {
+        for (const sql of D1_SCHEMA_STATEMENTS) {
+          const ok = await queryCloudflareD1(sql);
+          if (ok === null) {
+            return false;
+          }
+        }
+      }
+      try {
+        await queryCloudflareD1('ALTER TABLE users ADD COLUMN avatar_image TEXT;');
+      } catch {}
+      d1InitializedForDbId = targetDbId;
+      return true;
+    } catch {
+      return false;
+    } finally {
+      if (d1InitPromiseDbId === targetDbId) {
+        d1InitPromise = null;
+        d1InitPromiseDbId = '';
+      }
+    }
+  };
+
+  d1InitPromiseDbId = targetDbId;
+  d1InitPromise = runInit();
+  return d1InitPromise;
 }
 
 /**
@@ -292,7 +341,7 @@ export async function getCloudflareKV<T = any>(key: string): Promise<T | null> {
   if (cfg.kvNamespaceId) {
     try {
       const url = `https://api.cloudflare.com/client/v4/accounts/${cfg.accountId}/storage/kv/namespaces/${cfg.kvNamespaceId}/values/${encodeURIComponent(key)}`;
-      const res = await fetch(url, {
+      const res = await fetchWithCloudflareTimeout(url, {
         method: 'GET',
         headers: {
           Authorization: `Bearer ${cfg.apiToken}`,
@@ -335,7 +384,7 @@ export async function putCloudflareKV(key: string, value: any): Promise<boolean>
   if (cfg.kvNamespaceId) {
     try {
       const url = `https://api.cloudflare.com/client/v4/accounts/${cfg.accountId}/storage/kv/namespaces/${cfg.kvNamespaceId}/values/${encodeURIComponent(key)}`;
-      const res = await fetch(url, {
+      const res = await fetchWithCloudflareTimeout(url, {
         method: 'PUT',
         headers: {
           Authorization: `Bearer ${cfg.apiToken}`,
@@ -397,7 +446,7 @@ export async function deleteCloudflareKV(key: string): Promise<boolean> {
   if (cfg.kvNamespaceId) {
     try {
       const url = `https://api.cloudflare.com/client/v4/accounts/${cfg.accountId}/storage/kv/namespaces/${cfg.kvNamespaceId}/values/${encodeURIComponent(key)}`;
-      const res = await fetch(url, {
+      const res = await fetchWithCloudflareTimeout(url, {
         method: 'DELETE',
         headers: {
           Authorization: `Bearer ${cfg.apiToken}`,
@@ -437,7 +486,7 @@ export async function queryCloudflareD1(sql: string, params: any[] = []): Promis
 
   try {
     const url = `https://api.cloudflare.com/client/v4/accounts/${cfg.accountId}/d1/database/${cfg.d1DatabaseId}/query`;
-    const res = await fetch(url, {
+    const res = await fetchWithCloudflareTimeout(url, {
       method: 'POST',
       headers: {
         Authorization: `Bearer ${cfg.apiToken}`,
@@ -550,7 +599,7 @@ export async function deleteCloudflareKVByPrefix(prefix: string): Promise<number
       const keysToDelete: string[] = [];
       do {
         const url = `https://api.cloudflare.com/client/v4/accounts/${cfg.accountId}/storage/kv/namespaces/${cfg.kvNamespaceId}/keys?prefix=${encodeURIComponent(prefix)}&limit=1000${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ''}`;
-        const res = await fetch(url, {
+        const res = await fetchWithCloudflareTimeout(url, {
           method: 'GET',
           headers: {
             Authorization: `Bearer ${cfg.apiToken}`,
@@ -573,7 +622,7 @@ export async function deleteCloudflareKVByPrefix(prefix: string): Promise<number
         let bulkOk = false;
         try {
           const bulkUrl = `https://api.cloudflare.com/client/v4/accounts/${cfg.accountId}/storage/kv/namespaces/${cfg.kvNamespaceId}/bulk`;
-          const bulkRes = await fetch(bulkUrl, {
+          const bulkRes = await fetchWithCloudflareTimeout(bulkUrl, {
             method: 'DELETE',
             headers: {
               Authorization: `Bearer ${cfg.apiToken}`,
@@ -638,6 +687,8 @@ export async function clearCloudflareDatabase(): Promise<boolean> {
   }
   try {
     d1InitializedForDbId = '';
+    d1InitPromise = null;
+    d1InitPromiseDbId = '';
     if (cfg.d1DatabaseId) {
       await ensureD1Table();
       await queryCloudflareD1('DELETE FROM users;');

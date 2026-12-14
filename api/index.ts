@@ -620,6 +620,8 @@ function readSingleSplitJsonFile<T = any>(dirPath: string, rawKey: string): T | 
 const inProcessLockTails = new Map<string, Promise<void>>();
 const heldUserLocksStorage = new AsyncLocalStorage<Set<string>>();
 const DISTRIBUTED_LOCK_TTL_MS = 10000;
+const DISTRIBUTED_LOCK_ACQUIRE_DEADLINE_MS = 8500;
+const D1_LOCK_BATCH_SIZE = 20;
 
 export async function withUserLocks<T>(lockKeys: string[], fn: () => Promise<T>): Promise<T> {
   const alreadyHeld = heldUserLocksStorage.getStore();
@@ -660,66 +662,106 @@ export async function withUserLocks<T>(lockKeys: string[], fn: () => Promise<T>)
     console.warn('[withUserLocks] Cloudflare D1 is not configured; cross-worker distributed locking is unavailable in KV-only mode.');
   }
   const holder = `srv_${process.pid}_${Date.now()}_${crypto.randomBytes(6).toString('hex')}`;
-  const acquiredD1Keys: string[] = [];
+  let acquiredAnyD1Lock = false;
 
   try {
     if (useD1Lock) {
       await ensureD1Table();
-      for (const key of normalized) {
-        const deadline = Date.now() + 12000;
-        let attempt = 0;
-        let acquired = false;
-        let lockHeldByOther = false;
-        let d1ErrorOccurred = false;
-        while (Date.now() < deadline) {
-          const now = Date.now();
-          const expiresAt = now + DISTRIBUTED_LOCK_TTL_MS;
-          try {
+      const deadline = Date.now() + DISTRIBUTED_LOCK_ACQUIRE_DEADLINE_MS;
+      let attempt = 0;
+      let allAcquired = false;
+      let lockHeldByOther = false;
+      let d1ErrorOccurred = false;
+
+      while (Date.now() < deadline) {
+        const now = Date.now();
+        const expiresAt = now + DISTRIBUTED_LOCK_TTL_MS;
+        let roundHadError = false;
+        let roundAllOwned = true;
+
+        try {
+          for (let i = 0; i < normalized.length; i += D1_LOCK_BATCH_SIZE) {
+            const chunk = normalized.slice(i, i + D1_LOCK_BATCH_SIZE);
+            const placeholders = chunk.map(() => '?').join(', ');
             await queryCloudflareD1(
-              'DELETE FROM distributed_locks WHERE lock_key = ? AND expires_at IS NOT NULL AND expires_at <= ?;',
-              [key, now]
+              `DELETE FROM distributed_locks WHERE lock_key IN (${placeholders}) AND expires_at IS NOT NULL AND expires_at <= ?;`,
+              [...chunk, now]
             );
-            await queryCloudflareD1(
-              'INSERT OR IGNORE INTO distributed_locks (lock_key, locked_at, holder, expires_at) VALUES (?, ?, ?, ?);',
-              [key, now, holder, expiresAt]
+            const valueTuples = chunk.map(() => '(?, ?, ?, ?)').join(', ');
+            const insertParams: any[] = [];
+            for (const key of chunk) {
+              insertParams.push(key, now, holder, expiresAt);
+            }
+            const ins = await queryCloudflareD1(
+              `INSERT OR IGNORE INTO distributed_locks (lock_key, locked_at, holder, expires_at) VALUES ${valueTuples};`,
+              insertParams
             );
-            const check = await queryCloudflareD1(
-              'SELECT holder FROM distributed_locks WHERE lock_key = ? LIMIT 1;',
-              [key]
-            );
-            if (Array.isArray(check) && check[0]?.holder === holder) {
-              acquiredD1Keys.push(key);
-              acquired = true;
+            if (ins === null) {
+              roundHadError = true;
+              roundAllOwned = false;
               break;
             }
-            if (Array.isArray(check) && check[0]?.holder) {
-              lockHeldByOther = true;
+            acquiredAnyD1Lock = true;
+            const check = await queryCloudflareD1(
+              `SELECT lock_key, holder FROM distributed_locks WHERE lock_key IN (${placeholders});`,
+              chunk
+            );
+            if (!Array.isArray(check)) {
+              roundHadError = true;
+              roundAllOwned = false;
+              break;
             }
-          } catch {
-            d1ErrorOccurred = true;
+            const ownerMap = new Map<string, string>();
+            for (const row of check) {
+              if (row?.lock_key) ownerMap.set(String(row.lock_key), String(row.holder || ''));
+            }
+            for (const key of chunk) {
+              const owner = ownerMap.get(key);
+              if (owner !== holder) {
+                roundAllOwned = false;
+                if (owner) lockHeldByOther = true;
+              }
+            }
+            if (!roundAllOwned) break;
           }
-          attempt++;
-          const waitMs = Math.min(180, 15 + attempt * 20 + crypto.randomInt(0, 15));
-          await new Promise((r) => setTimeout(r, waitMs));
+        } catch {
+          roundHadError = true;
+          roundAllOwned = false;
         }
-        if (!acquired) {
-          console.warn('[withUserLocks] Lock acquisition did not complete within deadline:', {
-            key,
-            lockHeldByOther,
-            d1ErrorOccurred,
-          });
-          const lockErr: any = new Error(
-            lockHeldByOther
-              ? `Distributed lock acquisition timeout for key: ${key}`
-              : d1ErrorOccurred
-              ? `Distributed lock backend unavailable for key: ${key}`
-              : `Distributed lock acquisition failed for key: ${key}`
-          );
-          lockErr.statusCode = 503;
-          lockErr.retryable = true;
-          lockErr.safeClientMessage = 'الخادم مشغول حالياً بمعالجة عمليات متزامنة، يرجى المحاولة بعد لحظات';
-          throw lockErr;
+
+        if (roundHadError) d1ErrorOccurred = true;
+        if (roundAllOwned) {
+          allAcquired = true;
+          break;
         }
+
+        if (acquiredAnyD1Lock) {
+          await queryCloudflareD1('DELETE FROM distributed_locks WHERE holder = ?;', [holder]).catch(() => {});
+          acquiredAnyD1Lock = false;
+        }
+
+        attempt++;
+        const waitMs = Math.min(180, 15 + attempt * 20 + crypto.randomInt(0, 15));
+        await new Promise((r) => setTimeout(r, waitMs));
+      }
+
+      if (!allAcquired) {
+        console.warn('[withUserLocks] Lock acquisition did not complete within deadline:', {
+          keysCount: normalized.length,
+          lockHeldByOther,
+          d1ErrorOccurred,
+        });
+        const lockErr: any = new Error(
+          lockHeldByOther
+            ? `Distributed lock acquisition timeout for keys: ${normalized.join(',')}`
+            : d1ErrorOccurred
+            ? `Distributed lock backend unavailable for keys: ${normalized.join(',')}`
+            : `Distributed lock acquisition failed for keys: ${normalized.join(',')}`
+        );
+        lockErr.statusCode = 503;
+        lockErr.retryable = true;
+        lockErr.safeClientMessage = 'الخادم مشغول حالياً بمعالجة عمليات متزامنة، يرجى المحاولة بعد لحظات';
+        throw lockErr;
       }
     }
     const nextHeld = new Set<string>(alreadyHeld ? Array.from(alreadyHeld) : []);
@@ -728,13 +770,8 @@ export async function withUserLocks<T>(lockKeys: string[], fn: () => Promise<T>)
     }
     return await heldUserLocksStorage.run(nextHeld, fn);
   } finally {
-    if (useD1Lock && acquiredD1Keys.length > 0) {
-      for (const key of acquiredD1Keys) {
-        await queryCloudflareD1(
-          'DELETE FROM distributed_locks WHERE lock_key = ? AND holder = ?;',
-          [key, holder]
-        ).catch(() => {});
-      }
+    if (useD1Lock && acquiredAnyD1Lock) {
+      await queryCloudflareD1('DELETE FROM distributed_locks WHERE holder = ?;', [holder]).catch(() => {});
     }
     for (let i = releases.length - 1; i >= 0; i--) {
       try { releases[i](); } catch {}
@@ -10256,69 +10293,133 @@ function markRecentlySettledAliases(aliases: string[], ttlMs = 60000, originTxId
   }
 }
 
-async function acquireCloudflareTxLocks(ids: string[], meta: Record<string, any>): Promise<boolean> {
+type CloudflareTxLockHandle = {
+  lockKeys: string[];
+  holder?: string;
+  useD1?: boolean;
+};
+
+async function acquireCloudflareTxLocks(
+  ids: string[],
+  meta: Record<string, any>,
+  outHandle?: CloudflareTxLockHandle
+): Promise<boolean> {
   if (!isCloudflareConfigured()) return true;
   const expanded = Array.from(new Set(ids.flatMap((id) => expandTxLockAliases(id)))).sort();
   if (expanded.length === 0) return true;
   const cfg = getCloudflareConfig();
   const lockKeys = expanded.map((alias) => `fairshare_resolved_lock_${encodeURIComponent(alias.replace(/[^a-zA-Z0-9_-]/g, '_'))}`);
   const txLockTtlMs = 15000;
+  const holder = `tx_${process.pid}_${Date.now()}_${crypto.randomBytes(6).toString('hex')}`;
 
   try {
     if (cfg.d1DatabaseId) {
       await ensureD1Table();
-      const holder = `tx_${process.pid}_${Date.now()}_${crypto.randomBytes(6).toString('hex')}`;
-      const acquiredD1: string[] = [];
-      for (const lockKey of lockKeys) {
-        const now = Date.now();
-        const expiresAt = now + txLockTtlMs;
+      const now = Date.now();
+      const expiresAt = now + txLockTtlMs;
+      let allOwned = true;
+      for (let i = 0; i < lockKeys.length; i += D1_LOCK_BATCH_SIZE) {
+        const chunk = lockKeys.slice(i, i + D1_LOCK_BATCH_SIZE);
+        const placeholders = chunk.map(() => '?').join(', ');
         await queryCloudflareD1(
-          'DELETE FROM distributed_locks WHERE lock_key = ? AND expires_at IS NOT NULL AND expires_at <= ?;',
-          [lockKey, now]
+          `DELETE FROM distributed_locks WHERE lock_key IN (${placeholders}) AND expires_at IS NOT NULL AND expires_at <= ?;`,
+          [...chunk, now]
         );
+        const valueTuples = chunk.map(() => '(?, ?, ?, ?)').join(', ');
+        const insertParams: any[] = [];
+        for (const lk of chunk) insertParams.push(lk, now, holder, expiresAt);
         const ins = await queryCloudflareD1(
-          'INSERT OR IGNORE INTO distributed_locks (lock_key, locked_at, holder, expires_at) VALUES (?, ?, ?, ?);',
-          [lockKey, now, holder, expiresAt]
+          `INSERT OR IGNORE INTO distributed_locks (lock_key, locked_at, holder, expires_at) VALUES ${valueTuples};`,
+          insertParams
         );
         const check = ins !== null
-          ? await queryCloudflareD1('SELECT holder FROM distributed_locks WHERE lock_key = ? LIMIT 1;', [lockKey])
+          ? await queryCloudflareD1(
+              `SELECT lock_key, holder FROM distributed_locks WHERE lock_key IN (${placeholders});`,
+              chunk
+            )
           : null;
-        if (!Array.isArray(check) || check[0]?.holder !== holder) {
-          for (const acquiredKey of acquiredD1) {
-            await queryCloudflareD1(
-              'DELETE FROM distributed_locks WHERE lock_key = ? AND holder = ?;',
-              [acquiredKey, holder]
-            ).catch(() => {});
-          }
-          return false;
+        if (!Array.isArray(check)) {
+          allOwned = false;
+          break;
         }
-        acquiredD1.push(lockKey);
+        const ownerMap = new Map<string, string>();
+        for (const row of check) {
+          if (row?.lock_key) ownerMap.set(String(row.lock_key), String(row.holder || ''));
+        }
+        if (chunk.some((lk) => ownerMap.get(lk) !== holder)) {
+          allOwned = false;
+          break;
+        }
+      }
+      if (!allOwned) {
+        await queryCloudflareD1('DELETE FROM distributed_locks WHERE holder = ?;', [holder]).catch(() => {});
+        return false;
+      }
+      if (outHandle) {
+        outHandle.lockKeys = lockKeys;
+        outHandle.holder = holder;
+        outHandle.useD1 = true;
       }
       return true;
     }
 
-    for (const lockKey of lockKeys) {
-      const existingLock = await getCloudflareKV<{ lockedAt: number }>(lockKey);
-      if (existingLock && Date.now() - Number(existingLock.lockedAt) < txLockTtlMs) {
-        return false;
-      }
-    }
+    const existingLocks = await Promise.all(
+      lockKeys.map((lockKey) => getCloudflareKV<{ lockedAt: number; holder?: string }>(lockKey))
+    );
     const now = Date.now();
+    if (existingLocks.some((existingLock) => existingLock && now - Number(existingLock.lockedAt) < txLockTtlMs)) {
+      return false;
+    }
     const writeResults = await Promise.all(
-      lockKeys.map((lockKey) => putCloudflareKV(lockKey, { lockedAt: now, ...meta }))
+      lockKeys.map((lockKey) => putCloudflareKV(lockKey, { lockedAt: now, holder, ...meta }))
     );
     if (writeResults.some((ok) => !ok)) {
       console.warn('[acquireCloudflareTxLocks] Failed to persist distributed tx lock to Cloudflare KV (failing closed)', {
         meta,
         lockCount: lockKeys.length,
       });
+      await Promise.all(lockKeys.map((lk) => deleteCloudflareKV(lk).catch(() => false)));
       return false;
+    }
+    if (outHandle) {
+      outHandle.lockKeys = lockKeys;
+      outHandle.holder = holder;
+      outHandle.useD1 = false;
     }
     return true;
   } catch (err) {
     console.warn('[acquireCloudflareTxLocks] Error acquiring distributed tx lock (failing closed):', err);
     return false;
   }
+}
+
+async function releaseCloudflareTxLocks(lockHandle: CloudflareTxLockHandle | null | undefined): Promise<void> {
+  if (!lockHandle || !isCloudflareConfigured() || !Array.isArray(lockHandle.lockKeys) || lockHandle.lockKeys.length === 0) {
+    return;
+  }
+  const keysSnapshot = [...lockHandle.lockKeys];
+  const holder = lockHandle.holder;
+  const useD1 = Boolean(lockHandle.useD1);
+  lockHandle.lockKeys = [];
+  try {
+    if (useD1 && holder) {
+      await queryCloudflareD1('DELETE FROM distributed_locks WHERE holder = ?;', [holder]).catch(() => {});
+      return;
+    }
+    await Promise.all(
+      keysSnapshot.map(async (lockKey) => {
+        try {
+          if (holder) {
+            const existing = await getCloudflareKV<{ holder?: string }>(lockKey).catch(() => null);
+            if (existing && existing.holder && existing.holder !== holder) {
+              return;
+            }
+          }
+          await deleteCloudflareKV(lockKey).catch(() => false);
+        } catch {}
+      })
+    );
+  } catch {}
 }
 
 export function sanitizeSafeText(input: any): string {
@@ -26134,6 +26235,8 @@ app.post(['/api/transactions/respond-online', '/transactions/respond-online', '/
 
     // IMMEDIATELY acquire local synchronous mutex locks across all aliases before any ledger scan or async I/O
     for (const a of respTxAliases) activeResolvingTransactions.add(a);
+    const respCloudLockHandle: CloudflareTxLockHandle = { lockKeys: [] };
+    let didCommitRespond = false;
 
     try {
       const preLockKeys = new Set<string>([cleanSender, cleanResponder].filter(Boolean));
@@ -26652,8 +26755,8 @@ app.post(['/api/transactions/respond-online', '/transactions/respond-online', '/
       }
     }
 
-    // Cross-Serverless Distributed Cloud Lock (Cloudflare KV when configured)
-    if (!(await acquireCloudflareTxLocks(respTxAliases, { responder: cleanResponder }))) {
+    // Cross-Serverless Distributed Cloud Lock (Cloudflare D1/KV when configured)
+    if (!(await acquireCloudflareTxLocks(respTxAliases, { responder: cleanResponder }, respCloudLockHandle))) {
       for (const a of respTxAliases) activeResolvingTransactions.delete(a);
       return res.status(409).json({
         success: false,
@@ -27972,6 +28075,7 @@ app.post(['/api/transactions/respond-online', '/transactions/respond-online', '/
       }
       const updatedActorDebts = Array.from(updatedActorDebtsMap.values());
 
+      didCommitRespond = true;
       return res.json({
         success: true,
         finalStatus,
@@ -27988,15 +28092,23 @@ app.post(['/api/transactions/respond-online', '/transactions/respond-online', '/
           : `تم تسجيل رفض المعاملة وتحديث السجلات`,
       });
     } finally {
+      if (!didCommitRespond) {
+        await releaseCloudflareTxLocks(respCloudLockHandle);
+      }
       for (const a of respTxAliases) {
         activeResolvingTransactions.delete(a);
-        recentlyResolvedTransactions.set(a, Date.now());
-        const tRes = setTimeout(() => recentlyResolvedTransactions.delete(a), 120000);
-        if (typeof (tRes as any)?.unref === 'function') (tRes as any).unref();
+        if (didCommitRespond) {
+          recentlyResolvedTransactions.set(a, Date.now());
+          const tRes = setTimeout(() => recentlyResolvedTransactions.delete(a), 120000);
+          if (typeof (tRes as any)?.unref === 'function') (tRes as any).unref();
+        }
       }
     }
       });
     } finally {
+      if (!didCommitRespond) {
+        await releaseCloudflareTxLocks(respCloudLockHandle);
+      }
       for (const a of respTxAliases) activeResolvingTransactions.delete(a);
     }
   } catch (err: any) {
@@ -29004,23 +29116,12 @@ app.post('/api/transactions/edit-pending', async (req, res) => {
 
     // Acquire editing lock immediately across all aliases to guard against simultaneous settlement race
     for (const a of pendTxAliases) activeEditingTransactions.add(a);
-
-    // Cross-Serverless Distributed Cloud Lock (Cloudflare KV when configured)
-    if (!(await acquireCloudflareTxLocks(pendTxAliases, { editor: cleanSender, action: 'EDIT' }))) {
-      for (const a of pendTxAliases) activeEditingTransactions.delete(a);
-      return res.status(409).json({
-        success: false,
-        conflict: true,
-        error: 'تعارض لحظي: المعاملة قيد البت أو التصفية من الطرف المقابل في هذه اللحظة (409 Conflict: Simultaneous Edit vs Settle Race Detected)',
-      });
-    }
+    const pendCloudLockHandle: CloudflareTxLockHandle = { lockKeys: [] };
+    let didCommitPendingEdit = false;
 
     try {
-      // Yield to event loop slightly so parallel concurrent requests detect the active lock
-      await new Promise((resolve) => setTimeout(resolve, 50));
-
-      if (pendTxAliases.some((a) => activeResolvingTransactions.has(a))) {
-        for (const a of pendTxAliases) activeEditingTransactions.delete(a);
+      // Cross-Serverless Distributed Cloud Lock (Cloudflare D1/KV when configured)
+      if (!(await acquireCloudflareTxLocks(pendTxAliases, { editor: cleanSender, action: 'EDIT' }, pendCloudLockHandle))) {
         return res.status(409).json({
           success: false,
           conflict: true,
@@ -29028,8 +29129,27 @@ app.post('/api/transactions/edit-pending', async (req, res) => {
         });
       }
 
-      return await withExpandedUserLocks([cleanSender, ...pendTxAliases].filter(Boolean), async ({ requestRelock }) => {
-      const ledgers = await loadLedgersByTxOrUserKeys(cleanTxId, [cleanSender, req.body?.accountId ? String(req.body.accountId) : ''].filter(Boolean));
+      // Yield to event loop slightly so parallel concurrent requests detect the active lock
+      await new Promise((resolve) => setTimeout(resolve, 50));
+
+      if (pendTxAliases.some((a) => activeResolvingTransactions.has(a))) {
+        return res.status(409).json({
+          success: false,
+          conflict: true,
+          error: 'تعارض لحظي: المعاملة قيد البت أو التصفية من الطرف المقابل في هذه اللحظة (409 Conflict: Simultaneous Edit vs Settle Race Detected)',
+        });
+      }
+
+      const hintTargetPend = req.body?.targetUsername ? sanitizeUsername(req.body.targetUsername) : '';
+      const initialPendLockKeys = [
+        cleanSender,
+        hintTargetPend,
+        req.body?.accountId ? String(req.body.accountId) : '',
+        ...pendTxAliases,
+      ].filter(Boolean);
+
+      return await withExpandedUserLocks(initialPendLockKeys, async ({ requestRelock }) => {
+      const ledgers = await loadLedgersByTxOrUserKeys(cleanTxId, [cleanSender, hintTargetPend, req.body?.accountId ? String(req.body.accountId) : ''].filter(Boolean));
       const beforeSnap = snapshotLedgerEntries(ledgers);
       let targetTx: any = null;
       let targetLedgerKey: string | undefined;
@@ -29122,8 +29242,49 @@ app.post('/api/transactions/edit-pending', async (req, res) => {
         });
       }
 
-      // Silent max 3 edits per 24 hours on pending transactions (aggregated across all matching copies)
+      const clientModIdRawPend = typeof modId === 'string' ? modId.trim() : '';
+      const hasValidClientPendModId = /^[a-zA-Z0-9_-]{8,96}$/.test(clientModIdRawPend);
+      const effModId = hasValidClientPendModId
+        ? clientModIdRawPend
+        : generateCsprngToken(`mod_pend_${cleanTxId}`);
+
       const isTargetSettlement = isServerSettlementTx(targetTx);
+      const idempotentMatchedPendTx = hasValidClientPendModId
+        ? (Array.isArray(targetTx.amountModificationHistory) && targetTx.amountModificationHistory.some((h: any) => h && h.modId === effModId)
+            ? targetTx
+            : (() => {
+                for (const entry of Object.values(ledgers)) {
+                  if (!Array.isArray(entry?.transactions)) continue;
+                  for (const tx of entry.transactions) {
+                    if (!tx || isServerSettlementTx(tx) !== isTargetSettlement) continue;
+                    const isMatch =
+                      editMatchAliases.has(String(tx.id || '')) ||
+                      editMatchAliases.has(String(tx.originalTxId || '')) ||
+                      (targetTx?.originalTxId && (tx.id === targetTx.originalTxId || tx.originalTxId === targetTx.originalTxId)) ||
+                      (targetTx?.id && (tx.id === targetTx.id || tx.originalTxId === targetTx.id));
+                    if (isMatch && Array.isArray(tx.amountModificationHistory) && tx.amountModificationHistory.some((h: any) => h && h.modId === effModId)) {
+                      return tx;
+                    }
+                  }
+                }
+                return null;
+              })())
+        : null;
+      if (idempotentMatchedPendTx) {
+        didCommitPendingEdit = true;
+        return res.json({
+          success: true,
+          idempotentRetry: true,
+          updatedCount: 0,
+          transaction: targetTx,
+          newAmount: targetTx.originalAmount,
+          currency: String(targetTx.originalCurrency || targetTx.currency || newCurrency || currency || targetCurrency || 'USD').toUpperCase(),
+          ...(typeof targetLedgerEntry?.walletCash === 'number' ? { walletCash: targetLedgerEntry.walletCash } : {}),
+          message: 'تم تعديل المعاملة المعلقة بنجاح وتحديث السجلات لكلا الطرفين ✓',
+        });
+      }
+
+      // Silent max 3 edits per 24 hours on pending transactions (aggregated across all matching copies)
       let maxPendingEditsIn24h = getPendingEditCountIn24h(targetTx);
       const existingPendingEditIsoSet = new Set<string>(
         Array.isArray(targetTx.pendingEditTimestamps) ? targetTx.pendingEditTimestamps : []
@@ -29212,7 +29373,6 @@ app.post('/api/transactions/edit-pending', async (req, res) => {
         }
       }
 
-      const effModId = generateCsprngToken(`mod_pend_${cleanTxId}`);
       const serverEditNowMs = Date.now();
       let serverQuotaEditMs = serverEditNowMs;
       while (existingPendingEditIsoSet.has(new Date(serverQuotaEditMs).toISOString())) {
@@ -29542,6 +29702,7 @@ app.post('/api/transactions/edit-pending', async (req, res) => {
         });
       } catch {}
 
+      didCommitPendingEdit = true;
       return res.json({
         success: true,
         updatedCount,
@@ -29553,11 +29714,14 @@ app.post('/api/transactions/edit-pending', async (req, res) => {
       });
       });
     } finally {
+      await releaseCloudflareTxLocks(pendCloudLockHandle);
       for (const a of pendTxAliases) {
         activeEditingTransactions.delete(a);
-        recentlyEditedTransactions.set(a, Date.now());
-        const tEdit = setTimeout(() => recentlyEditedTransactions.delete(a), 120000);
-        if (typeof (tEdit as any)?.unref === 'function') (tEdit as any).unref();
+        if (didCommitPendingEdit) {
+          recentlyEditedTransactions.set(a, Date.now());
+          const tEdit = setTimeout(() => recentlyEditedTransactions.delete(a), 120000);
+          if (typeof (tEdit as any)?.unref === 'function') (tEdit as any).unref();
+        }
       }
     }
   } catch (err: any) {
@@ -29566,7 +29730,13 @@ app.post('/api/transactions/edit-pending', async (req, res) => {
         activeEditingTransactions.delete(a);
       }
     }
-    return res.status(500).json({ success: false, error: getSafeServerErrorMessage(err, 'خطأ في تعديل المعاملة') });
+    const status = err?.statusCode || 500;
+    return res.status(status).json({
+      success: false,
+      retryable: Boolean(err?.retryable),
+      invalidCurrency: Boolean(err?.invalidCurrency),
+      error: getSafeServerErrorMessage(err, 'خطأ في تعديل المعاملة', status),
+    });
   }
 });
 
@@ -31575,8 +31745,9 @@ app.post('/api/transactions/edit-direct', async (req, res) => {
     }
 
     for (const a of editDirectAliases) activeEditingTransactions.add(a);
+    const editDirectLockHandle: CloudflareTxLockHandle = { lockKeys: [] };
     try {
-    if (!(await acquireCloudflareTxLocks(editDirectAliases, { action: 'EDIT_DIRECT' }))) {
+    if (!(await acquireCloudflareTxLocks(editDirectAliases, { action: 'EDIT_DIRECT' }, editDirectLockHandle))) {
       return res.status(409).json({
         success: false,
         conflict: true,
@@ -31773,6 +31944,24 @@ app.post('/api/transactions/edit-direct', async (req, res) => {
             error: 'لا تملك صلاحية تعديل معاملة تخص حساباً آخر',
           });
         }
+      }
+
+      const clientModIdCheckDir = typeof modId === 'string' ? modId.trim() : '';
+      if (
+        locatedTx &&
+        /^[a-zA-Z0-9_-]{8,96}$/.test(clientModIdCheckDir) &&
+        Array.isArray(locatedTx.amountModificationHistory) &&
+        locatedTx.amountModificationHistory.some((h: any) => h && h.modId === clientModIdCheckDir)
+      ) {
+        const idempotentEntry = locatedOwnerKey ? ledgers[locatedOwnerKey] : undefined;
+        return res.json({
+          success: true,
+          idempotentRetry: true,
+          updatedCount: 0,
+          transaction: locatedTx,
+          ...(typeof idempotentEntry?.walletCash === 'number' ? { walletCash: idempotentEntry.walletCash } : {}),
+          message: 'تم تعديل معاملة العوائد/المصاريف وتحديث رصيد المحفظة بنجاح ✓',
+        });
       }
 
       if (locatedTx.isRequestCashflow && locatedTx.status === 'PENDING_APPROVAL') {
@@ -32334,6 +32523,7 @@ app.post('/api/transactions/edit-direct', async (req, res) => {
     });
     });
     } finally {
+      await releaseCloudflareTxLocks(editDirectLockHandle);
       for (const a of editDirectAliases) activeEditingTransactions.delete(a);
     }
   } catch (err: any) {
@@ -32343,7 +32533,12 @@ app.post('/api/transactions/edit-direct', async (req, res) => {
       }
     }
     const status = err?.statusCode || 500;
-    return res.status(status).json({ success: false, invalidCurrency: Boolean(err?.invalidCurrency), error: getSafeServerErrorMessage(err, 'خطأ في تعديل المعاملة', status) });
+    return res.status(status).json({
+      success: false,
+      retryable: Boolean(err?.retryable),
+      invalidCurrency: Boolean(err?.invalidCurrency),
+      error: getSafeServerErrorMessage(err, 'خطأ في تعديل المعاملة', status),
+    });
   }
 });
 
@@ -32414,8 +32609,9 @@ app.post('/api/transactions/modify-debt', async (req, res) => {
     }
 
     for (const a of modTxAliases) activeEditingTransactions.add(a);
+    const modCloudLockHandle: CloudflareTxLockHandle = { lockKeys: [] };
     try {
-    if (!(await acquireCloudflareTxLocks(modTxAliases, { action: 'MODIFY_DEBT' }))) {
+    if (!(await acquireCloudflareTxLocks(modTxAliases, { action: 'MODIFY_DEBT' }, modCloudLockHandle))) {
       return res.status(409).json({
         success: false,
         conflict: true,
@@ -32597,9 +32793,32 @@ app.post('/api/transactions/modify-debt', async (req, res) => {
     const nowIso = new Date(serverNowMs).toISOString();
     const clampedReqMs = serverNowMs;
     const clientModIdRawDebt = typeof req.body?.modId === 'string' ? req.body.modId.trim() : '';
-    const effModId = /^[a-zA-Z0-9_-]{8,96}$/.test(clientModIdRawDebt)
+    const hasValidClientDebtModId = /^[a-zA-Z0-9_-]{8,96}$/.test(clientModIdRawDebt);
+    const effModId = hasValidClientDebtModId
       ? clientModIdRawDebt
       : generateCsprngToken(`mod_debt_${cleanTxId}`);
+    if (hasValidClientDebtModId) {
+      const alreadyCommittedHistory = Array.isArray(refTx.amountModificationHistory)
+        ? refTx.amountModificationHistory.find((h: any) => h && h.modId === effModId)
+        : undefined;
+      const alreadyPendingSameMod =
+        actionType === 'PROPOSE_OR_APPLY' &&
+        refTx.pendingAmountModification?.modId === effModId &&
+        refTx.pendingAmountModification?.status === 'PENDING';
+      if (alreadyCommittedHistory || alreadyPendingSameMod) {
+        const appliedImmediatelyRetry = Boolean(alreadyCommittedHistory && alreadyCommittedHistory.status === 'APPLIED_DIRECTLY');
+        return res.json({
+          success: true,
+          idempotentRetry: true,
+          ...(actionType === 'PROPOSE_OR_APPLY'
+            ? { appliedImmediately: appliedImmediatelyRetry, requiresApproval: Boolean(alreadyPendingSameMod) }
+            : { status: alreadyCommittedHistory?.status || 'ACCEPTED' }),
+          ...(alreadyPendingSameMod ? { pendingAmountModification: refTx.pendingAmountModification } : {}),
+          transaction: actorTx || refTx,
+          updatedCount: 0,
+        });
+      }
+    }
     const baseCurr = String(currency || refTx.originalCurrency || 'USD').trim().toUpperCase();
     if (!isSupportedServerCurrency(baseCurr)) {
       return res.status(400).json({
@@ -33832,6 +34051,7 @@ app.post('/api/transactions/modify-debt', async (req, res) => {
     }
     });
     } finally {
+      await releaseCloudflareTxLocks(modCloudLockHandle);
       for (const a of modTxAliases) activeEditingTransactions.delete(a);
     }
   } catch (err: any) {
@@ -33841,7 +34061,12 @@ app.post('/api/transactions/modify-debt', async (req, res) => {
       }
     }
     const status = err?.statusCode || 500;
-    return res.status(status).json({ success: false, invalidCurrency: Boolean(err?.invalidCurrency), error: getSafeServerErrorMessage(err, 'خطأ في تعديل مبلغ الدين', status) });
+    return res.status(status).json({
+      success: false,
+      retryable: Boolean(err?.retryable),
+      invalidCurrency: Boolean(err?.invalidCurrency),
+      error: getSafeServerErrorMessage(err, 'خطأ في تعديل مبلغ الدين', status),
+    });
   }
 });
 
@@ -33997,11 +34222,13 @@ app.post('/api/transactions/partial-repayment', async (req, res) => {
       ...prAliases,
     ].filter(Boolean)));
     let prCloudLockAcquired = false;
+    const prCloudLockHandle: CloudflareTxLockHandle = { lockKeys: [] };
+    try {
     return await withExpandedUserLocks(prLockKeys, async ({ requestRelock }) => {
     for (const a of prAliases) activeResolvingTransactions.add(a);
     try {
     if (!prCloudLockAcquired) {
-      if (!(await acquireCloudflareTxLocks(prAliases, { action: 'PARTIAL_REPAYMENT' }))) {
+      if (!(await acquireCloudflareTxLocks(prAliases, { action: 'PARTIAL_REPAYMENT' }, prCloudLockHandle))) {
         return res.status(409).json({
           success: false,
           conflict: true,
@@ -34701,9 +34928,17 @@ app.post('/api/transactions/partial-repayment', async (req, res) => {
       for (const a of prAliases) activeResolvingTransactions.delete(a);
     }
     });
+    } finally {
+      await releaseCloudflareTxLocks(prCloudLockHandle);
+    }
   } catch (err: any) {
     const status = err?.statusCode || 500;
-    return res.status(status).json({ success: false, invalidCurrency: Boolean(err?.invalidCurrency), error: getSafeServerErrorMessage(err, 'خطأ في معالجة السداد', status) });
+    return res.status(status).json({
+      success: false,
+      retryable: Boolean(err?.retryable),
+      invalidCurrency: Boolean(err?.invalidCurrency),
+      error: getSafeServerErrorMessage(err, 'خطأ في معالجة السداد', status),
+    });
   }
 });
 
@@ -34761,9 +34996,10 @@ app.post(['/api/ledger/settle', '/api/transactions/settle'], async (req, res) =>
   // Acquire atomic locks synchronously across all aliases BEFORE any async I/O
   for (const a of settleAliases) activeResolvingTransactions.add(a);
   let didSettle = false;
+  const settleCloudLockHandle: CloudflareTxLockHandle = { lockKeys: [] };
 
   try {
-    if (!(await acquireCloudflareTxLocks(settleAliases, { action: 'SETTLE' }))) {
+    if (!(await acquireCloudflareTxLocks(settleAliases, { action: 'SETTLE' }, settleCloudLockHandle))) {
       return res.status(409).json({
         success: false,
         conflict: true,
@@ -35298,6 +35534,9 @@ app.post(['/api/ledger/settle', '/api/transactions/settle'], async (req, res) =>
     const status = err?.statusCode || 500;
     return res.status(status).json({ success: false, invalidCurrency: Boolean(err?.invalidCurrency), error: getSafeServerErrorMessage(err, 'خطأ في معالجة التصفية', status) });
   } finally {
+    if (!didSettle) {
+      await releaseCloudflareTxLocks(settleCloudLockHandle);
+    }
     for (const a of settleAliases) activeResolvingTransactions.delete(a);
     if (didSettle) {
       markRecentlySettledAliases(settleAliases);
@@ -35404,9 +35643,11 @@ app.post('/api/transactions/settle-multi-debt', async (req, res) => {
 
     return await withUserLocks(multiLockKeys, async () => {
     const acquiredMultiCandidateAliases: string[] = [];
+    const multiCloudLockHandle: CloudflareTxLockHandle = { lockKeys: [] };
+    const multiCandLockHandles: CloudflareTxLockHandle[] = [];
     for (const lk of multiTxLockKeys) activeResolvingTransactions.add(lk);
     try {
-    if (!(await acquireCloudflareTxLocks(multiTxLockKeys, { action: 'MULTI_SETTLE' }))) {
+    if (!(await acquireCloudflareTxLocks(multiTxLockKeys, { action: 'MULTI_SETTLE' }, multiCloudLockHandle))) {
       return res.status(409).json({
         success: false,
         conflict: true,
@@ -35708,13 +35949,15 @@ app.post('/api/transactions/settle-multi-debt', async (req, res) => {
         activeResolvingTransactions.add(ck);
         acquiredMultiCandidateAliases.push(ck);
       }
-      if (!(await acquireCloudflareTxLocks(candidateLockAliases, { action: 'MULTI_SETTLE_CANDIDATE' }))) {
+      const candLockHandle: CloudflareTxLockHandle = { lockKeys: [] };
+      if (!(await acquireCloudflareTxLocks(candidateLockAliases, { action: 'MULTI_SETTLE_CANDIDATE' }, candLockHandle))) {
         return res.status(409).json({
           success: false,
           conflict: true,
           error: 'إحدى المعاملات قيد التصفية في طلب متزامن آخر بالفعل (409 Conflict)',
         });
       }
+      multiCandLockHandles.push(candLockHandle);
     }
 
     const poolCurrency = explicitPayCurr || String(candidates[0]?.originalCurrency || 'USD').trim().toUpperCase();
@@ -36115,6 +36358,10 @@ app.post('/api/transactions/settle-multi-debt', async (req, res) => {
       message: `تم سداد ${settledTxIds.length} معاملة بالكامل و ${partiallySettledTxIds.length} معاملة جزئياً بنظام FIFO ✓`,
     });
     } finally {
+      await releaseCloudflareTxLocks(multiCloudLockHandle);
+      for (const ch of multiCandLockHandles) {
+        await releaseCloudflareTxLocks(ch);
+      }
       for (const lk of multiTxLockKeys) {
         activeResolvingTransactions.delete(lk);
       }
@@ -36125,7 +36372,12 @@ app.post('/api/transactions/settle-multi-debt', async (req, res) => {
     });
   } catch (err: any) {
     const status = err?.statusCode || 500;
-    return res.status(status).json({ success: false, invalidCurrency: Boolean(err?.invalidCurrency), error: getSafeServerErrorMessage(err, 'خطأ في معالجة السداد المتعدد', status) });
+    return res.status(status).json({
+      success: false,
+      retryable: Boolean(err?.retryable),
+      invalidCurrency: Boolean(err?.invalidCurrency),
+      error: getSafeServerErrorMessage(err, 'خطأ في معالجة السداد المتعدد', status),
+    });
   }
 });
 
@@ -36218,6 +36470,8 @@ app.post(['/api/debts/netting', '/api/transactions/netting'], async (req, res) =
       ...expandedNettingDebtAliases,
     ]);
     let netCloudLockAcquired = false;
+    const netCloudLockHandle: CloudflareTxLockHandle = { lockKeys: [] };
+    try {
     return await withExpandedUserLocks(netLockKeys, async ({ requestRelock }) => {
     for (const lid of lockIdsToCheck) activeResolvingTransactions.add(lid);
     try {
@@ -36229,7 +36483,7 @@ app.post(['/api/debts/netting', '/api/transactions/netting'], async (req, res) =
     const netRelock = requestRelock(netQueryKeys);
     if (netRelock) return netRelock;
     if (!netCloudLockAcquired) {
-      if (!(await acquireCloudflareTxLocks([nettingLockId, ...expandedNettingDebtAliases], { action: 'NETTING' }))) {
+      if (!(await acquireCloudflareTxLocks([nettingLockId, ...expandedNettingDebtAliases], { action: 'NETTING' }, netCloudLockHandle))) {
         return res.status(409).json({
           success: false,
           conflict: true,
@@ -36585,9 +36839,17 @@ app.post(['/api/debts/netting', '/api/transactions/netting'], async (req, res) =
       }
     }
     });
+    } finally {
+      await releaseCloudflareTxLocks(netCloudLockHandle);
+    }
   } catch (err: any) {
     const status = err?.statusCode || 500;
-    return res.status(status).json({ success: false, invalidCurrency: Boolean(err?.invalidCurrency), error: getSafeServerErrorMessage(err, 'خطأ في معالجة المقاصة', status) });
+    return res.status(status).json({
+      success: false,
+      retryable: Boolean(err?.retryable),
+      invalidCurrency: Boolean(err?.invalidCurrency),
+      error: getSafeServerErrorMessage(err, 'خطأ في معالجة المقاصة', status),
+    });
   }
 });
 
@@ -36663,8 +36925,9 @@ app.post('/api/transactions/tri-currency-settle', async (req, res) => {
     }
 
     for (const a of triAliases) activeResolvingTransactions.add(a);
-    if (!(await acquireCloudflareTxLocks(triAliases, { action: 'TRI_SETTLE' }))) {
-      for (const a of triAliases) activeResolvingTransactions.delete(a);
+    const triCloudLockHandle: CloudflareTxLockHandle = { lockKeys: [] };
+    try {
+    if (!(await acquireCloudflareTxLocks(triAliases, { action: 'TRI_SETTLE' }, triCloudLockHandle))) {
       return res.status(409).json({
         success: false,
         conflict: true,
@@ -36677,7 +36940,6 @@ app.post('/api/transactions/tri-currency-settle', async (req, res) => {
       String(req.body?.creditorUsername || req.body?.recipientUsername || req.body?.counterpartyUsername || '').trim().toLowerCase().replace(/^@+/, ''),
       ...triAliases,
     ].filter(Boolean)));
-    try {
     return await withExpandedUserLocks(triLockKeys, async ({ requestRelock }) => {
     await getUsersByKeys(triLockKeys);
     const ledgers = await loadLedgersByTxOrUserKeys(cleanTriTxId, triLockKeys);
@@ -37167,10 +37429,16 @@ app.post('/api/transactions/tri-currency-settle', async (req, res) => {
     });
     });
     } finally {
+      await releaseCloudflareTxLocks(triCloudLockHandle);
       for (const a of triAliases) activeResolvingTransactions.delete(a);
     }
   } catch (err: any) {
-    return res.status(500).json({ success: false, error: getSafeServerErrorMessage(err, 'خطأ في معالجة التصفية الثلاثية') });
+    const status = err?.statusCode || 500;
+    return res.status(status).json({
+      success: false,
+      retryable: Boolean(err?.retryable),
+      error: getSafeServerErrorMessage(err, 'خطأ في معالجة التصفية الثلاثية', status),
+    });
   }
 });
 

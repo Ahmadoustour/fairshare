@@ -2766,6 +2766,7 @@ export const apiService = {
     transactionId: string;
     accountId?: string;
     senderUsername: string;
+    targetUsername?: string;
     newAmount?: number;
     newCurrency?: string;
     newNote?: string;
@@ -2774,7 +2775,20 @@ export const apiService = {
     modId?: string;
     modifiedAt?: string;
     stepUpToken?: string;
-  }): Promise<{ success: boolean; message?: string; error?: string; walletCash?: number; transaction?: Transaction; stepUpRequired?: boolean; accountDeleted?: boolean; sessionRevoked?: boolean }> {
+  }): Promise<{
+    success: boolean;
+    message?: string;
+    error?: string;
+    walletCash?: number;
+    transaction?: Transaction;
+    stepUpRequired?: boolean;
+    accountDeleted?: boolean;
+    sessionRevoked?: boolean;
+    statusCode?: number;
+    conflict?: boolean;
+    retryable?: boolean;
+    rateLimitExceeded?: boolean;
+  }> {
     try {
       const executeEditPend = async (tok?: string) => {
         const bodyStr = JSON.stringify(tok ? { ...params, stepUpToken: tok } : params);
@@ -2788,13 +2802,26 @@ export const apiService = {
         const data = await res.json().catch(() => ({}));
         return { res, data };
       };
-      let { res, data } = await executeEditPend(params.stepUpToken);
-      if (res.status === 403 && data?.stepUpRequired && !params.stepUpToken) {
+      let activeStepUpTok = params.stepUpToken;
+      let res: Response;
+      let data: any;
+      try {
+        ({ res, data } = await executeEditPend(activeStepUpTok));
+      } catch {
+        await new Promise((r) => setTimeout(r, 350));
+        ({ res, data } = await executeEditPend(activeStepUpTok));
+      }
+      if (res.status === 403 && data?.stepUpRequired && !activeStepUpTok) {
         const uid = this.getCurrentSession()?.user?.id;
         const autoTok = uid ? await this.resolveBiometricStepUp(data?.action || 'EDIT_TRANSACTION', uid) : undefined;
         if (autoTok) {
-          ({ res, data } = await executeEditPend(autoTok));
+          activeStepUpTok = autoTok;
+          ({ res, data } = await executeEditPend(activeStepUpTok));
         }
+      }
+      if (!res.ok && (res.status === 502 || res.status === 503 || res.status === 504 || Boolean(data?.retryable))) {
+        await new Promise((r) => setTimeout(r, 350));
+        ({ res, data } = await executeEditPend(activeStepUpTok));
       }
       if (res.status === 401 && (data?.accountDeleted || data?.sessionRevoked || data?.forceLogout)) {
         return {
@@ -2804,9 +2831,20 @@ export const apiService = {
           error: data?.error ? safeString(data.error) : undefined,
         };
       }
+      if (!res.ok) {
+        return {
+          ...data,
+          success: false,
+          statusCode: res.status,
+          conflict: Boolean(res.status === 409 || data?.conflict),
+          retryable: Boolean(data?.retryable || res.status === 502 || res.status === 503 || res.status === 504),
+          rateLimitExceeded: Boolean(data?.rateLimitExceeded || res.status === 429),
+          error: data?.error || data?.message || 'تعذر تعديل المعاملة المعلقة',
+        };
+      }
       return data;
-    } catch (err: any) {
-      return { success: false, error: 'تعذر تعديل المعاملة المعلقة' };
+    } catch {
+      return { success: false, retryable: true, error: 'تعذر تعديل المعاملة المعلقة' };
     }
   },
 
@@ -2888,6 +2926,10 @@ export const apiService = {
     stepUpRequired?: boolean;
     accountDeleted?: boolean;
     sessionRevoked?: boolean;
+    statusCode?: number;
+    conflict?: boolean;
+    retryable?: boolean;
+    rateLimitExceeded?: boolean;
   }> {
     try {
       const sendReq = async (tok?: string) => {
@@ -2900,15 +2942,28 @@ export const apiService = {
           body: bodyStr,
           ...(utf8ByteLength(bodyStr) <= 60 * 1024 ? { keepalive: true } : {}),
         });
-        return { res, data: await res.json() };
+        return { res, data: await res.json().catch(() => ({})) };
       };
-      let { res, data } = await sendReq(params.stepUpToken);
-      if (res.status === 403 && data?.stepUpRequired && !params.stepUpToken) {
+      let activeStepUpTok = params.stepUpToken;
+      let res: Response;
+      let data: any;
+      try {
+        ({ res, data } = await sendReq(activeStepUpTok));
+      } catch {
+        await new Promise((r) => setTimeout(r, 350));
+        ({ res, data } = await sendReq(activeStepUpTok));
+      }
+      if (res.status === 403 && data?.stepUpRequired && !activeStepUpTok) {
         const uid = params.userId || this.getCurrentSession()?.user?.id;
         const autoTok = uid ? await this.resolveBiometricStepUp(data?.action || 'EDIT_TRANSACTION', uid) : undefined;
         if (autoTok) {
-          ({ res, data } = await sendReq(autoTok));
+          activeStepUpTok = autoTok;
+          ({ res, data } = await sendReq(activeStepUpTok));
         }
+      }
+      if (!res.ok && (res.status === 502 || res.status === 503 || res.status === 504 || Boolean(data?.retryable))) {
+        await new Promise((r) => setTimeout(r, 350));
+        ({ res, data } = await sendReq(activeStepUpTok));
       }
       if (res.status === 401 && (data?.accountDeleted || data?.sessionRevoked || data?.forceLogout)) {
         return {
@@ -2918,9 +2973,20 @@ export const apiService = {
           error: data?.error ? safeString(data.error) : undefined,
         };
       }
+      if (!res.ok) {
+        return {
+          ...data,
+          success: false,
+          statusCode: res.status,
+          conflict: Boolean(res.status === 409 || data?.conflict),
+          retryable: Boolean(data?.retryable || res.status === 502 || res.status === 503 || res.status === 504),
+          rateLimitExceeded: Boolean(data?.rateLimitExceeded || res.status === 429),
+          error: data?.error || data?.message || 'تعذر تعديل المعاملة على السيرفر',
+        };
+      }
       return data;
-    } catch (err: any) {
-      return { success: false, error: 'تعذر تعديل المعاملة على السيرفر' };
+    } catch {
+      return { success: false, retryable: true, error: 'تعذر تعديل المعاملة على السيرفر' };
     }
   },
 
@@ -2964,6 +3030,10 @@ export const apiService = {
     stepUpRequired?: boolean;
     accountDeleted?: boolean;
     sessionRevoked?: boolean;
+    statusCode?: number;
+    conflict?: boolean;
+    retryable?: boolean;
+    rateLimitExceeded?: boolean;
   }> {
     try {
       const sendReq = async (tok?: string) => {
@@ -2976,15 +3046,28 @@ export const apiService = {
           body: bodyStr,
           ...(utf8ByteLength(bodyStr) <= 60 * 1024 ? { keepalive: true } : {}),
         });
-        return { res, data: await res.json() };
+        return { res, data: await res.json().catch(() => ({})) };
       };
-      let { res, data } = await sendReq(params.stepUpToken);
-      if (res.status === 403 && data?.stepUpRequired && !params.stepUpToken) {
+      let activeStepUpTok = params.stepUpToken;
+      let res: Response;
+      let data: any;
+      try {
+        ({ res, data } = await sendReq(activeStepUpTok));
+      } catch {
+        await new Promise((r) => setTimeout(r, 350));
+        ({ res, data } = await sendReq(activeStepUpTok));
+      }
+      if (res.status === 403 && data?.stepUpRequired && !activeStepUpTok) {
         const uid = this.getCurrentSession()?.user?.id;
         const autoTok = uid ? await this.resolveBiometricStepUp(data?.action || 'EDIT_TRANSACTION', uid) : undefined;
         if (autoTok) {
-          ({ res, data } = await sendReq(autoTok));
+          activeStepUpTok = autoTok;
+          ({ res, data } = await sendReq(activeStepUpTok));
         }
+      }
+      if (!res.ok && (res.status === 502 || res.status === 503 || res.status === 504 || Boolean(data?.retryable))) {
+        await new Promise((r) => setTimeout(r, 350));
+        ({ res, data } = await sendReq(activeStepUpTok));
       }
       if (res.status === 401 && (data?.accountDeleted || data?.sessionRevoked || data?.forceLogout)) {
         return {
@@ -2994,9 +3077,20 @@ export const apiService = {
           error: data?.error ? safeString(data.error) : undefined,
         };
       }
+      if (!res.ok) {
+        return {
+          ...data,
+          success: false,
+          statusCode: res.status,
+          conflict: Boolean(res.status === 409 || data?.conflict),
+          retryable: Boolean(data?.retryable || res.status === 502 || res.status === 503 || res.status === 504),
+          rateLimitExceeded: Boolean(data?.rateLimitExceeded || res.status === 429),
+          error: data?.error || data?.message || 'تعذر إرسال تعديل مبلغ الدين للسيرفر',
+        };
+      }
       return data;
-    } catch (err: any) {
-      return { success: false, error: 'تعذر إرسال تعديل مبلغ الدين للسيرفر' };
+    } catch {
+      return { success: false, retryable: true, error: 'تعذر إرسال تعديل مبلغ الدين للسيرفر' };
     }
   },
 
