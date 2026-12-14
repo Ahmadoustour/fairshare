@@ -509,7 +509,7 @@ export default function App() {
 
   const flushDeferredAutoBackupIfIdle = (mutEpoch: number) => {
     if (mutEpoch !== activeAccountEpochRef.current) return;
-    if (getTotalPendingTxQueueCount() !== 0) return;
+    if (getTotalPendingTxQueueCount() !== 0 || isFlushingOfflineDirectRef.current) return;
     const deferred = deferredAutoBackupRef.current;
     if (!deferred) return;
     deferredAutoBackupRef.current = null;
@@ -2038,6 +2038,7 @@ export default function App() {
       } finally {
         isFlushingOfflineDirectRef.current = false;
         refreshOfflineDirectOutboxCount(curAuth.id);
+        flushDeferredAutoBackupIfIdle(activeAccountEpochRef.current);
       }
     };
 
@@ -4892,7 +4893,7 @@ export default function App() {
         broadcastRealtimeSync();
         return;
       }
-      if (getTotalPendingTxQueueCount() > 1 && !onRejected) {
+      if ((getTotalPendingTxQueueCount() > 1 || isFlushingOfflineDirectRef.current) && !onRejected) {
         const prevDeferred = deferredAutoBackupRef.current;
         deferredAutoBackupRef.current = {
           contacts: effectiveContacts,

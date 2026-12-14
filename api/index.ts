@@ -35168,14 +35168,17 @@ app.post(['/api/ledger/settle', '/api/transactions/settle'], async (req, res) =>
   let payerUsername: any;
   let parsedNumAmount: number | undefined;
   let settleAliases: string[] = [];
+  let scopedSettleIdemKey = '';
   try {
     const auth = await requireAuth(req, res);
     if (!auth) return;
     const isArSettle = !String(req.body?.lang || req.query?.lang || req.headers['x-lang'] || req.headers['accept-language'] || '').toLowerCase().startsWith('en');
 
-    const { transactionId, debtTransactionId, id, payerUsername: reqPayerUsername, amount } = req.body || {};
+    const { transactionId, debtTransactionId, id, payerUsername: reqPayerUsername, amount, idempotencyKey, clientRepaymentId, repaymentId } = req.body || {};
     payerUsername = reqPayerUsername;
     cleanTxId = String(transactionId || debtTransactionId || id || '').trim();
+    const cleanSettleIdemKey = String(idempotencyKey || clientRepaymentId || repaymentId || req.headers['x-idempotency-key'] || '').trim().slice(0, 128);
+    scopedSettleIdemKey = cleanSettleIdemKey ? `settle_single:${auth.authUser.id}:${cleanTxId}:${cleanSettleIdemKey}` : '';
 
     if (!cleanTxId) {
       return res.status(400).json({ success: false, error: 'معرف المعاملة مطلوب للتصفية' });
@@ -35446,6 +35449,12 @@ app.post(['/api/ledger/settle', '/api/transactions/settle'], async (req, res) =>
     return await withUserLocks(settleLockKeys, async () => {
     await getUsersByKeys(settleLockKeys);
     const ledgers = await loadLedgersByTxOrUserKeys(cleanTxId, settleLockKeys);
+    if (scopedSettleIdemKey) {
+      const persistedSettleHit = findPersistedLedgerIdempotencyOp(ledgers, scopedSettleIdemKey);
+      if (persistedSettleHit) {
+        return res.status(persistedSettleHit.status).json(persistedSettleHit.body);
+      }
+    }
     let alreadySettledUnderLock = false;
     let pendingModUnderLock = false;
     let pendingApprovalUnderLock = false;
@@ -35733,13 +35742,7 @@ app.post(['/api/ledger/settle', '/api/transactions/settle'], async (req, res) =>
       }
     }
 
-    await saveChangedLedgerKeys(ledgers, beforeSnap);
-    if (dirtyCreditors.size > 0) {
-      await Promise.all(Array.from(dirtyCreditors.values()).map((u) => saveUserRecord(u, { strict: true })));
-    }
-    didSettle = isFullySettled;
-
-    return res.status(200).json({
+    const settleResponseBody = {
       success: true,
       settled: isFullySettled,
       remainingAmount: newRemaining,
@@ -35748,7 +35751,17 @@ app.post(['/api/ledger/settle', '/api/transactions/settle'], async (req, res) =>
       message: isFullySettled
         ? 'تمت تصفية الدين وتحديث كاش المحفظة لمرة واحدة فقط بنجاح وتأمين القفل الذري ✓'
         : `تم خصم ${settleAmt} ${targetCurrCheck} من الدين بنجاح، والمتبقي ${newRemaining} ${targetCurrCheck}`,
-    });
+    };
+    if (scopedSettleIdemKey) {
+      recordPersistedLedgerIdempotencyOp(ledgers, scopedSettleIdemKey, 200, settleResponseBody, Object.values(ledgers).filter((e) => e && Array.isArray(e.transactions)));
+    }
+    await saveChangedLedgerKeys(ledgers, beforeSnap);
+    if (dirtyCreditors.size > 0) {
+      await Promise.all(Array.from(dirtyCreditors.values()).map((u) => saveUserRecord(u, { strict: true })));
+    }
+    didSettle = isFullySettled;
+
+    return res.status(200).json(settleResponseBody);
     });
   } catch (err: any) {
     const status = err?.statusCode || 500;

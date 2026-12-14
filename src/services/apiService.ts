@@ -1115,6 +1115,7 @@ export interface SyncResponse {
   belowMinimumAmount?: boolean;
   subAccountForbidden?: boolean;
   validationError?: boolean;
+  retryable?: boolean;
   retryAfter?: number;
   accountDeleted?: boolean;
   sessionRevoked?: boolean;
@@ -1211,20 +1212,21 @@ export const apiService = {
 
   async refreshSessionUser(): Promise<AuthUser | null> {
     const current = this.getCurrentSession();
-    try {
-      // 1. Query Server API (Authoritative Cloudflare Edge store via HttpOnly cookie or in-memory Bearer token)
-      const q = current?.user?.id ? `?userId=${encodeURIComponent(current.user.id)}` : '';
-      const res = await fetch(`/api/auth/me${q}`, {
-        headers: getAuthHeadersSnapshot(current?.user?.id ? { 'x-user-id': current.user.id } : undefined),
-        credentials: 'include',
-      });
-      if (res.status === 401) {
-        this.clearSession();
-        return null;
-      }
-      if (res.ok) {
-        const { data } = await safeParseJsonResponse(res);
-        if (data && data.success && data.user) {
+    const q = current?.user?.id ? `?userId=${encodeURIComponent(current.user.id)}` : '';
+    const maxAttempts = 2;
+    for (let attempt = 0; attempt < maxAttempts; attempt++) {
+      try {
+        // 1. Query Server API (Authoritative Cloudflare Edge store via HttpOnly cookie or in-memory Bearer token)
+        const res = await fetch(`/api/auth/me${q}`, {
+          headers: getAuthHeadersSnapshot(current?.user?.id ? { 'x-user-id': current.user.id } : undefined),
+          credentials: 'include',
+        });
+        if (res.status === 401) {
+          this.clearSession();
+          return null;
+        }
+        const { data, isNonJson } = await safeParseJsonResponse(res);
+        if (res.ok && !isNonJson && data && data.success && data.user) {
           const merged: AuthUser = {
             ...(current?.user || {}),
             ...data.user,
@@ -1233,10 +1235,18 @@ export const apiService = {
           this.saveSession(merged, inMemoryAuthToken);
           return merged;
         }
+        if (attempt + 1 < maxAttempts && isTransientHttpOrPayloadError(res.status, data, isNonJson)) {
+          await new Promise((r) => setTimeout(r, 320));
+          continue;
+        }
+        break;
+      } catch (e) {
+        if (attempt + 1 < maxAttempts) {
+          await new Promise((r) => setTimeout(r, 320));
+          continue;
+        }
+        console.warn('[refreshSessionUser warning]', e);
       }
-
-    } catch (e) {
-      console.warn('[refreshSessionUser warning]', e);
     }
     return current?.user || null;
   },
@@ -2423,7 +2433,7 @@ export const apiService = {
       }
       const bodyStr = JSON.stringify(payloadParams);
       const canKeepAlive = utf8ByteLength(bodyStr) <= 60 * 1024;
-      const attemptFetch = async (withKeepAlive: boolean): Promise<SyncResponse> => {
+      const attemptFetch = async (withKeepAlive: boolean): Promise<{ result: SyncResponse; transient: boolean }> => {
         const res = await fetch('/api/sync/backup', {
           method: 'POST',
           headers: getAuthHeadersSnapshot(),
@@ -2442,42 +2452,78 @@ export const apiService = {
             forceLogout: Boolean(data?.forceLogout || data?.accountDeleted),
           };
         }
-        if (res.ok && data?.success && !payloadParams.preserveExistingAvatars) {
+        if (res.ok && data?.success && !isNonJson && !payloadParams.preserveExistingAvatars) {
           clearPendingUnloadBackup(payloadParams.userId, payloadParams.accountId, requestStartedAt, requestStartedSeq);
         }
+        const transient = (!res.ok || isNonJson) && isTransientHttpOrPayloadError(res.status, data, isNonJson);
         return {
-          ...(data || {}),
-          success: Boolean(res.ok && data?.success && !isNonJson),
-          statusCode: res.status,
-          ...(isTransientHttpOrPayloadError(res.status, data, isNonJson) ? { retryable: true } : {}),
-          ...(!res.ok || isNonJson
-            ? {
-                error: getPoliteApiErrorMessage(
-                  res.status,
-                  data?.error,
-                  'تعذر حفظ النسخة الاحتياطية على السيرفر، سيتم إعادة المحاولة تلقائياً.',
-                  'Unable to save backup on server; will retry automatically.'
-                ),
-              }
-            : {}),
-          ...(res.status === 413 ? { payloadTooLarge: true } : {}),
-          ...(res.status === 429 ? { rateLimitExceeded: true } : {}),
-          ...(res.status === 403 ? { forbidden: true } : {}),
+          transient,
+          result: {
+            ...(data || {}),
+            success: Boolean(res.ok && data?.success && !isNonJson),
+            statusCode: res.status,
+            ...(transient ? { retryable: true } : {}),
+            ...(!res.ok || isNonJson
+              ? {
+                  error: getPoliteApiErrorMessage(
+                    res.status,
+                    data?.error,
+                    'تعذر حفظ النسخة الاحتياطية على السيرفر، سيتم إعادة المحاولة تلقائياً.',
+                    'Unable to save backup on server; will retry automatically.'
+                  ),
+                }
+              : {}),
+            ...(res.status === 413 ? { payloadTooLarge: true } : {}),
+            ...(res.status === 429 ? { rateLimitExceeded: true } : {}),
+            ...(res.status === 403 ? { forbidden: true } : {}),
+          },
         };
       };
-      try {
-        return await attemptFetch(canKeepAlive);
-      } catch {
+
+      const maxAttempts = 2;
+      let useKeepAlive = canKeepAlive;
+      for (let attempt = 0; attempt < maxAttempts; attempt++) {
         if (isBackupScopeCancelled(payloadParams.userId, payloadParams.accountId, queuedAt)) {
           return { success: false, error: 'Backup cancelled' };
         }
-        if (canKeepAlive) {
-          try {
-            return await attemptFetch(false);
-          } catch {}
+        try {
+          const { result, transient } = await attemptFetch(useKeepAlive);
+          if (transient && attempt + 1 < maxAttempts && !pendingBackups.has(queueKey)) {
+            await new Promise((r) => setTimeout(r, 320));
+            continue;
+          }
+          return result;
+        } catch {
+          if (isBackupScopeCancelled(payloadParams.userId, payloadParams.accountId, queuedAt)) {
+            return { success: false, error: 'Backup cancelled' };
+          }
+          if (attempt + 1 < maxAttempts && !pendingBackups.has(queueKey)) {
+            useKeepAlive = false;
+            await new Promise((r) => setTimeout(r, 320));
+            continue;
+          }
+          return {
+            success: false,
+            retryable: true,
+            error: getPoliteApiErrorMessage(
+              503,
+              '',
+              'تعذر حفظ النسخة الاحتياطية على السيرفر، سيتم إعادة المحاولة تلقائياً.',
+              'Unable to save backup on server; will retry automatically.'
+            ),
+          };
         }
-        return { success: false, error: 'تعذر مزامنة السجلات مع السيرفر' };
       }
+      return {
+        success: false,
+        retryable: true,
+        error: getPoliteApiErrorMessage(
+          503,
+          '',
+          'تعذر حفظ النسخة الاحتياطية على السيرفر، سيتم إعادة المحاولة تلقائياً.',
+          'Unable to save backup on server; will retry automatically.'
+        ),
+      };
     };
 
     const mergePendingSlot = (prev: PendingBackupSlot | undefined, nextParams: BackupLedgerParams, resolve: (r: SyncResponse) => void): PendingBackupSlot => {
@@ -2880,17 +2926,29 @@ export const apiService = {
         const { data, isNonJson } = await safeParseJsonResponse(res);
         return { res, data, isNonJson };
       };
-      let { res, data, isNonJson } = await executeRespond(params.stepUpToken);
-      if (res.status === 403 && data?.stepUpRequired && !params.stepUpToken) {
+      let effectiveStepUpTok = params.stepUpToken;
+      const runRespondWithOneTransientRetry = async (tok?: string): Promise<{ res: Response; data: any; isNonJson: boolean }> => {
+        try {
+          const first = await executeRespond(tok);
+          if ((!first.res.ok || first.isNonJson) && isTransientHttpOrPayloadError(first.res.status, first.data, first.isNonJson)) {
+            await new Promise((r) => setTimeout(r, 320));
+            return await executeRespond(tok);
+          }
+          return first;
+        } catch {
+          await new Promise((r) => setTimeout(r, 320));
+          return await executeRespond(tok);
+        }
+      };
+
+      let { res, data, isNonJson } = await runRespondWithOneTransientRetry(effectiveStepUpTok);
+      if (res.status === 403 && data?.stepUpRequired && !effectiveStepUpTok) {
         const uid = this.getCurrentSession()?.user?.id;
         const autoTok = uid ? await this.resolveBiometricStepUp(data?.action || 'RESPOND_TRANSACTION', uid) : undefined;
         if (autoTok) {
-          ({ res, data, isNonJson } = await executeRespond(autoTok));
+          effectiveStepUpTok = autoTok;
+          ({ res, data, isNonJson } = await runRespondWithOneTransientRetry(effectiveStepUpTok));
         }
-      }
-      if ((!res.ok || isNonJson) && isTransientHttpOrPayloadError(res.status, data, isNonJson)) {
-        await new Promise((r) => setTimeout(r, 320));
-        ({ res, data, isNonJson } = await executeRespond(params.stepUpToken));
       }
       if (res.status === 401 && (data?.accountDeleted || data?.sessionRevoked || data?.forceLogout)) {
         return {
@@ -2923,11 +2981,15 @@ export const apiService = {
         };
       }
       return data;
-    } catch (err: any) {
+    } catch {
+      const msg = isAr
+        ? 'الخادم مشغول حالياً أو الاتصال غير مستقر، يرجى المحاولة مرة أخرى بعد لحظات.'
+        : 'Server is temporarily busy or unreachable, please try again shortly.';
       return {
         success: false,
-        message: isAr ? 'تعذر إرسال تأكيد المعاملة' : 'Failed to send transaction response',
-        error: isAr ? 'تعذر إرسال تأكيد المعاملة' : 'Failed to send transaction response',
+        retryable: true,
+        message: msg,
+        error: msg,
       };
     }
   },
@@ -3791,17 +3853,32 @@ export const apiService = {
           body: bodyStr,
           ...(utf8ByteLength(bodyStr) <= 60 * 1024 ? { keepalive: true } : {}),
         });
-        const { data } = await safeParseJsonResponse(res);
-        return { res, data };
+        const { data, isNonJson } = await safeParseJsonResponse(res);
+        return { res, data, isNonJson };
       };
-      let { res, data } = await sendReq(stepUpToken);
-      if (res.status === 403 && data?.stepUpRequired && !stepUpToken) {
+      const sendWithOneRetry = async (tok?: string) => {
+        try {
+          const first = await sendReq(tok);
+          if ((!first.res.ok || first.isNonJson) && isTransientHttpOrPayloadError(first.res.status, first.data, first.isNonJson)) {
+            await new Promise((r) => setTimeout(r, 320));
+            return await sendReq(tok);
+          }
+          return first;
+        } catch {
+          await new Promise((r) => setTimeout(r, 320));
+          return await sendReq(tok);
+        }
+      };
+      let effectiveTok = stepUpToken;
+      let { res, data, isNonJson } = await sendWithOneRetry(effectiveTok);
+      if (res.status === 403 && data?.stepUpRequired && !effectiveTok) {
         const autoTok = await this.resolveBiometricStepUp(data?.action || 'UPDATE_SECURITY_LOCK', userId);
         if (autoTok) {
-          ({ res, data } = await sendReq(autoTok));
+          effectiveTok = autoTok;
+          ({ res, data, isNonJson } = await sendWithOneRetry(effectiveTok));
         }
       }
-      return Boolean(data?.success);
+      return Boolean(res.ok && !isNonJson && data?.success);
     } catch {
       return false;
     }
@@ -3813,18 +3890,31 @@ export const apiService = {
   async getUserAccounts(userId: string): Promise<UserAccount[] | null> {
     if (!userId) return null;
 
-    try {
-      const res = await fetch('/api/sync/get-accounts', {
-        method: 'POST',
-        headers: getAuthHeadersSnapshot(),
-        credentials: 'include',
-        body: JSON.stringify({ userId }),
-      });
-      const { data } = await safeParseJsonResponse(res);
-      if (data && data.success && data.hasData && Array.isArray(data.accounts) && data.accounts.length > 0) {
-        return data.accounts;
+    const maxAttempts = 2;
+    for (let attempt = 0; attempt < maxAttempts; attempt++) {
+      try {
+        const res = await fetch('/api/sync/get-accounts', {
+          method: 'POST',
+          headers: getAuthHeadersSnapshot(),
+          credentials: 'include',
+          body: JSON.stringify({ userId }),
+        });
+        const { data, isNonJson } = await safeParseJsonResponse(res);
+        if (res.ok && !isNonJson && data && data.success && data.hasData && Array.isArray(data.accounts) && data.accounts.length > 0) {
+          return data.accounts;
+        }
+        if (attempt + 1 < maxAttempts && isTransientHttpOrPayloadError(res.status, data, isNonJson)) {
+          await new Promise((r) => setTimeout(r, 320));
+          continue;
+        }
+        break;
+      } catch {
+        if (attempt + 1 < maxAttempts) {
+          await new Promise((r) => setTimeout(r, 320));
+          continue;
+        }
       }
-    } catch {}
+    }
 
     return null;
   },
@@ -3836,27 +3926,42 @@ export const apiService = {
     const activeToken = token || this.getCurrentSession()?.token || '';
     if (!activeToken && !this.getCurrentSession()?.user) return { valid: false, error: 'No active session token' };
 
-    try {
-      const res = await fetch('/api/auth/validate-session', {
-        method: 'POST',
-        headers: getAuthHeadersSnapshot(activeToken ? { Authorization: `Bearer ${activeToken}` } : undefined),
-        credentials: 'include',
-        body: JSON.stringify(activeToken ? { token: activeToken } : {}),
-      });
-      const { data } = await safeParseJsonResponse(res);
-      if (res.status === 401 && (data?.sessionRevoked || data?.accountDeleted || data?.forceLogout)) {
-        this.clearSession();
-        return {
-          valid: false,
-          sessionRevoked: true,
-          accountDeleted: Boolean(data?.accountDeleted || data?.forceLogout),
-          error: data?.error ? safeString(data.error) : undefined,
-        };
+    const maxAttempts = 2;
+    for (let attempt = 0; attempt < maxAttempts; attempt++) {
+      try {
+        const res = await fetch('/api/auth/validate-session', {
+          method: 'POST',
+          headers: getAuthHeadersSnapshot(activeToken ? { Authorization: `Bearer ${activeToken}` } : undefined),
+          credentials: 'include',
+          body: JSON.stringify(activeToken ? { token: activeToken } : {}),
+        });
+        const { data, isNonJson } = await safeParseJsonResponse(res);
+        if (res.status === 401 && (data?.sessionRevoked || data?.accountDeleted || data?.forceLogout)) {
+          this.clearSession();
+          return {
+            valid: false,
+            sessionRevoked: true,
+            accountDeleted: Boolean(data?.accountDeleted || data?.forceLogout),
+            error: data?.error ? safeString(data.error) : undefined,
+          };
+        }
+        if (attempt + 1 < maxAttempts && isTransientHttpOrPayloadError(res.status, data, isNonJson)) {
+          await new Promise((r) => setTimeout(r, 320));
+          continue;
+        }
+        if (isNonJson || res.status >= 500) {
+          return { valid: true };
+        }
+        return { valid: Boolean(data?.valid !== false), error: data?.error ? safeString(data.error) : undefined };
+      } catch {
+        if (attempt + 1 < maxAttempts) {
+          await new Promise((r) => setTimeout(r, 320));
+          continue;
+        }
+        return { valid: true }; // Network tolerance fallback
       }
-      return { valid: Boolean(data?.valid !== false), error: data?.error ? safeString(data.error) : undefined };
-    } catch {
-      return { valid: true }; // Network tolerance fallback
     }
+    return { valid: true };
   },
 
   /**
@@ -4676,10 +4781,11 @@ export const apiService = {
     peerDailyQuotaExceeded?: boolean;
     isBanned?: boolean;
     bannedRemainingMinutes?: number;
+    retryable?: boolean;
     request?: any;
   }> {
-    try {
-      const resolvedLang = params.lang || getActiveAppLanguage();
+    const resolvedLang = params.lang || getActiveAppLanguage();
+    const doSend = async () => {
       const bodyStr = JSON.stringify({ ...params, lang: resolvedLang });
       const res = await fetch('/api/friends/send-request', {
         method: 'POST',
@@ -4688,10 +4794,40 @@ export const apiService = {
         body: bodyStr,
         ...(utf8ByteLength(bodyStr) <= 60 * 1024 ? { keepalive: true } : {}),
       });
-      const { data } = await safeParseJsonResponse(res);
+      const { data, isNonJson } = await safeParseJsonResponse(res);
+      return { res, data, isNonJson };
+    };
+    try {
+      let { res, data, isNonJson } = await doSend();
+      if ((!res.ok || isNonJson) && isTransientHttpOrPayloadError(res.status, data, isNonJson)) {
+        await new Promise((r) => setTimeout(r, 320));
+        ({ res, data, isNonJson } = await doSend());
+      }
+      if (!res.ok || isNonJson) {
+        return {
+          ...(data || {}),
+          success: false,
+          retryable: isTransientHttpOrPayloadError(res.status, data, isNonJson),
+          error: getPoliteApiErrorMessage(
+            res.status,
+            data?.error || data?.message,
+            'تعذر إرسال طلب الصداقة حالياً، يرجى المحاولة بعد لحظات.',
+            'Unable to send friend request right now, please try again shortly.'
+          ),
+        };
+      }
       return data;
-    } catch (err: any) {
-      return { success: false, error: err?.message || 'تعذر إرسال طلب الصداقة' };
+    } catch {
+      return {
+        success: false,
+        retryable: true,
+        error: getPoliteApiErrorMessage(
+          503,
+          '',
+          'تعذر إرسال طلب الصداقة حالياً، يرجى المحاولة بعد لحظات.',
+          'Unable to send friend request right now, please try again shortly.'
+        ),
+      };
     }
   },
 
@@ -4707,9 +4843,10 @@ export const apiService = {
     unfriendedPeers?: string[];
     accountDeleted?: boolean;
     sessionRevoked?: boolean;
+    retryable?: boolean;
     error?: string;
   }> {
-    try {
+    const doGet = async () => {
       const headers = getAuthHeadersSnapshot(undefined, userId);
       const query = new URLSearchParams({ username, ...(userId ? { userId } : {}) });
       const res = await fetch(`/api/friends/requests?${query.toString()}`, {
@@ -4717,30 +4854,75 @@ export const apiService = {
         headers,
         credentials: 'include',
       });
-      const { data } = await safeParseJsonResponse(res);
-      if (res.status === 401 && (data?.accountDeleted || data?.sessionRevoked || data?.forceLogout)) {
+      const { data, isNonJson } = await safeParseJsonResponse(res);
+      return { res, data, isNonJson };
+    };
+    const maxAttempts = 2;
+    for (let attempt = 0; attempt < maxAttempts; attempt++) {
+      try {
+        const { res, data, isNonJson } = await doGet();
+        if (res.status === 401 && (data?.accountDeleted || data?.sessionRevoked || data?.forceLogout)) {
+          return {
+            success: false,
+            incoming: [],
+            outgoing: [],
+            friends: [],
+            friendsProfiles: [],
+            accountDeleted: Boolean(data?.accountDeleted || data?.forceLogout),
+            sessionRevoked: Boolean(data?.sessionRevoked || data?.forceLogout),
+            error: data?.error ? safeString(data.error) : undefined,
+          };
+        }
+        if (attempt + 1 < maxAttempts && (!res.ok || isNonJson) && isTransientHttpOrPayloadError(res.status, data, isNonJson)) {
+          await new Promise((r) => setTimeout(r, 320));
+          continue;
+        }
+        if (!res.ok || isNonJson) {
+          return {
+            success: false,
+            incoming: [],
+            outgoing: [],
+            friends: [],
+            friendsProfiles: [],
+            retryable: isTransientHttpOrPayloadError(res.status, data, isNonJson),
+            error: getPoliteApiErrorMessage(
+              res.status,
+              data?.error || data?.message,
+              'تعذر جلب طلبات الصداقة حالياً.',
+              'Unable to load friend requests right now.'
+            ),
+          };
+        }
+        return {
+          success: Boolean(data?.success),
+          incoming: data?.incoming || [],
+          outgoing: data?.outgoing || [],
+          friends: data?.friends || [],
+          friendsProfiles: data?.friendsProfiles || [],
+          unfriendedPeers: Array.isArray(data?.unfriendedPeers) ? data.unfriendedPeers : undefined,
+        };
+      } catch {
+        if (attempt + 1 < maxAttempts) {
+          await new Promise((r) => setTimeout(r, 320));
+          continue;
+        }
         return {
           success: false,
           incoming: [],
           outgoing: [],
           friends: [],
           friendsProfiles: [],
-          accountDeleted: Boolean(data?.accountDeleted || data?.forceLogout),
-          sessionRevoked: Boolean(data?.sessionRevoked || data?.forceLogout),
-          error: data?.error ? safeString(data.error) : undefined,
+          retryable: true,
+          error: getPoliteApiErrorMessage(
+            503,
+            '',
+            'تعذر جلب طلبات الصداقة حالياً.',
+            'Unable to load friend requests right now.'
+          ),
         };
       }
-      return {
-        success: Boolean(data?.success),
-        incoming: data?.incoming || [],
-        outgoing: data?.outgoing || [],
-        friends: data?.friends || [],
-        friendsProfiles: data?.friendsProfiles || [],
-        unfriendedPeers: Array.isArray(data?.unfriendedPeers) ? data.unfriendedPeers : undefined,
-      };
-    } catch (err: any) {
-      return { success: false, incoming: [], outgoing: [], friends: [], friendsProfiles: [], error: err?.message };
     }
+    return { success: false, incoming: [], outgoing: [], friends: [], friendsProfiles: [] };
   },
 
   /**
@@ -4757,10 +4939,11 @@ export const apiService = {
     action?: 'ACCEPT' | 'REJECT' | 'ACCEPTED' | 'REJECTED';
     message?: string;
     friendContact?: any;
+    retryable?: boolean;
     error?: string;
   }> {
-    try {
-      const resolvedLang = params.lang || getActiveAppLanguage();
+    const resolvedLang = params.lang || getActiveAppLanguage();
+    const doRespond = async () => {
       const bodyStr = JSON.stringify({ ...params, lang: resolvedLang });
       const res = await fetch('/api/friends/respond', {
         method: 'POST',
@@ -4769,10 +4952,40 @@ export const apiService = {
         body: bodyStr,
         ...(utf8ByteLength(bodyStr) <= 60 * 1024 ? { keepalive: true } : {}),
       });
-      const { data } = await safeParseJsonResponse(res);
+      const { data, isNonJson } = await safeParseJsonResponse(res);
+      return { res, data, isNonJson };
+    };
+    try {
+      let { res, data, isNonJson } = await doRespond();
+      if ((!res.ok || isNonJson) && isTransientHttpOrPayloadError(res.status, data, isNonJson)) {
+        await new Promise((r) => setTimeout(r, 320));
+        ({ res, data, isNonJson } = await doRespond());
+      }
+      if (!res.ok || isNonJson) {
+        return {
+          ...(data || {}),
+          success: false,
+          retryable: isTransientHttpOrPayloadError(res.status, data, isNonJson),
+          error: getPoliteApiErrorMessage(
+            res.status,
+            data?.error || data?.message,
+            'تعذر الرد على طلب الصداقة حالياً، يرجى المحاولة بعد لحظات.',
+            'Unable to respond to friend request right now, please try again shortly.'
+          ),
+        };
+      }
       return data;
-    } catch (err: any) {
-      return { success: false, error: err?.message || 'تعذر الرد على طلب الصداقة' };
+    } catch {
+      return {
+        success: false,
+        retryable: true,
+        error: getPoliteApiErrorMessage(
+          503,
+          '',
+          'تعذر الرد على طلب الصداقة حالياً، يرجى المحاولة بعد لحظات.',
+          'Unable to respond to friend request right now, please try again shortly.'
+        ),
+      };
     }
   },
 
@@ -4787,26 +5000,64 @@ export const apiService = {
     bannedRemainingMinutes?: number;
     phantomAttemptsCount?: number;
     emailVerified?: boolean;
+    retryable?: boolean;
     error?: string;
   }> {
-    try {
+    const doStatus = async () => {
       const query = new URLSearchParams({ username, ...(userId ? { userId } : {}) });
       const res = await fetch(`/api/friends/status?${query.toString()}`, {
         method: 'GET',
         headers: getAuthHeadersSnapshot(),
         credentials: 'include',
       });
-      const { data } = await safeParseJsonResponse(res);
-      return data;
-    } catch (err: any) {
-      return {
-        success: false,
-        remainingDailyQuota: 30,
-        dailyQuotaTotal: 30,
-        isBanned: false,
-        error: err?.message,
-      };
+      const { data, isNonJson } = await safeParseJsonResponse(res);
+      return { res, data, isNonJson };
+    };
+    const maxAttempts = 2;
+    for (let attempt = 0; attempt < maxAttempts; attempt++) {
+      try {
+        const { res, data, isNonJson } = await doStatus();
+        if (attempt + 1 < maxAttempts && (!res.ok || isNonJson) && isTransientHttpOrPayloadError(res.status, data, isNonJson)) {
+          await new Promise((r) => setTimeout(r, 320));
+          continue;
+        }
+        if (!res.ok || isNonJson) {
+          return {
+            success: false,
+            remainingDailyQuota: 30,
+            dailyQuotaTotal: 30,
+            isBanned: false,
+            retryable: isTransientHttpOrPayloadError(res.status, data, isNonJson),
+            error: getPoliteApiErrorMessage(
+              res.status,
+              data?.error || data?.message,
+              'تعذر التحقق من حالة الأصدقاء حالياً.',
+              'Unable to check friend status right now.'
+            ),
+          };
+        }
+        return data;
+      } catch {
+        if (attempt + 1 < maxAttempts) {
+          await new Promise((r) => setTimeout(r, 320));
+          continue;
+        }
+        return {
+          success: false,
+          remainingDailyQuota: 30,
+          dailyQuotaTotal: 30,
+          isBanned: false,
+          retryable: true,
+          error: getPoliteApiErrorMessage(
+            503,
+            '',
+            'تعذر التحقق من حالة الأصدقاء حالياً.',
+            'Unable to check friend status right now.'
+          ),
+        };
+      }
     }
+    return { success: false, remainingDailyQuota: 30, dailyQuotaTotal: 30, isBanned: false };
   },
 
   /**
@@ -4818,9 +5069,10 @@ export const apiService = {
     deletedIds?: string[];
     accountDeleted?: boolean;
     sessionRevoked?: boolean;
+    retryable?: boolean;
     error?: string;
   }> {
-    try {
+    const doFetch = async () => {
       const headers = getAuthHeadersSnapshot(undefined, userId);
       const query = new URLSearchParams({ username, ...(userId ? { userId } : {}) });
       const res = await fetch(`/api/notifications?${query.toString()}`, {
@@ -4828,25 +5080,66 @@ export const apiService = {
         headers,
         credentials: 'include',
       });
-      const { data } = await safeParseJsonResponse(res);
-      if (res.status === 401 && (data?.accountDeleted || data?.sessionRevoked || data?.forceLogout)) {
+      const { data, isNonJson } = await safeParseJsonResponse(res);
+      return { res, data, isNonJson };
+    };
+    const maxAttempts = 2;
+    for (let attempt = 0; attempt < maxAttempts; attempt++) {
+      try {
+        const { res, data, isNonJson } = await doFetch();
+        if (res.status === 401 && (data?.accountDeleted || data?.sessionRevoked || data?.forceLogout)) {
+          return {
+            success: false,
+            notifications: [],
+            deletedIds: [],
+            accountDeleted: Boolean(data?.accountDeleted || data?.forceLogout),
+            sessionRevoked: Boolean(data?.sessionRevoked || data?.forceLogout),
+            error: data?.error ? safeString(data.error) : undefined,
+          };
+        }
+        if (attempt + 1 < maxAttempts && (!res.ok || isNonJson) && isTransientHttpOrPayloadError(res.status, data, isNonJson)) {
+          await new Promise((r) => setTimeout(r, 320));
+          continue;
+        }
+        if (!res.ok || isNonJson) {
+          return {
+            success: false,
+            notifications: [],
+            deletedIds: [],
+            retryable: isTransientHttpOrPayloadError(res.status, data, isNonJson),
+            error: getPoliteApiErrorMessage(
+              res.status,
+              data?.error || data?.message,
+              'تعذر جلب التنبيهات من السيرفر حالياً.',
+              'Unable to load notifications from server right now.'
+            ),
+          };
+        }
+        return {
+          success: Boolean(data?.success),
+          notifications: Array.isArray(data?.notifications) ? data.notifications : [],
+          deletedIds: Array.isArray(data?.deletedIds) ? data.deletedIds : [],
+        };
+      } catch {
+        if (attempt + 1 < maxAttempts) {
+          await new Promise((r) => setTimeout(r, 320));
+          continue;
+        }
         return {
           success: false,
           notifications: [],
           deletedIds: [],
-          accountDeleted: Boolean(data?.accountDeleted || data?.forceLogout),
-          sessionRevoked: Boolean(data?.sessionRevoked || data?.forceLogout),
-          error: data?.error ? safeString(data.error) : undefined,
+          retryable: true,
+          error: getPoliteApiErrorMessage(
+            503,
+            '',
+            'تعذر جلب التنبيهات من السيرفر حالياً.',
+            'Unable to load notifications from server right now.'
+          ),
         };
       }
-      return {
-        success: Boolean(data?.success),
-        notifications: Array.isArray(data?.notifications) ? data.notifications : [],
-        deletedIds: Array.isArray(data?.deletedIds) ? data.deletedIds : [],
-      };
-    } catch (err: any) {
-      return { success: false, notifications: [], deletedIds: [], error: err?.message };
     }
+    return { success: false, notifications: [], deletedIds: [] };
   },
 
   /**
@@ -4858,20 +5151,32 @@ export const apiService = {
     notificationId?: string;
     markAll?: boolean;
   }): Promise<{ success: boolean }> {
-    try {
-      const bodyStr = JSON.stringify(params);
-      const res = await fetch('/api/notifications/read', {
-        method: 'POST',
-        headers: getAuthHeadersSnapshot(),
-        credentials: 'include',
-        body: bodyStr,
-        ...(utf8ByteLength(bodyStr) <= 60 * 1024 ? { keepalive: true } : {}),
-      });
-      const { data } = await safeParseJsonResponse(res);
-      return { success: Boolean(data?.success) };
-    } catch {
-      return { success: false };
+    const bodyStr = JSON.stringify(params);
+    const maxAttempts = 2;
+    for (let attempt = 0; attempt < maxAttempts; attempt++) {
+      try {
+        const res = await fetch('/api/notifications/read', {
+          method: 'POST',
+          headers: getAuthHeadersSnapshot(),
+          credentials: 'include',
+          body: bodyStr,
+          ...(utf8ByteLength(bodyStr) <= 60 * 1024 ? { keepalive: true } : {}),
+        });
+        const { data, isNonJson } = await safeParseJsonResponse(res);
+        if (attempt + 1 < maxAttempts && (!res.ok || isNonJson) && isTransientHttpOrPayloadError(res.status, data, isNonJson)) {
+          await new Promise((r) => setTimeout(r, 320));
+          continue;
+        }
+        return { success: Boolean(res.ok && !isNonJson && data?.success) };
+      } catch {
+        if (attempt + 1 < maxAttempts) {
+          await new Promise((r) => setTimeout(r, 320));
+          continue;
+        }
+        return { success: false };
+      }
     }
+    return { success: false };
   },
 
   /**
@@ -4883,20 +5188,32 @@ export const apiService = {
     notificationId?: string;
     clearAll?: boolean;
   }): Promise<{ success: boolean }> {
-    try {
-      const bodyStr = JSON.stringify(params);
-      const res = await fetch('/api/notifications/delete', {
-        method: 'POST',
-        headers: getAuthHeadersSnapshot(),
-        credentials: 'include',
-        body: bodyStr,
-        ...(utf8ByteLength(bodyStr) <= 60 * 1024 ? { keepalive: true } : {}),
-      });
-      const { data } = await safeParseJsonResponse(res);
-      return { success: Boolean(data?.success) };
-    } catch {
-      return { success: false };
+    const bodyStr = JSON.stringify(params);
+    const maxAttempts = 2;
+    for (let attempt = 0; attempt < maxAttempts; attempt++) {
+      try {
+        const res = await fetch('/api/notifications/delete', {
+          method: 'POST',
+          headers: getAuthHeadersSnapshot(),
+          credentials: 'include',
+          body: bodyStr,
+          ...(utf8ByteLength(bodyStr) <= 60 * 1024 ? { keepalive: true } : {}),
+        });
+        const { data, isNonJson } = await safeParseJsonResponse(res);
+        if (attempt + 1 < maxAttempts && (!res.ok || isNonJson) && isTransientHttpOrPayloadError(res.status, data, isNonJson)) {
+          await new Promise((r) => setTimeout(r, 320));
+          continue;
+        }
+        return { success: Boolean(res.ok && !isNonJson && data?.success) };
+      } catch {
+        if (attempt + 1 < maxAttempts) {
+          await new Promise((r) => setTimeout(r, 320));
+          continue;
+        }
+        return { success: false };
+      }
     }
+    return { success: false };
   },
 
   /**
@@ -4919,6 +5236,7 @@ export const apiService = {
     accountDeleted?: boolean;
     sessionRevoked?: boolean;
     stepUpRequired?: boolean;
+    retryable?: boolean;
     message?: string;
     error?: string;
   }> {
@@ -4933,15 +5251,25 @@ export const apiService = {
           body: bodyStr,
           ...(utf8ByteLength(bodyStr) <= 60 * 1024 ? { keepalive: true } : {}),
         });
-        const { data } = await safeParseJsonResponse(res);
-        return { res, data };
+        const { data, isNonJson } = await safeParseJsonResponse(res);
+        return { res, data, isNonJson };
       };
-      let { res, data } = await sendReq(params.stepUpToken);
-      if (res.status === 403 && data?.stepUpRequired && !params.stepUpToken) {
+      const sendWithOneRetry = async (tok?: string) => {
+        const first = await sendReq(tok);
+        if ((!first.res.ok || first.isNonJson) && isTransientHttpOrPayloadError(first.res.status, first.data, first.isNonJson)) {
+          await new Promise((r) => setTimeout(r, 320));
+          return await sendReq(tok);
+        }
+        return first;
+      };
+      let effectiveTok = params.stepUpToken;
+      let { res, data, isNonJson } = await sendWithOneRetry(effectiveTok);
+      if (res.status === 403 && data?.stepUpRequired && !effectiveTok) {
         const uid = params.userId || this.getCurrentSession()?.user?.id;
         const autoTok = uid ? await this.resolveBiometricStepUp(data?.action || 'UNFRIEND', uid) : undefined;
         if (autoTok) {
-          ({ res, data } = await sendReq(autoTok));
+          effectiveTok = autoTok;
+          ({ res, data, isNonJson } = await sendWithOneRetry(effectiveTok));
         }
       }
       if (res.status === 401 && (data?.accountDeleted || data?.sessionRevoked || data?.forceLogout)) {
@@ -4952,9 +5280,31 @@ export const apiService = {
           error: data?.error ? safeString(data.error) : undefined,
         };
       }
+      if (!res.ok || isNonJson) {
+        return {
+          ...(data || {}),
+          success: false,
+          retryable: isTransientHttpOrPayloadError(res.status, data, isNonJson),
+          error: getPoliteApiErrorMessage(
+            res.status,
+            data?.error || data?.message,
+            'تعذر إلغاء الصداقة حالياً، يرجى المحاولة بعد لحظات.',
+            'Unable to remove friend right now, please try again shortly.'
+          ),
+        };
+      }
       return data;
-    } catch (err: any) {
-      return { success: false, error: err?.message || 'تعذر إلغاء الصداقة' };
+    } catch {
+      return {
+        success: false,
+        retryable: true,
+        error: getPoliteApiErrorMessage(
+          503,
+          '',
+          'تعذر إلغاء الصداقة حالياً، يرجى المحاولة بعد لحظات.',
+          'Unable to remove friend right now, please try again shortly.'
+        ),
+      };
     }
   },
 
@@ -4991,60 +5341,84 @@ export const apiService = {
     if (typeof navigator !== 'undefined' && navigator.onLine === false) {
       return { success: false, canDelete: false, error: 'لا يوجد اتصال بالإنترنت، يرجى التحقق من الشبكة والمحاولة مجدداً' };
     }
-    try {
-      const res = await fetch('/api/auth/delete-account/preflight', {
-        method: 'POST',
-        headers: getAuthHeadersSnapshot(undefined, params.userId),
-        credentials: 'include',
-        body: JSON.stringify(params),
-      });
-      const { data } = await safeParseJsonResponse(res);
-      let summary = data?.blockerSummary;
-      if (!summary && data?.blockers && !Array.isArray(data.blockers)) {
-        summary = data.blockers;
-      } else if (!summary && Array.isArray(data?.blockers)) {
-        const currMap = new Map<string, number>();
-        let unsettledDebts = 0;
-        let unsettledCashflows = 0;
-        let pendingTransactions = 0;
-        let pendingFriendRequests = 0;
-        for (const b of data.blockers) {
-          if (!b) continue;
-          if (b.type === 'UNSETTLED_DEBT') {
-            unsettledDebts++;
-            const c = String(b.currency || 'USD').toUpperCase();
-            currMap.set(c, (currMap.get(c) || 0) + Number(b.remainingAmount || 0));
-          } else if (b.type === 'UNSETTLED_CASHFLOW') {
-            unsettledCashflows++;
-            const c = String(b.currency || 'USD').toUpperCase();
-            currMap.set(c, (currMap.get(c) || 0) + Number(b.remainingAmount || 0));
-          } else if (
-            b.type === 'PENDING_APPROVAL' ||
-            b.type === 'PENDING_SETTLEMENT' ||
-            b.type === 'PENDING_MODIFICATION' ||
-            b.type === 'PENDING_EXTENSION'
-          ) {
-            pendingTransactions++;
-          } else if (b.type === 'PENDING_FRIEND_REQUEST') {
-            pendingFriendRequests++;
-          }
+    const maxAttempts = 2;
+    for (let attempt = 0; attempt < maxAttempts; attempt++) {
+      try {
+        const res = await fetch('/api/auth/delete-account/preflight', {
+          method: 'POST',
+          headers: getAuthHeadersSnapshot(undefined, params.userId),
+          credentials: 'include',
+          body: JSON.stringify(params),
+        });
+        const { data, isNonJson } = await safeParseJsonResponse(res);
+        if (attempt + 1 < maxAttempts && (!res.ok || isNonJson) && isTransientHttpOrPayloadError(res.status, data, isNonJson)) {
+          await new Promise((r) => setTimeout(r, 320));
+          continue;
         }
-        summary = {
-          unsettledDebts,
-          unsettledCurrencies: Array.from(currMap.entries()).map(([currency, netAmount]) => ({ currency, netAmount })),
-          unsettledCashflows,
-          pendingTransactions,
-          pendingFriendRequests,
+        if (!res.ok || isNonJson) {
+          return {
+            success: false,
+            canDelete: false,
+            error: getPoliteApiErrorMessage(
+              res.status,
+              data?.error || data?.message,
+              'تعذر فحص حالة الحساب قبل الحذف حالياً، يرجى المحاولة بعد لحظات.',
+              'Unable to run account deletion preflight right now, please try again shortly.'
+            ),
+          };
+        }
+        let summary = data?.blockerSummary;
+        if (!summary && data?.blockers && !Array.isArray(data.blockers)) {
+          summary = data.blockers;
+        } else if (!summary && Array.isArray(data?.blockers)) {
+          const currMap = new Map<string, number>();
+          let unsettledDebts = 0;
+          let unsettledCashflows = 0;
+          let pendingTransactions = 0;
+          let pendingFriendRequests = 0;
+          for (const b of data.blockers) {
+            if (!b) continue;
+            if (b.type === 'UNSETTLED_DEBT') {
+              unsettledDebts++;
+              const c = String(b.currency || 'USD').toUpperCase();
+              currMap.set(c, (currMap.get(c) || 0) + Number(b.remainingAmount || 0));
+            } else if (b.type === 'UNSETTLED_CASHFLOW') {
+              unsettledCashflows++;
+              const c = String(b.currency || 'USD').toUpperCase();
+              currMap.set(c, (currMap.get(c) || 0) + Number(b.remainingAmount || 0));
+            } else if (
+              b.type === 'PENDING_APPROVAL' ||
+              b.type === 'PENDING_SETTLEMENT' ||
+              b.type === 'PENDING_MODIFICATION' ||
+              b.type === 'PENDING_EXTENSION'
+            ) {
+              pendingTransactions++;
+            } else if (b.type === 'PENDING_FRIEND_REQUEST') {
+              pendingFriendRequests++;
+            }
+          }
+          summary = {
+            unsettledDebts,
+            unsettledCurrencies: Array.from(currMap.entries()).map(([currency, netAmount]) => ({ currency, netAmount })),
+            unsettledCashflows,
+            pendingTransactions,
+            pendingFriendRequests,
+          };
+        }
+        return {
+          ...data,
+          blockers: summary,
+          blockerSummary: summary,
         };
+      } catch {
+        if (attempt + 1 < maxAttempts) {
+          await new Promise((r) => setTimeout(r, 320));
+          continue;
+        }
+        return { success: false, canDelete: false, error: 'الاتصال بالإنترنت ضعيف أو تعذر الوصول للسيرفر، يرجى المحاولة مجدداً' };
       }
-      return {
-        ...data,
-        blockers: summary,
-        blockerSummary: summary,
-      };
-    } catch {
-      return { success: false, canDelete: false, error: 'الاتصال بالإنترنت ضعيف أو تعذر الوصول للسيرفر، يرجى المحاولة مجدداً' };
     }
+    return { success: false, canDelete: false, error: 'الاتصال بالإنترنت ضعيف أو تعذر الوصول للسيرفر، يرجى المحاولة مجدداً' };
   },
 
   /**

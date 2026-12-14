@@ -1134,4 +1134,245 @@ describe('Comprehensive Transaction Hardening Suite', () => {
       }
     });
   });
+
+  describe('5. Additional Gap Fixes: respondOnline autoTok & network retry, backupLedger & non-TX retries, and /settle idempotency', () => {
+    it('respondOnlineTransaction preserves resolved biometric stepUpToken across 503 HTML retry and retries once on network error', async () => {
+      const origFetch = (global as any).fetch;
+      const origResolveStepUp = apiService.resolveBiometricStepUp;
+      apiService.saveSession({
+        id: 'u_resp_1',
+        username: 'bob',
+        email: 'bob@example.com',
+        name: 'Bob',
+        createdAt: new Date().toISOString(),
+        emailVerified: true,
+      }, 'tok_resp_1');
+
+      const seenStepUpTokens: Array<string | undefined> = [];
+      let respondAttempts = 0;
+
+      (apiService as any).resolveBiometricStepUp = async () => 'bio_tok_resolved_99';
+      (global as any).fetch = async (_input: any, init?: RequestInit) => {
+        const hdrs = (init?.headers || {}) as Record<string, string>;
+        seenStepUpTokens.push(hdrs['x-step-up-token'] || hdrs['X-Step-Up-Token']);
+        respondAttempts += 1;
+        if (respondAttempts === 1) {
+          return new Response(
+            JSON.stringify({ success: false, stepUpRequired: true, action: 'RESPOND_TRANSACTION' }),
+            { status: 403, headers: { 'content-type': 'application/json' } }
+          );
+        }
+        if (respondAttempts === 2) {
+          return new Response('<html>503 Service Unavailable</html>', {
+            status: 503,
+            headers: { 'content-type': 'text/html' },
+          });
+        }
+        return new Response(JSON.stringify({ success: true, finalStatus: 'CONFIRMED' }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        });
+      };
+
+      try {
+        const res = await apiService.respondOnlineTransaction({
+          responderUsername: 'bob',
+          senderUsername: 'alice',
+          actionType: 'CONFIRM',
+          transactionId: 'tx_bio_1',
+        });
+        expect(res.success).toBe(true);
+        expect(respondAttempts).toBe(3);
+        expect(seenStepUpTokens).toEqual([undefined, 'bio_tok_resolved_99', 'bio_tok_resolved_99']);
+
+        // Also verify 1x automatic retry when first fetch throws a network error, and retryable: true on persistent throw
+        let netCall = 0;
+        (global as any).fetch = async () => {
+          netCall += 1;
+          if (netCall === 1) throw new TypeError('Failed to fetch');
+          return new Response(JSON.stringify({ success: true, finalStatus: 'REJECTED' }), {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+          });
+        };
+        const recoveredNet = await apiService.respondOnlineTransaction({
+          responderUsername: 'bob',
+          senderUsername: 'alice',
+          actionType: 'REJECT',
+          transactionId: 'tx_bio_2',
+        });
+        expect(recoveredNet.success).toBe(true);
+        expect(netCall).toBe(2);
+
+        (global as any).fetch = async () => {
+          throw new TypeError('Network down');
+        };
+        const failNet = await apiService.respondOnlineTransaction({
+          responderUsername: 'bob',
+          senderUsername: 'alice',
+          actionType: 'CONFIRM',
+          transactionId: 'tx_bio_3',
+        });
+        expect(failNet.success).toBe(false);
+        expect(failNet.retryable).toBe(true);
+        expect(failNet.error).toBeTruthy();
+      } finally {
+        (global as any).fetch = origFetch;
+        (apiService as any).resolveBiometricStepUp = origResolveStepUp;
+      }
+    });
+
+    it('retries once on 502 HTML across backupLedger, account sync, session refresh, friends, and notifications with polite error fallback', async () => {
+      const origFetch = (global as any).fetch;
+      apiService.saveSession({
+        id: 'u_sync_1',
+        username: 'sara',
+        email: 'sara@example.com',
+        name: 'Sara',
+        createdAt: new Date().toISOString(),
+        emailVerified: true,
+      }, 'tok_sync_1');
+
+      const attemptsByPath = new Map<string, number>();
+      (global as any).fetch = async (input: any) => {
+        const url = String(input || '');
+        const count = (attemptsByPath.get(url) || 0) + 1;
+        attemptsByPath.set(url, count);
+        if (count === 1) {
+          return new Response('<html>502 Bad Gateway Vercel</html>', {
+            status: 502,
+            headers: { 'content-type': 'text/html' },
+          });
+        }
+        if (url.includes('/api/auth/me')) {
+          return new Response(JSON.stringify({ success: true, user: { id: 'u_sync_1', username: 'sara', email: 'sara@example.com', name: 'Sara Updated', createdAt: new Date().toISOString(), emailVerified: true } }), { status: 200 });
+        }
+        if (url.includes('/api/sync/get-accounts')) {
+          return new Response(JSON.stringify({ success: true, hasData: true, accounts: [{ id: 'u_sync_1', name: 'Sara', mode: 'ONLINE' }] }), { status: 200 });
+        }
+        if (url.includes('/api/friends/requests')) {
+          return new Response(JSON.stringify({ success: true, incoming: [], outgoing: [], friends: ['ali'] }), { status: 200 });
+        }
+        if (url.includes('/api/notifications?')) {
+          return new Response(JSON.stringify({ success: true, notifications: [{ id: 'n1', title: 'Hi' }], deletedIds: [] }), { status: 200 });
+        }
+        return new Response(JSON.stringify({ success: true, action: 'ACCEPTED', removed: true }), { status: 200 });
+      };
+
+      try {
+        const bRes = await apiService.backupLedger({
+          userId: 'u_sync_1',
+          accountId: 'u_sync_1',
+          mode: 'ONLINE',
+          contacts: [],
+          transactions: [],
+        });
+        expect(bRes.success).toBe(true);
+        expect(attemptsByPath.get('/api/sync/backup')).toBe(2);
+
+        const meRes = await apiService.refreshSessionUser();
+        expect(meRes?.name).toBe('Sara Updated');
+
+        const accSave = await apiService.saveUserAccounts('u_sync_1', [{ id: 'u_sync_1', name: 'Sara', mode: 'ONLINE', createdAt: new Date().toISOString() } as any]);
+        expect(accSave).toBe(true);
+
+        const accGet = await apiService.getUserAccounts('u_sync_1');
+        expect(accGet).toHaveLength(1);
+
+        const frGet = await apiService.getFriendRequests('sara', 'u_sync_1');
+        expect(frGet.success).toBe(true);
+        expect(frGet.friends).toEqual(['ali']);
+
+        const frSend = await apiService.sendFriendRequest({ senderUsername: 'sara', targetUsername: 'ali' });
+        expect(frSend.success).toBe(true);
+
+        const frResp = await apiService.respondFriendRequest({ requestId: 'req_1', action: 'ACCEPT', username: 'sara' });
+        expect(frResp.success).toBe(true);
+
+        const notifGet = await apiService.getServerNotifications('sara', 'u_sync_1');
+        expect(notifGet.success).toBe(true);
+        expect(notifGet.notifications).toHaveLength(1);
+
+        const unfRes = await apiService.unfriendPeer({ userId: 'u_sync_1', username: 'sara', friendUsername: 'ali' });
+        expect(unfRes.success).toBe(true);
+
+        // Permanent 502 HTML -> returns polite error without raw HTML/Vercel text
+        (global as any).fetch = async () =>
+          new Response('<html><body>502 Bad Gateway Vercel</body></html>', {
+            status: 502,
+            headers: { 'content-type': 'text/html' },
+          });
+        const permFail = await apiService.sendFriendRequest({ senderUsername: 'sara', targetUsername: 'ali' });
+        expect(permFail.success).toBe(false);
+        expect(permFail.retryable).toBe(true);
+        expect(permFail.error).toBeTruthy();
+        expect(permFail.error!).not.toMatch(/<html|502 Bad Gateway|Vercel/i);
+      } finally {
+        (global as any).fetch = origFetch;
+      }
+    });
+
+    it('/api/transactions/settle prevents duplicate execution across workers via persisted idempotencyKey', async () => {
+      const alice = await quickVerifiedUser('settle_idem_a');
+      const bob = await quickVerifiedUser('settle_idem_b');
+      await linkFriends(alice, bob);
+      const seedRes = await request(app)
+        .post('/api/transactions/create-direct')
+        .set('Authorization', `Bearer ${alice.token}`)
+        .send({
+          userId: alice.id,
+          username: alice.username,
+          transaction: {
+            id: `tx_seed_settle_${Date.now()}`,
+            contactId: 'wallet',
+            contactName: 'Cash',
+            signedAmount: 200,
+            originalAmount: 200,
+            originalCurrency: 'USD',
+            category: 'Income',
+            note: 'Seed balance',
+            date: new Date().toISOString(),
+            settled: true,
+            flowType: 'INCOME',
+            isDirectCashflow: true,
+            mode: 'ONLINE',
+            status: 'CONFIRMED',
+          },
+        });
+      expect(seedRes.status).toBe(200);
+      const debtId = await createAndConfirmOnlineDebt(alice, bob, 40, 'USD', '_s_idem');
+
+      const idemKey = `settle_idem_${Date.now()}`;
+      const res1 = await request(app)
+        .post('/api/transactions/settle')
+        .set('Authorization', `Bearer ${alice.token}`)
+        .set('x-bypass-cooldown', 'true')
+        .send({
+          transactionId: debtId,
+          payerUsername: bob.username,
+          amount: 15,
+          idempotencyKey: idemKey,
+        });
+      expect({ status: res1.status, body: res1.body }).toEqual({
+        status: 200,
+        body: expect.objectContaining({ success: true, remainingAmount: 25 }),
+      });
+
+      idempotencyCache.clear();
+      const res2 = await request(app)
+        .post('/api/transactions/settle')
+        .set('Authorization', `Bearer ${alice.token}`)
+        .set('x-bypass-cooldown', 'true')
+        .send({
+          transactionId: debtId,
+          payerUsername: bob.username,
+          amount: 15,
+          idempotencyKey: idemKey,
+        });
+      expect(res2.status).toBe(200);
+      expect(res2.body.success).toBe(true);
+      expect(res2.body.remainingAmount).toBe(25);
+    });
+  });
 });
+

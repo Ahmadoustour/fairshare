@@ -628,6 +628,75 @@ async function triggerAndWaitApi(page, urlPart, triggerFn, opts = {}) {
   return resp;
 }
 
+async function injectOnceHtmlTransientError(page, controller, urlPart, opts = {}) {
+  const status = opts.status || 502;
+  const matchFn = opts.matchFn || null;
+  let hits = 0;
+  let active = true;
+  if (controller) controller.allowExpectedNetworkErrors = true;
+  const handler = async (route) => {
+    const req = route.request();
+    const urlStr = req.url();
+    const urlMatches = Array.isArray(urlPart) ? urlPart.some((p) => urlStr.includes(p)) : urlStr.includes(urlPart);
+    if (active && hits === 0 && urlMatches && (!matchFn || matchFn(req))) {
+      hits += 1;
+      await route.fulfill({
+        status,
+        contentType: 'text/html; charset=utf-8',
+        body: `<html><body><h1>${status} Bad Gateway</h1><p>Upstream timeout</p></body></html>`,
+      });
+      return;
+    }
+    await route.fallback().catch(() => {});
+  };
+  await page.route('**/*', handler);
+  return {
+    get hits() {
+      return hits;
+    },
+    cleanup: async () => {
+      active = false;
+      await page.unroute('**/*', handler).catch(() => {});
+      if (controller) controller.allowExpectedNetworkErrors = false;
+    },
+  };
+}
+
+async function injectMultiShotHtmlTransientError(page, controller, urlPart, opts = {}) {
+  const status = opts.status || 503;
+  const maxHits = opts.maxHits || 2;
+  const matchFn = opts.matchFn || null;
+  let hits = 0;
+  let active = true;
+  if (controller) controller.allowExpectedNetworkErrors = true;
+  const handler = async (route) => {
+    const req = route.request();
+    const urlStr = req.url();
+    const urlMatches = Array.isArray(urlPart) ? urlPart.some((p) => urlStr.includes(p)) : urlStr.includes(urlPart);
+    if (active && hits < maxHits && urlMatches && (!matchFn || matchFn(req))) {
+      hits += 1;
+      await route.fulfill({
+        status,
+        contentType: 'text/html; charset=utf-8',
+        body: `<html><body><h1>${status} Service Unavailable</h1></body></html>`,
+      });
+      return;
+    }
+    await route.fallback().catch(() => {});
+  };
+  await page.route('**/*', handler);
+  return {
+    get hits() {
+      return hits;
+    },
+    cleanup: async () => {
+      active = false;
+      await page.unroute('**/*', handler).catch(() => {});
+      if (controller) controller.allowExpectedNetworkErrors = false;
+    },
+  };
+}
+
 async function clickDesktopTab(page, nameRegex) {
   await page.locator('aside').getByRole('button', { name: nameRegex }).first().click();
 }
@@ -1227,6 +1296,11 @@ async function verifyDeepBatch15s(page, verifyFn, label, opts = {}) {
     const remaining = targetMs - (Date.now() - startedAt);
     if (remaining > 0) await page.waitForTimeout(remaining);
 
+    let roundCleanup = null;
+    if (typeof opts.onBeforeRound === 'function') {
+      roundCleanup = await opts.onBeforeRound(round);
+    }
+
     const restoreWait = opts.auth
       ? page.waitForResponse((r) => r.url().includes('/api/sync/restore') && r.status() === 200, { timeout: 15000 }).catch(() => null)
       : Promise.resolve(null);
@@ -1237,6 +1311,9 @@ async function verifyDeepBatch15s(page, verifyFn, label, opts = {}) {
       }
     }).catch(() => {});
     await restoreWait;
+    if (roundCleanup && typeof roundCleanup.cleanup === 'function') {
+      await roundCleanup.cleanup();
+    }
 
     if (opts.pinCode) {
       await unlockPinIfLocked(page, opts.pinCode);
@@ -1393,6 +1470,13 @@ async function verifyDeepBatch15s(page, verifyFn, label, opts = {}) {
       assert(JSON.stringify(cpBundle.snap) === JSON.stringify(prevSnap), `${label} [peer:${cp.auth.user.username} round ${round}]: counterparty snapshot oscillated`);
       if (cp.page && (cp.absentNotes?.length || cp.requiredNotes?.length)) {
         await clickDesktopTab(cp.page, /سجل المعاملات/);
+        if (cp.requiredNotes?.length) {
+          await cp.page.waitForFunction(
+            (notes) => notes.every((n) => (document.body?.textContent || '').includes(n)),
+            cp.requiredNotes,
+            { timeout: 5000 }
+          ).catch(() => {});
+        }
         const cpBodyTxt = await cp.page.evaluate(() => document.body?.textContent || '');
         for (const n of cp.absentNotes || []) {
           assert(!cpBodyTxt.includes(n), `${label} [peer:${cp.auth.user.username} round ${round}]: deleted/expired note ${n} still visible or flickered back`);
@@ -1436,6 +1520,13 @@ async function verifyDeepBatch15s(page, verifyFn, label, opts = {}) {
       }
       if (lp.absentNotes?.length || lp.requiredNotes?.length) {
         await clickDesktopTab(lp.page, /سجل المعاملات/);
+        if (lp.requiredNotes?.length) {
+          await lp.page.waitForFunction(
+            (notes) => notes.every((n) => (document.body?.textContent || '').includes(n)),
+            lp.requiredNotes,
+            { timeout: 5000 }
+          ).catch(() => {});
+        }
         const bodyTxt = await lp.page.evaluate(() => document.body?.textContent || '');
         for (const n of lp.absentNotes || []) {
           assert(!bodyTxt.includes(n), `${label} [live-no-reload round ${round}]: deleted note ${n} still visible or flickered back`);
@@ -1726,11 +1817,20 @@ async function main() {
             await bobObj.page.reload({ waitUntil: 'domcontentloaded' });
             await waitForAuthenticatedShell(bobObj.page);
             await clickDesktopTab(bobObj.page, /سجل المعاملات/);
-            for (const sp of specs) {
+            for (let i = 0; i < specs.length; i++) {
+              const sp = specs[i];
               const banner = bobObj.page.locator('main div.rounded-2xl', { hasText: sp.note }).first();
               await banner.waitFor({ state: 'visible', timeout: 10000 });
-              await banner.getByRole('button', { name: 'قبول', exact: true }).click();
-              await confirmVerificationModal(bobObj.page, 'CONFIRM');
+              const injU3Resp = i === 0 ? await injectOnceHtmlTransientError(bobObj.page, bobObj.controller, '/api/transactions/respond-online', { status: 502 }) : null;
+              try {
+                await banner.getByRole('button', { name: 'قبول', exact: true }).click();
+                await confirmVerificationModal(bobObj.page, 'CONFIRM');
+              } finally {
+                if (injU3Resp) {
+                  assert(injU3Resp.hits === 1, `U3: expected 1 injected 502 HTML hit on respond-online CONFIRM, got ${injU3Resp.hits}`);
+                  await injU3Resp.cleanup();
+                }
+              }
               await bobObj.page.waitForTimeout(100);
             }
 
@@ -1740,6 +1840,16 @@ async function main() {
               assert(Boolean(t?.id) && t.status === 'CONFIRMED', `U3: ${sp.note} confirmed on Bob`);
               return t.originalTxId || t.id;
             });
+            // Idempotency / duplicate CONFIRM replay protection on confirmed App1
+            bobObj.controller.allowExpectedNetworkErrors = true;
+            const dupConfirmRes = await apiReq('/api/transactions/respond-online', 'POST', {
+              responderUsername: bob.user.username,
+              senderUsername: alice.user.username,
+              actionType: 'CONFIRM',
+              transactionId: confirmedIds[0],
+            }, { token: bob.token });
+            bobObj.controller.allowExpectedNetworkErrors = false;
+            assert([200, 400, 409].includes(dupConfirmRes.status), `U3: duplicate CONFIRM handled safely (${dupConfirmRes.status})`);
 
             // Verify Rule 3 (403 on delete-direct + disabled UI delete button) across ALL 5 confirmed mutual txs
             for (let i = 0; i < confirmedIds.length; i++) {
@@ -1764,14 +1874,39 @@ async function main() {
             ).catch(() => {});
             await aliceObj.page.waitForTimeout(1650);
 
+            let u3RestoreInj = null;
             // Alice cash: 5000 - 50 (App1) - 60 (App2) + 30 (App3) - 20 (App4) + 10 (App5) = 4910
             // Bob cash:   5000 + 50 (App1) + 60 (App2) - 30 (App3) + 20 (App4) - 10 (App5) = 5090
-            await verifyDeepBatch15s(bobObj.page, async () => {
+            await verifyDeepBatch15s(bobObj.page, async (round) => {
+              if (round === 1 && u3RestoreInj) {
+                assert(u3RestoreInj.hits === 1, `U3 [round ${round}]: expected 1 injected 503 HTML hit on /api/sync/restore, got ${u3RestoreInj.hits}`);
+                u3RestoreInj = null;
+              }
               await clickDesktopTab(bobObj.page, /سجل المعاملات/);
               for (const sp of specs) {
                 await bobObj.page.getByText(sp.note).first().waitFor({ state: 'visible', timeout: 8000 });
               }
+              const [sA, sB] = await Promise.all([restoreLedger(alice), restoreLedger(bob)]);
+              for (let i = 0; i < confirmedIds.length; i++) {
+                const cid = confirmedIds[i];
+                const matchesA = (sA.body?.transactions || []).filter((t) => (t.id === cid || t.originalTxId === cid) && t.subType !== 'SETTLEMENT');
+                const matchesB = (sB.body?.transactions || []).filter((t) => (t.id === cid || t.originalTxId === cid) && t.subType !== 'SETTLEMENT');
+                assert(matchesA.length === 1 && matchesB.length === 1, `U3 [round ${round}]: duplicate tx copies detected for ${specs[i].note} (A=${matchesA.length}, B=${matchesB.length})`);
+                assert(matchesA[0].status === 'CONFIRMED' && matchesB[0].status === 'CONFIRMED', `U3 [round ${round}]: ${specs[i].note} status parity broken`);
+                const expSettled = i >= 3;
+                assert(Boolean(matchesA[0].settled) === expSettled && Boolean(matchesB[0].settled) === expSettled, `U3 [round ${round}]: ${specs[i].note} settled parity mismatch (A=${matchesA[0].settled}, B=${matchesB[0].settled}, exp=${expSettled})`);
+                const remA = Number(matchesA[0].remainingAmount ?? matchesA[0].originalAmount);
+                const remB = Number(matchesB[0].remainingAmount ?? matchesB[0].originalAmount);
+                assert(Math.abs(remA - remB) <= 0.01, `U3 [round ${round}]: ${specs[i].note} remaining mismatch A=${remA} B=${remB}`);
+              }
             }, 'U3: 5 confirmed requests stable across 15s', {
+              onBeforeRound: async (round) => {
+                if (round === 1) {
+                  u3RestoreInj = await injectOnceHtmlTransientError(bobObj.page, bobObj.controller, '/api/sync/restore', { status: 503 });
+                  return u3RestoreInj;
+                }
+                return null;
+              },
               auth: bob,
               requiredTxIds: confirmedIds,
               expectedWalletCash: 5090,
@@ -1850,11 +1985,20 @@ async function main() {
             await bobObj.page.reload({ waitUntil: 'domcontentloaded' });
             await waitForAuthenticatedShell(bobObj.page);
             await clickDesktopTab(bobObj.page, /سجل المعاملات/);
-            for (const n of notes) {
+            for (let i = 0; i < notes.length; i++) {
+              const n = notes[i];
               const card = bobObj.page.locator('main div.rounded-2xl', { hasText: n }).first();
               await card.waitFor({ state: 'visible', timeout: 8000 });
-              await card.getByRole('button', { name: 'رفض', exact: true }).click();
-              await confirmVerificationModal(bobObj.page, 'REJECT');
+              const injU4 = i === 0 ? await injectOnceHtmlTransientError(bobObj.page, bobObj.controller, '/api/transactions/respond-online', { status: 503 }) : null;
+              try {
+                await card.getByRole('button', { name: 'رفض', exact: true }).click();
+                await confirmVerificationModal(bobObj.page, 'REJECT');
+              } finally {
+                if (injU4) {
+                  assert(injU4.hits === 1, `U4: expected 1 injected 503 HTML hit on respond-online REJECT, got ${injU4.hits}`);
+                  await injU4.cleanup();
+                }
+              }
               await bobObj.page.waitForTimeout(100);
             }
 
@@ -1910,7 +2054,14 @@ async function main() {
               await deleteDirectTxUI(bobObj.page, n, true);
             }
 
-            await verifyDeepBatch15s(aliceObj.page, async () => {}, 'U4: 5 rejected & manually UI-deleted txs on both parties never returned across 15s', {
+            await verifyDeepBatch15s(aliceObj.page, async (round) => {
+              const [sA, sB] = await Promise.all([restoreLedger(alice), restoreLedger(bob)]);
+              assert(Math.abs(Number(sA.body?.walletCash) - 5000) <= 0.02 && Math.abs(Number(sB.body?.walletCash) - 5000) <= 0.02, `U4 [round ${round}]: walletCash parity failed A=${sA.body?.walletCash} B=${sB.body?.walletCash}`);
+              for (const rid of rejIds) {
+                assert(!(sA.body?.transactions || []).some((t) => t.id === rid || t.originalTxId === rid), `U4 [round ${round}]: Alice resurrected rejected tx ${rid}`);
+                assert(!(sB.body?.transactions || []).some((t) => t.id === rid || t.originalTxId === rid), `U4 [round ${round}]: Bob resurrected rejected tx ${rid}`);
+              }
+            }, 'U4: 5 rejected & manually UI-deleted txs on both parties never returned across 15s', {
               auth: alice,
               absentTxIds: rejIds,
               absentNotes: notes,
@@ -1976,14 +2127,34 @@ async function main() {
 
             await clickDesktopTab(bobObj.page, /سجل المعاملات/);
             await clickDesktopTab(aliceObj.page, /سجل المعاملات/);
-            for (const sp of specs) {
+            for (let i = 0; i < specs.length; i++) {
+              const sp = specs[i];
               const banner = aliceObj.page.locator('main div.rounded-2xl', { hasText: sp.note }).first();
               await banner.waitFor({ state: 'visible', timeout: 8000 });
-              await triggerAndWaitApi(aliceObj.page, '/api/transactions/respond-online', () =>
-                banner.getByRole('button', { name: 'إلغاء الطلب' }).click()
-              );
+              const injU5a = i === 0 ? await injectOnceHtmlTransientError(aliceObj.page, aliceObj.controller, '/api/transactions/respond-online', { status: 502 }) : null;
+              try {
+                await triggerAndWaitApi(aliceObj.page, '/api/transactions/respond-online', () =>
+                  banner.getByRole('button', { name: 'إلغاء الطلب' }).click()
+                );
+              } finally {
+                if (injU5a) {
+                  assert(injU5a.hits === 1, `U5: expected 1 injected 502 HTML hit on respond-online CANCEL, got ${injU5a.hits}`);
+                  await injU5a.cleanup();
+                }
+              }
               await aliceObj.page.waitForTimeout(80);
             }
+
+            // Duplicate CANCEL replay check on Canc1 (no double refund)
+            aliceObj.controller.allowExpectedNetworkErrors = true;
+            const dupCancelRes = await apiReq('/api/transactions/respond-online', 'POST', {
+              responderUsername: alice.user.username,
+              senderUsername: alice.user.username,
+              actionType: 'CANCEL',
+              transactionId: cancIds[0],
+            }, { token: alice.token });
+            aliceObj.controller.allowExpectedNetworkErrors = false;
+            assert([200, 400, 404, 409].includes(dupCancelRes.status), `U5: duplicate CANCEL handled safely (${dupCancelRes.status})`);
 
             // Verify exact 5000 cash (zero double refund!), confirm Bob live UI cleared pending state, then delete all 5 cancelled copies via UI on BOTH Alice & Bob!
             const afterCancA = await restoreLedger(alice);
@@ -1997,12 +2168,28 @@ async function main() {
               null,
               { timeout: 10000 }
             );
-            for (const sp of specs) {
-              await deleteDirectTxUI(aliceObj.page, sp.note, true);
+            for (let i = 0; i < specs.length; i++) {
+              const sp = specs[i];
+              const injU5b = i === 0 ? await injectOnceHtmlTransientError(aliceObj.page, aliceObj.controller, '/api/transactions/delete-direct', { status: 503 }) : null;
+              try {
+                await deleteDirectTxUI(aliceObj.page, sp.note, true);
+              } finally {
+                if (injU5b) {
+                  assert(injU5b.hits === 1, `U5: expected 1 injected 503 HTML hit on delete-direct, got ${injU5b.hits}`);
+                  await injU5b.cleanup();
+                }
+              }
               await deleteDirectTxUI(bobObj.page, sp.note, true);
             }
 
-            await verifyDeepBatch15s(aliceObj.page, async () => {}, 'U5: 5 cancelled requests refunded & manually UI-deleted by both parties across 15s', {
+            await verifyDeepBatch15s(aliceObj.page, async (round) => {
+              const [sA, sB] = await Promise.all([restoreLedger(alice), restoreLedger(bob)]);
+              assert(Math.abs(Number(sA.body?.walletCash) - 5000) <= 0.02 && Math.abs(Number(sB.body?.walletCash) - 5000) <= 0.02, `U5 [round ${round}]: walletCash parity failed A=${sA.body?.walletCash} B=${sB.body?.walletCash}`);
+              for (const cid of cancIds) {
+                assert(!(sA.body?.transactions || []).some((t) => t.id === cid || t.originalTxId === cid), `U5 [round ${round}]: Alice resurrected cancelled tx ${cid}`);
+                assert(!(sB.body?.transactions || []).some((t) => t.id === cid || t.originalTxId === cid), `U5 [round ${round}]: Bob resurrected cancelled tx ${cid}`);
+              }
+            }, 'U5: 5 cancelled requests refunded & manually UI-deleted by both parties across 15s', {
               auth: alice,
               absentTxIds: cancIds,
               absentNotes: specs.map((s) => s.note),
@@ -2105,8 +2292,17 @@ async function main() {
             const delIds = notes.map((n) => preSrv.body.transactions.find((t) => t.note === n).id);
             const keepId = preSrv.body.transactions.find((t) => t.note === `${uid}_KeepMe`).id;
 
-            for (const n of notes) {
-              await deleteDirectTxUI(dev1Obj.page, n, true);
+            for (let i = 0; i < notes.length; i++) {
+              const n = notes[i];
+              const injU6 = i === 0 ? await injectOnceHtmlTransientError(dev1Obj.page, dev1Obj.controller, '/api/transactions/delete-direct', { status: 504 }) : null;
+              try {
+                await deleteDirectTxUI(dev1Obj.page, n, true);
+              } finally {
+                if (injU6) {
+                  assert(injU6.hits === 1, `U6: expected 1 injected 504 HTML hit on delete-direct, got ${injU6.hits}`);
+                  await injU6.cleanup();
+                }
+              }
             }
 
             // Wait for device 2 live sync drop without reload
@@ -2117,9 +2313,19 @@ async function main() {
             );
 
             // Expected cash = 5000 - 50 (5 confirmed friend debts * 10) + 100 (KeepMe) = 5050; Bob = 5000 + 50 = 5050
-            await verifyDeepBatch15s(dev1Obj.page, async () => {
+            await verifyDeepBatch15s(dev1Obj.page, async (round) => {
               await clickDesktopTab(dev1Obj.page, /سجل المعاملات/);
               await dev1Obj.page.getByText(`${uid}_KeepMe`).first().waitFor({ state: 'visible', timeout: 8000 });
+              const [sA, sB] = await Promise.all([restoreLedger(alice), restoreLedger(bob)]);
+              for (const did of delIds) {
+                assert(!(sA.body?.transactions || []).some((t) => t.id === did || t.originalTxId === did), `U6 [round ${round}]: deleted tx ${did} resurrected on Alice`);
+                assert(!(sB.body?.transactions || []).some((t) => t.id === did || t.originalTxId === did), `U6 [round ${round}]: deleted tx ${did} appeared on Bob`);
+              }
+              for (const lid of lockedIds) {
+                const mA = (sA.body?.transactions || []).filter((t) => (t.id === lid || t.originalTxId === lid) && t.subType !== 'SETTLEMENT');
+                const mB = (sB.body?.transactions || []).filter((t) => (t.id === lid || t.originalTxId === lid) && t.subType !== 'SETTLEMENT');
+                assert(mA.length === 1 && mB.length === 1 && mA[0].status === 'CONFIRMED' && mB[0].status === 'CONFIRMED', `U6 [round ${round}]: locked tx ${lid} missing or duplicated (A=${mA.length}, B=${mB.length})`);
+              }
             }, 'U6: 5 deleted direct txs absent, 5 confirmed friend txs locked (403+disabled) & KeepMe intact across 15s', {
               auth: alice,
               requiredTxIds: [keepId, ...lockedIds],
@@ -2300,15 +2506,24 @@ async function main() {
               await createBilateralViaUI(aliceObj.page, { kind: 'DEBT', flow: 'LEND', dated: false, friendUsername: bob.user.username, amount: String(10 + i), note: pendNotes[i] });
             }
             await clickDesktopTab(aliceObj.page, /سجل المعاملات/);
-            for (const pn of pendNotes) {
+            for (let i = 0; i < pendNotes.length; i++) {
+              const pn = pendNotes[i];
               const pBanner = aliceObj.page.locator('main div.rounded-2xl', { hasText: pn }).first();
               await pBanner.waitFor({ state: 'visible', timeout: 8000 });
               await pBanner.getByRole('button', { name: 'تعديل' }).click();
               const modal = aliceObj.page.locator('div.fixed.inset-0').last();
               await modal.locator('input[inputmode="decimal"], input[type="number"]').first().fill('25');
-              await triggerAndWaitApi(aliceObj.page, '/api/transactions/edit-pending', () =>
-                modal.locator('button[type="submit"]').click()
-              );
+              const injU8 = i === 0 ? await injectOnceHtmlTransientError(aliceObj.page, aliceObj.controller, '/api/transactions/edit-pending', { status: 502 }) : null;
+              try {
+                await triggerAndWaitApi(aliceObj.page, '/api/transactions/edit-pending', () =>
+                  modal.locator('button[type="submit"]').click()
+                );
+              } finally {
+                if (injU8) {
+                  assert(injU8.hits === 1, `U8: expected 1 injected 502 HTML hit on edit-pending, got ${injU8.hits}`);
+                  await injU8.cleanup();
+                }
+              }
               await modal.waitFor({ state: 'hidden', timeout: 8000 }).catch(() => {});
               await aliceObj.page.waitForTimeout(80);
             }
@@ -2320,22 +2535,26 @@ async function main() {
             );
             assert(updatedPendingNotifs.length >= 5, `U8: Bob received 5 unread updated notifications for edit-pending (got ${updatedPendingNotifs.length})`);
             const allIds = [...editedDirNotes, ...pendNotes].map((n) => srvA.body.transactions.find((t) => t.note === n).id);
-            await verifyDeepBatch15s(aliceObj.page, async () => {
+            await verifyDeepBatch15s(aliceObj.page, async (round) => {
               const [s, sb] = await Promise.all([restoreLedger(alice), restoreLedger(bob)]);
               for (const n of editedDirNotes) {
-                const tx = s.body.transactions.find((t) => t.note === n);
-                assert(Math.abs(Number(tx?.originalAmount) - 50) <= 0.01, `U8: direct ${n} amount=50`);
+                const matchingDir = s.body.transactions.filter((t) => t.note === n);
+                assert(matchingDir.length === 1 && Math.abs(Number(matchingDir[0]?.originalAmount) - 50) <= 0.01, `U8 [round ${round}]: direct ${n} count=${matchingDir.length} amount=${matchingDir[0]?.originalAmount}`);
               }
               await clickDesktopTab(bobObj.page, /سجل المعاملات/);
               for (const n of pendNotes) {
-                const txA = s.body.transactions.find((t) => t.note === n);
-                const txB = sb.body.transactions.find((t) => t.id === txA?.id || t.originalTxId === txA?.id || String(t.note || '').includes(n));
-                assert(Math.abs(Number(txA?.originalAmount) - 25) <= 0.01, `U8: Alice pending ${n} amount=25`);
-                assert(Math.abs(Number(txB?.originalAmount) - 25) <= 0.01, `U8: Bob pending ${n} amount=25`);
+                const matchesA = s.body.transactions.filter((t) => t.note === n);
+                assert(matchesA.length === 1, `U8 [round ${round}]: Alice pending ${n} duplicate check count=${matchesA.length}`);
+                const txA = matchesA[0];
+                const matchesB = sb.body.transactions.filter((t) => t.id === txA?.id || t.originalTxId === txA?.id || String(t.note || '').includes(n));
+                assert(matchesB.length === 1, `U8 [round ${round}]: Bob pending ${n} duplicate check count=${matchesB.length}`);
+                const txB = matchesB[0];
+                assert(Math.abs(Number(txA?.originalAmount) - 25) <= 0.01, `U8 [round ${round}]: Alice pending ${n} amount=25`);
+                assert(Math.abs(Number(txB?.originalAmount) - 25) <= 0.01, `U8 [round ${round}]: Bob pending ${n} amount=25`);
                 const bobCard = bobObj.page.locator('main div.rounded-2xl', { hasText: n }).first();
                 await bobCard.waitFor({ state: 'visible', timeout: 8000 });
                 const bobCardTxt = await bobCard.evaluate((el) => (el.textContent || '').replace(/[٠-٩]/g, (d) => String('٠١٢٣٤٥٦٧٨٩'.indexOf(d))));
-                assert(bobCardTxt.includes('25'), `U8: Bob DOM pending card for ${n} shows edited amount 25 (got: ${bobCardTxt})`);
+                assert(bobCardTxt.includes('25'), `U8 [round ${round}]: Bob DOM pending card for ${n} shows edited amount 25 (got: ${bobCardTxt})`);
               }
             }, 'U8: 5 direct edits (3x amt+note) + 5 pending edits + notif updates persisted across 15s', {
               auth: alice,
@@ -2464,14 +2683,24 @@ async function main() {
             await aliceObj.page.reload({ waitUntil: 'domcontentloaded' });
             await waitForAuthenticatedShell(aliceObj.page);
             await clickDesktopTab(aliceObj.page, /سجل المعاملات/);
-            for (const [hdrText, amtStr, act] of [
+            const u9AcceptSteps = [
               ['طلب منك زيادة مبلغ الدين', '71', 'قبول'],
               ['طلب منك زيادة مبلغ الدين', '73', 'رفض'],
               ['طلب منك تخفيض مبلغ الدين', '35', 'قبول'],
-            ]) {
+            ];
+            for (let i = 0; i < u9AcceptSteps.length; i++) {
+              const [hdrText, amtStr, act] = u9AcceptSteps[i];
               const b = aliceObj.page.locator('main div.rounded-2xl', { hasText: hdrText }).filter({ hasText: amtStr }).first();
               await b.waitFor({ state: 'visible', timeout: 8000 });
-              await triggerAndWaitApi(aliceObj.page, '/api/transactions/modify-debt', () => b.getByRole('button', { name: act, exact: true }).click());
+              const injU9 = i === 0 ? await injectOnceHtmlTransientError(aliceObj.page, aliceObj.controller, '/api/transactions/modify-debt', { status: 503 }) : null;
+              try {
+                await triggerAndWaitApi(aliceObj.page, '/api/transactions/modify-debt', () => b.getByRole('button', { name: act, exact: true }).click());
+              } finally {
+                if (injU9) {
+                  assert(injU9.hits === 1, `U9: expected 1 injected 503 HTML hit on modify-debt ACCEPT, got ${injU9.hits}`);
+                  await injU9.cleanup();
+                }
+              }
               await aliceObj.page.waitForTimeout(80);
             }
 
@@ -2490,15 +2719,16 @@ async function main() {
             // Expected owed: 70 + 71 + 50 + 50 + 50 + 35 + 30 = 356; Alice cash = 5000 - 350 - 20 - 21 + 15 + 20 = 4644; Bob cash = 5356
             const srvA = await restoreLedger(alice);
             const txIds = notes.map((n) => srvA.body.transactions.find((t) => t.note === n).id);
-            await verifyDeepBatch15s(aliceObj.page, async () => {
+            await verifyDeepBatch15s(aliceObj.page, async (round) => {
               const [s, sb] = await Promise.all([restoreLedger(alice), restoreLedger(bob)]);
               const expectedAmts = [70, 71, 50, 50, 50, 35, 30];
               for (let i = 0; i < notes.length; i++) {
                 const txA = s.body.transactions.find((t) => t.note === notes[i]);
                 const txB = sb.body.transactions.find((t) => t.id === txA?.id || t.originalTxId === txA?.id || String(t.note || '').includes(notes[i]));
-                assert(Math.abs(Number(txA?.originalAmount) - expectedAmts[i]) <= 0.01, `U9 Alice: ${notes[i]}=${txA?.originalAmount} vs ${expectedAmts[i]}`);
-                assert(Math.abs(Number(txB?.originalAmount) - expectedAmts[i]) <= 0.01, `U9 Bob: ${notes[i]}=${txB?.originalAmount} vs ${expectedAmts[i]}`);
-                assert(!txA?.pendingAmountModification && !txB?.pendingAmountModification, `U9: ${notes[i]} no lingering pendingAmountModification`);
+                assert(Math.abs(Number(txA?.originalAmount) - expectedAmts[i]) <= 0.01, `U9 [round ${round}] Alice: ${notes[i]}=${txA?.originalAmount} vs ${expectedAmts[i]}`);
+                assert(Math.abs(Number(txB?.originalAmount) - expectedAmts[i]) <= 0.01, `U9 [round ${round}] Bob: ${notes[i]}=${txB?.originalAmount} vs ${expectedAmts[i]}`);
+                assert(!txA?.pendingAmountModification && !txB?.pendingAmountModification, `U9 [round ${round}]: ${notes[i]} no lingering pendingAmountModification`);
+                assert((txA?.amountModificationHistory || []).length === (txB?.amountModificationHistory || []).length, `U9 [round ${round}]: ${notes[i]} modification history mismatch`);
               }
             }, 'U9: 7 negotiations (accept/reject/withdraw/debtor reduction/creditor reduction approval) stable across 15s', {
               auth: alice,
@@ -2671,10 +2901,20 @@ async function main() {
             await aliceObj.page.reload({ waitUntil: 'domcontentloaded' });
             await waitForAuthenticatedShell(aliceObj.page);
             await clickDesktopTab(aliceObj.page, /سجل المعاملات/);
-            for (const act of ['قبول', 'قبول', 'رفض', 'رفض']) {
+            const u10Actions = ['قبول', 'قبول', 'رفض', 'رفض'];
+            for (let i = 0; i < u10Actions.length; i++) {
+              const act = u10Actions[i];
               const b = aliceObj.page.locator('main div.rounded-2xl', { hasText: 'طلب منك تمديد مهلة الدين' }).first();
               await b.waitFor({ state: 'visible', timeout: 8000 });
-              await triggerAndWaitApi(aliceObj.page, '/api/transactions/extend-debt', () => b.getByRole('button', { name: act, exact: true }).click());
+              const injU10 = i === 0 ? await injectOnceHtmlTransientError(aliceObj.page, aliceObj.controller, '/api/transactions/extend-debt', { status: 502 }) : null;
+              try {
+                await triggerAndWaitApi(aliceObj.page, '/api/transactions/extend-debt', () => b.getByRole('button', { name: act, exact: true }).click());
+              } finally {
+                if (injU10) {
+                  assert(injU10.hits === 1, `U10: expected 1 injected 502 HTML hit on extend-debt ACCEPT, got ${injU10.hits}`);
+                  await injU10.cleanup();
+                }
+              }
               await aliceObj.page.waitForTimeout(80);
             }
 
@@ -2752,27 +2992,29 @@ async function main() {
             const bilIncId = postPreA.body.transactions.find((t) => t.note === bilIncExtNote).id;
             const allExtReqIds = [...txIds, bilExpId, bilIncId];
 
-            await verifyDeepBatch15s(aliceObj.page, async () => {
+            await verifyDeepBatch15s(aliceObj.page, async (round) => {
               const [s, sb] = await Promise.all([restoreLedger(alice), restoreLedger(bob)]);
               // Ext1, Ext2 (approved request) + Ext3 (creditor DIRECT_EXTEND) = 3 extended out of 5 original dueIso!
               const extA = s.body.transactions.filter((t) => notes.includes(t.note) && t.dueDate !== dueIso).length;
               const extB = sb.body.transactions.filter((t) => notes.some((n) => String(t.note || '').includes(n)) && t.dueDate !== dueIso).length;
-              assert(extA === 3 && extB === 3, `U10: expected 3 extended dueDates on both sides, got Alice=${extA}, Bob=${extB}`);
+              assert(extA === 3 && extB === 3, `U10 [round ${round}]: expected 3 extended dueDates on both sides, got Alice=${extA}, Bob=${extB}`);
               for (const n of notes) {
                 const txA = s.body.transactions.find((t) => t.note === n);
                 const txB = sb.body.transactions.find((t) => t.id === txA?.id || t.originalTxId === txA?.id || String(t.note || '').includes(n));
-                assert(txA?.dueDate && txA.dueDate === txB?.dueDate, `U10: dueDate synced for ${n} (Alice=${txA?.dueDate}, Bob=${txB?.dueDate})`);
-                assert(Math.abs(Number(txA?.remainingAmount) - 40) <= 0.01 && Math.abs(Number(txB?.remainingAmount) - 40) <= 0.01, `U10: ${n} amount untouched`);
+                assert(txA?.dueDate && txA.dueDate === txB?.dueDate, `U10 [round ${round}]: dueDate synced for ${n} (Alice=${txA?.dueDate}, Bob=${txB?.dueDate})`);
+                assert(txA?.pendingExtension?.status !== 'PENDING' && txB?.pendingExtension?.status !== 'PENDING', `U10 [round ${round}]: ${n} lingering PENDING pendingExtension (A=${txA?.pendingExtension?.status}, B=${txB?.pendingExtension?.status})`);
+                assert((txA?.pendingExtension?.status || null) === (txB?.pendingExtension?.status || null), `U10 [round ${round}]: ${n} pendingExtension status mismatch (A=${txA?.pendingExtension?.status}, B=${txB?.pendingExtension?.status})`);
+                assert(Math.abs(Number(txA?.remainingAmount) - 40) <= 0.01 && Math.abs(Number(txB?.remainingAmount) - 40) <= 0.01, `U10 [round ${round}]: ${n} amount untouched`);
               }
-              assert(s.body.transactions.find((t) => t.note === localExtNote)?.dueDate !== origDueLoc, 'U10: local dated debt dueDate extended');
-              assert(s.body.transactions.find((t) => t.note === dirExpExtNote)?.dueDate !== origDueExp, 'U10: dated direct EXPENSE dueDate extended');
-              assert(s.body.transactions.find((t) => t.note === dirIncExtNote)?.dueDate !== origDueInc, 'U10: dated direct INCOME dueDate extended');
+              assert(s.body.transactions.find((t) => t.note === localExtNote)?.dueDate !== origDueLoc, `U10 [round ${round}]: local dated debt dueDate extended`);
+              assert(s.body.transactions.find((t) => t.note === dirExpExtNote)?.dueDate !== origDueExp, `U10 [round ${round}]: dated direct EXPENSE dueDate extended`);
+              assert(s.body.transactions.find((t) => t.note === dirIncExtNote)?.dueDate !== origDueInc, `U10 [round ${round}]: dated direct INCOME dueDate extended`);
               const bilEA = s.body.transactions.find((t) => t.note === bilExpExtNote);
               const bilEB = sb.body.transactions.find((t) => t.id === bilEA?.id || t.originalTxId === bilEA?.id || String(t.note || '').includes(bilExpExtNote));
-              assert(bilEA?.dueDate && bilEA.dueDate !== origDueBilExp && bilEA.dueDate === bilEB?.dueDate, 'U10: dated bilateral EXPENSE_REQ dueDate directly extended and synced');
+              assert(bilEA?.dueDate && bilEA.dueDate !== origDueBilExp && bilEA.dueDate === bilEB?.dueDate, `U10 [round ${round}]: dated bilateral EXPENSE_REQ dueDate directly extended and synced`);
               const bilA = s.body.transactions.find((t) => t.note === bilIncExtNote);
               const bilB = sb.body.transactions.find((t) => t.id === bilA?.id || t.originalTxId === bilA?.id || String(t.note || '').includes(bilIncExtNote));
-              assert(bilA?.dueDate && bilA.dueDate !== origDueBilInc && bilA.dueDate === bilB?.dueDate, 'U10: dated bilateral INCOME_REQ dueDate directly extended and synced');
+              assert(bilA?.dueDate && bilA.dueDate !== origDueBilInc && bilA.dueDate === bilB?.dueDate, `U10 [round ${round}]: dated bilateral INCOME_REQ dueDate directly extended and synced`);
             }, 'U10: 5 extensions + creditor direct extend + local & direct/bilateral EXPENSE/INCOME extensions stable across 15s', {
               auth: alice,
               requiredTxIds: allExtReqIds,
@@ -2835,12 +3077,21 @@ async function main() {
               await createDirectViaUI(aliceObj.page, { kind: 'DEBT', flow: 'LEND', dated: false, contactName: 'FifoPeerU11', amount: fifoAmts[i], note: fifoNotes[i] });
             }
             // Partial repay $5 on ALL 5 direct debts (110 -> 85 total) via UI (direct single settle calls /api/transactions/settle-direct)
-            for (const fn of fifoNotes) {
+            for (let i = 0; i < fifoNotes.length; i++) {
+              const fn = fifoNotes[i];
               const fCard = await ensureFeedCardExpanded(aliceObj.page, fn);
               await fCard.getByRole('button', { name: 'تأكيد السداد' }).click();
               const pModal = aliceObj.page.locator('div.fixed.inset-0').last();
               await pModal.locator('input[type="number"]').fill('5');
-              await triggerAndWaitApi(aliceObj.page, '/api/transactions/settle-direct', () => pModal.getByRole('button', { name: 'تأكيد السداد' }).click());
+              const injU11 = i === 0 ? await injectOnceHtmlTransientError(aliceObj.page, aliceObj.controller, '/api/transactions/settle-direct', { status: 503 }) : null;
+              try {
+                await triggerAndWaitApi(aliceObj.page, '/api/transactions/settle-direct', () => pModal.getByRole('button', { name: 'تأكيد السداد' }).click());
+              } finally {
+                if (injU11) {
+                  assert(injU11.hits === 1, `U11: expected 1 injected 503 HTML hit on settle-direct, got ${injU11.hits}`);
+                  await injU11.cleanup();
+                }
+              }
               await pModal.waitFor({ state: 'hidden', timeout: 8000 }).catch(() => {});
               await aliceObj.page.waitForTimeout(80);
             }
@@ -2913,22 +3164,24 @@ async function main() {
             }
 
             // Expected Alice cash: 5000 - 110 (fifo) + 110 (fifo settled) - 150 (5*30) + 60 (2*30 settled) = 4910!
-            await verifyDeepBatch15s(aliceObj.page, async () => {
+            await verifyDeepBatch15s(aliceObj.page, async (round) => {
               const [s, sb] = await Promise.all([restoreLedger(alice), restoreLedger(bob)]);
               for (const fn of fifoNotes) {
-                assert(s.body.transactions.find((t) => t.note === fn)?.settled === true, `U11: FIFO ${fn} settled`);
+                const fMatches = s.body.transactions.filter((t) => t.note === fn);
+                assert(fMatches.length === 1 && fMatches[0]?.settled === true, `U11 [round ${round}]: FIFO ${fn} single & settled (count=${fMatches.length})`);
               }
-              assert(s.body.transactions.find((t) => t.note === peerNotes[0])?.settled === true, 'U11: PS1 settled on Alice');
-              assert(s.body.transactions.find((t) => t.note === peerNotes[1])?.settled === true, 'U11: PS2 settled on Alice');
-              assert(sb.body.transactions.find((t) => String(t.note || '').includes(peerNotes[0]))?.settled === true, 'U11: PS1 settled on Bob');
-              assert(sb.body.transactions.find((t) => String(t.note || '').includes(peerNotes[1]))?.settled === true, 'U11: PS2 settled on Bob');
+              for (let idx = 0; idx < 2; idx++) {
+                const txA = s.body.transactions.find((t) => t.id === peerTxIds[idx] && t.subType !== 'SETTLEMENT');
+                const txB = sb.body.transactions.find((t) => (t.id === peerTxIds[idx] || t.originalTxId === peerTxIds[idx]) && t.subType !== 'SETTLEMENT');
+                assert(txA?.settled === true && txB?.settled === true, `U11 [round ${round}]: ${peerNotes[idx]} settled both sides`);
+              }
               for (let idx = 2; idx <= 4; idx++) {
                 const unNote = peerNotes[idx];
                 const unTid = peerTxIds[idx];
                 const txA = s.body.transactions.find((t) => (t.id === unTid || t.originalTxId === unTid) && t.subType !== 'SETTLEMENT');
                 const txB = sb.body.transactions.find((t) => (t.id === unTid || t.originalTxId === unTid) && t.subType !== 'SETTLEMENT');
-                assert(!txA?.settled && Math.abs(Number(txA?.remainingAmount) - 30) <= 0.01, `U11 Alice: rejected/cancelled claim did not alter ${unNote}`);
-                assert(!txB?.settled && Math.abs(Number(txB?.remainingAmount) - 30) <= 0.01, `U11 Bob: rejected/cancelled claim did not alter ${unNote}`);
+                assert(!txA?.settled && Math.abs(Number(txA?.remainingAmount) - 30) <= 0.01, `U11 [round ${round}] Alice: rejected/cancelled claim did not alter ${unNote}`);
+                assert(!txB?.settled && Math.abs(Number(txB?.remainingAmount) - 30) <= 0.01, `U11 [round ${round}] Bob: rejected/cancelled claim did not alter ${unNote}`);
               }
             }, 'U11: 5 partial+FIFO settles + partial-then-full settlement claims stable across 15s', {
               auth: alice,
@@ -3009,16 +3262,54 @@ async function main() {
           const bobObj = await openAuthenticatedPage(browser, bob, `${uid}-b`);
           try {
             // Waive $10 on all 5 (40 -> 30 each; total 150) + send 5 reminders
-            for (const n of notes) {
+            // Layer 502 HTML transient error on W1 partial-repayment, 2-shot 503 HTML persistent-error polite UI test on W2 reminder, and 1-shot 503 HTML on W1 reminder
+            for (let i = 0; i < notes.length; i++) {
+              const n = notes[i];
               const card = await ensureFeedCardExpanded(aliceObj.page, n);
               await card.getByRole('button', { name: 'تنازل' }).click();
               const wm = aliceObj.page.locator('div.fixed.inset-0').last();
               await wm.locator('input[type="number"], input[inputmode="decimal"]').first().fill('10');
-              await triggerAndWaitApi(aliceObj.page, '/api/transactions/partial-repayment', () => wm.getByRole('button', { name: 'تأكيد تخفيض الدين' }).click());
+              const injWaive = i === 0 ? await injectOnceHtmlTransientError(aliceObj.page, aliceObj.controller, '/api/transactions/partial-repayment', { status: 502 }) : null;
+              try {
+                await triggerAndWaitApi(aliceObj.page, '/api/transactions/partial-repayment', () => wm.getByRole('button', { name: 'تأكيد تخفيض الدين' }).click());
+              } finally {
+                if (injWaive) {
+                  assert(injWaive.hits === 1, `U12: expected 1 injected 502 HTML hit on partial-repayment W1, got ${injWaive.hits}`);
+                  await injWaive.cleanup();
+                }
+              }
               await aliceObj.page.waitForTimeout(80);
 
               const rCard = await ensureFeedCardExpanded(aliceObj.page, n);
-              await triggerAndWaitApi(aliceObj.page, '/api/transactions/send-debt-reminder', () => rCard.getByRole('button', { name: 'تذكير' }).click());
+              if (i === 1) {
+                // 2-shot 503 HTML triggers initial attempt + automatic 1x retry both failing -> polite Arabic message + no raw HTML in DOM + button re-enabled -> then clean retry succeeds
+                const injRem2 = await injectMultiShotHtmlTransientError(aliceObj.page, aliceObj.controller, '/api/transactions/send-debt-reminder', { status: 503, maxHits: 2 });
+                try {
+                  await rCard.getByRole('button', { name: 'تذكير' }).click();
+                  await aliceObj.page.waitForFunction(
+                    () => /الخدمة مشغولة|تعذر إرسال التذكير|حاول مرة أخرى|خادم|غير متاح/i.test(document.body?.textContent || ''),
+                    null,
+                    { timeout: 6000 }
+                  );
+                  const errBody = await aliceObj.page.evaluate(() => document.body?.textContent || '');
+                  assert(!errBody.includes('<html') && !errBody.includes('Bad Gateway') && !errBody.includes('Service Unavailable'), 'U12: raw HTML leaked into UI on 503 failure');
+                  assert(injRem2.hits === 2, `U12: expected 2 injected 503 HTML hits (initial+retry) on W2 reminder, got ${injRem2.hits}`);
+                } finally {
+                  await injRem2.cleanup();
+                }
+                assert(!(await rCard.getByRole('button', { name: 'تذكير' }).isDisabled()), 'U12: W2 reminder button remained enabled after transient 503 failure');
+                await triggerAndWaitApi(aliceObj.page, '/api/transactions/send-debt-reminder', () => rCard.getByRole('button', { name: 'تذكير' }).click());
+              } else {
+                const injRem1 = i === 0 ? await injectOnceHtmlTransientError(aliceObj.page, aliceObj.controller, '/api/transactions/send-debt-reminder', { status: 503 }) : null;
+                try {
+                  await triggerAndWaitApi(aliceObj.page, '/api/transactions/send-debt-reminder', () => rCard.getByRole('button', { name: 'تذكير' }).click());
+                } finally {
+                  if (injRem1) {
+                    assert(injRem1.hits === 1, `U12: expected 1 injected 503 HTML hit on send-debt-reminder W1, got ${injRem1.hits}`);
+                    await injRem1.cleanup();
+                  }
+                }
+              }
               await rCard.getByRole('button', { name: 'تذكير' }).waitFor({ state: 'visible', timeout: 4000 });
               assert(await rCard.getByRole('button', { name: 'تذكير' }).isDisabled(), `U12: reminder button disabled immediately after sending on ${n}`);
               await aliceObj.page.waitForTimeout(80);
@@ -3042,7 +3333,7 @@ async function main() {
             const r1MaxCard = await ensureFeedCardExpanded(aliceObj.page, notes[0]);
             assert(await r1MaxCard.getByRole('button', { name: 'تذكير' }).isDisabled(), 'U12: reminder button remains disabled during 24h cooldown after 4 reminders');
 
-            // Bilateral Netting (`تصفية المقاصة`): 150 vs 50 -> 100 owed to Alice! Zero fake cash!
+            // Bilateral Netting (`تصفية المقاصة`): 150 vs 50 -> 100 owed to Alice! Zero fake cash! + 1-shot 502 HTML retry test
             await clickDesktopTab(aliceObj.page, /الأشخاص والأرصدة/);
             await aliceObj.page.getByRole('button', { name: /الأصدقاء/ }).first().click();
             const bCard = aliceObj.page.locator('div.rounded-2xl', { hasText: bob.user.username }).first();
@@ -3050,7 +3341,13 @@ async function main() {
             if ((await bCard.getByRole('button', { name: 'تصفية المقاصة' }).count()) === 0) await bCard.locator('h4').first().click();
             await bCard.getByRole('button', { name: 'تصفية المقاصة' }).click();
             const nm = aliceObj.page.locator('div.fixed.inset-0').last();
-            await triggerAndWaitApi(aliceObj.page, '/api/debts/netting', () => nm.getByRole('button', { name: /إجراء المقاصة/ }).click());
+            const injNet = await injectOnceHtmlTransientError(aliceObj.page, aliceObj.controller, '/api/debts/netting', { status: 502 });
+            try {
+              await triggerAndWaitApi(aliceObj.page, '/api/debts/netting', () => nm.getByRole('button', { name: /إجراء المقاصة/ }).click());
+            } finally {
+              assert(injNet.hits === 1, `U12: expected 1 injected 502 HTML hit on /api/debts/netting, got ${injNet.hits}`);
+              await injNet.cleanup();
+            }
 
             // Verify notifications ONLY on Bob (debtor), zero fake cash on either side (Alice=5000-200+50=4850, Bob=5000+200-50=5150)
             const [aNotifs, bNotifs] = await Promise.all([getServerNotifs(alice), getServerNotifs(bob)]);
@@ -3059,11 +3356,13 @@ async function main() {
             assert(bNotifs.filter((n) => n.type === 'DEBT_REMINDER_RECEIVED').length >= 5, 'U12: Bob received reminder notifications for all 5 debts');
             assert(!aNotifs.some((n) => n.type === 'DEBT_REDUCED' || n.type === 'DEBT_REMINDER_RECEIVED'), 'U12: Alice got 0 debtor-only notifs');
 
-            await verifyDeepBatch15s(aliceObj.page, async () => {
-              const [b, sA] = await Promise.all([getDisplayedHeaderBalances(aliceObj.page), restoreLedger(alice)]);
-              assert(Math.abs(b.owedToYou - 100) <= 0.1 && Math.abs(b.youOwe) <= 0.1, `U12: post-netting owed=${b.owedToYou}, iOwe=${b.youOwe}`);
-              const w1Post = (sA.body?.transactions || []).find((t) => t.id === w1Srv.id || t.note === notes[0]);
-              assert((w1Post?.reminderCount || 0) === 4, `U12: reminderCount=4 persisted on ${notes[0]} (got ${w1Post?.reminderCount})`);
+            await verifyDeepBatch15s(aliceObj.page, async (round) => {
+              const [b, sA, sB] = await Promise.all([getDisplayedHeaderBalances(aliceObj.page), restoreLedger(alice), restoreLedger(bob)]);
+              assert(Math.abs(b.owedToYou - 100) <= 0.1 && Math.abs(b.youOwe) <= 0.1, `U12 [round ${round}]: post-netting owed=${b.owedToYou}, iOwe=${b.youOwe}`);
+              const w1PostA = (sA.body?.transactions || []).find((t) => (t.id === w1Srv.id || t.note === notes[0]) && t.subType !== 'SETTLEMENT');
+              const w1PostB = (sB.body?.transactions || []).find((t) => (t.id === w1Srv.id || t.originalTxId === w1Srv.id) && t.subType !== 'SETTLEMENT');
+              assert((w1PostA?.reminderCount || 0) === 4, `U12 [round ${round}]: reminderCount=4 persisted on ${notes[0]} (got ${w1PostA?.reminderCount})`);
+              assert(Math.abs(Number(w1PostA?.remainingAmount) - 30) <= 0.01 && Math.abs(Number(w1PostB?.remainingAmount) - 30) <= 0.01, `U12 [round ${round}]: W1 remaining=30 both sides (no double waive A=${w1PostA?.remainingAmount} B=${w1PostB?.remainingAmount})`);
             }, 'U12: 5 waivers + 5+3 reminders + netting stable across 15s', {
               auth: alice,
               requiredTxIds: txIds,
@@ -3122,11 +3421,11 @@ async function main() {
             await triggerAndWaitApi(bobObj.page, '/api/debts/netting', () => nmBob.getByRole('button', { name: /إجراء المقاصة/ }).click());
             await aliceObj.page.waitForTimeout(1800);
 
-            await verifyDeepBatch15s(bobObj.page, async () => {
+            await verifyDeepBatch15s(bobObj.page, async (round) => {
               const [sA, sB] = await Promise.all([restoreLedger(alice), restoreLedger(bob)]);
               const eqA = sA.body.transactions.find((t) => t.id === eqId || t.originalTxId === eqId);
               const eqB = sB.body.transactions.find((t) => t.id === eqId || t.originalTxId === eqId);
-              assert(eqA?.settled === true && eqB?.settled === true, 'U12: equal-offset settled Eq100 on both sides');
+              assert(eqA?.settled === true && eqB?.settled === true, `U12 [round ${round}]: equal-offset settled Eq100 on both sides`);
             }, 'U12 Phase 2: Bob-triggered equal-offset (100 vs 100) netting -> مسوّى (0) both sides across 15s', {
               auth: bob,
               requiredTxIds: [...txIds, eqId],
@@ -3841,7 +4140,15 @@ async function main() {
             for (let i = 0; i < 5; i++) {
               const delBtn = nModal.locator('button[title="حذف هذا الإشعار"]').first();
               if ((await delBtn.count()) > 0) {
-                await triggerAndWaitApi(aliceObj.page, '/api/notifications/delete', () => delBtn.click());
+                const injNotif = i === 0 ? await injectOnceHtmlTransientError(aliceObj.page, aliceObj.controller, '/api/notifications/delete', { status: 502 }) : null;
+                try {
+                  await triggerAndWaitApi(aliceObj.page, '/api/notifications/delete', () => delBtn.click());
+                } finally {
+                  if (injNotif) {
+                    assert(injNotif.hits === 1, `U16: expected 1 injected 502 HTML hit on notifications/delete, got ${injNotif.hits}`);
+                    await injNotif.cleanup();
+                  }
+                }
                 await aliceObj.page.waitForTimeout(80);
               }
             }
@@ -3855,10 +4162,19 @@ async function main() {
             await aliceObj.page.getByRole('button', { name: /طلبات الصداقة/ }).first().click();
             const fModal = aliceObj.page.locator('div.fixed.inset-0').last();
             await fModal.waitFor({ state: 'visible', timeout: 8000 });
-            for (const s of senders.slice(0, 3)) {
+            for (let i = 0; i < 3; i++) {
+              const s = senders[i];
               const reqCard = fModal.locator('div.rounded-2xl', { hasText: `@${s.user.username}` }).first();
               await reqCard.waitFor({ state: 'visible', timeout: 8000 });
-              await triggerAndWaitApi(aliceObj.page, '/api/friends/respond', () => reqCard.getByRole('button', { name: 'قبول الصداقة' }).click());
+              const injFr = i === 0 ? await injectOnceHtmlTransientError(aliceObj.page, aliceObj.controller, '/api/friends/respond', { status: 503 }) : null;
+              try {
+                await triggerAndWaitApi(aliceObj.page, '/api/friends/respond', () => reqCard.getByRole('button', { name: 'قبول الصداقة' }).click());
+              } finally {
+                if (injFr) {
+                  assert(injFr.hits === 1, `U16: expected 1 injected 503 HTML hit on friends/respond ACCEPT, got ${injFr.hits}`);
+                  await injFr.cleanup();
+                }
+              }
               await aliceObj.page.waitForTimeout(100);
             }
             for (const s of senders.slice(3)) {
@@ -3876,7 +4192,25 @@ async function main() {
               await createDirectViaUI(aliceObj.page, { kind: 'EXPENSE', dated: false, amount: String(10 + i), note: preDelNotes[i] });
             }
 
-            await verifyDeepBatch15s(aliceObj.page, async () => {}, 'U16: 3 accepted + 2 rejected friends & 5 deleted notifs + 5 txs stable across 15s', {
+            await verifyDeepBatch15s(aliceObj.page, async (round) => {
+              const [frA, srvA, frS0, frS3] = await Promise.all([
+                getServerFriends(alice),
+                restoreLedger(alice),
+                getServerFriends(senders[0]),
+                getServerFriends(senders[3]),
+              ]);
+              for (const s of senders.slice(0, 3)) {
+                assert(frA.friends.some((f) => f.username === s.user.username), `U16 [round ${round}]: accepted friend ${s.user.username} missing`);
+              }
+              for (const s of senders.slice(3)) {
+                assert(!frA.friends.some((f) => f.username === s.user.username), `U16 [round ${round}]: rejected friend ${s.user.username} appeared`);
+              }
+              assert(frS0.friends.some((f) => f.username === alice.user.username), `U16 [round ${round}]: sender0 missing Alice`);
+              assert(!frS3.friends.some((f) => f.username === alice.user.username), `U16 [round ${round}]: sender3 unexpectedly friended Alice`);
+              for (const pn of preDelNotes) {
+                assert((srvA.body?.transactions || []).some((t) => t.note === pn), `U16 [round ${round}]: preDel tx ${pn} missing`);
+              }
+            }, 'U16: 3 accepted + 2 rejected friends & 5 deleted notifs + 5 txs stable across 15s', {
               auth: alice,
               requiredFriendUsernames: senders.slice(0, 3).map((s) => s.user.username),
               absentFriendUsernames: senders.slice(3).map((s) => s.user.username),
@@ -4380,38 +4714,55 @@ async function main() {
               assert(Math.abs(bal.walletCash - expectedOfflineWallet) <= 0.1, `U18 Offline Reload #${r}: wallet=${bal.walletCash} vs ${expectedOfflineWallet}`);
             }
 
-            // Reconnect -> StepUpBatchSyncModal opens -> enter PIN 1357 -> sync-direct-batch flushes expenses + direct debts!
+            // Reconnect -> StepUpBatchSyncModal opens -> enter PIN 1357 -> 1-shot 503 HTML retry test on step-up sync-direct-batch flush!
             aliceObj.controller.allow403Or409 = true;
-            const batchP = aliceObj.page.waitForResponse((r) => r.url().includes('/api/transactions/sync-direct-batch') && r.status() === 200, { timeout: 25000 });
-            await aliceObj.setOfflineMode(false);
-            const stepModal = aliceObj.page.locator('div.fixed.inset-0', { hasText: /تأكيد الأمان لمزامنة المعاملات المباشرة|تأكيد الهوية|رمز PIN|Security Check/ }).last();
-            await stepModal.waitFor({ state: 'visible', timeout: 12000 }).catch(() => {});
-            if ((await stepModal.count()) > 0 && (await stepModal.isVisible().catch(() => false))) {
-              for (const d of ['1', '3', '5', '7']) {
-                await stepModal.locator('button', { hasText: new RegExp(`^${d}`) }).first().click();
+            const injStepBatch = await injectOnceHtmlTransientError(aliceObj.page, aliceObj.controller, '/api/transactions/sync-direct-batch', {
+              status: 503,
+              matchFn: (req) => {
+                const hdrs = req.headers();
+                const post = req.postData() || '';
+                return Boolean(hdrs['x-step-up-token'] || post.includes('stepUpToken'));
+              },
+            });
+            try {
+              const batchP = aliceObj.page.waitForResponse((r) => r.url().includes('/api/transactions/sync-direct-batch') && r.status() === 200, { timeout: 25000 });
+              await aliceObj.setOfflineMode(false);
+              const stepModal = aliceObj.page.locator('div.fixed.inset-0', { hasText: /تأكيد الأمان لمزامنة المعاملات المباشرة|تأكيد الهوية|رمز PIN|Security Check/ }).last();
+              await stepModal.waitFor({ state: 'visible', timeout: 12000 }).catch(() => {});
+              if ((await stepModal.count()) > 0 && (await stepModal.isVisible().catch(() => false))) {
+                for (const d of ['1', '3', '5', '7']) {
+                  await stepModal.locator('button', { hasText: new RegExp(`^${d}`) }).first().click();
+                }
               }
+              await batchP;
+              assert(injStepBatch.hits === 1, `U18: expected 1 injected 503 HTML hit on step-up sync-direct-batch, got ${injStepBatch.hits}`);
+            } finally {
+              await injStepBatch.cleanup();
             }
-            await batchP;
             aliceObj.controller.allow403Or409 = false;
             await aliceObj.page.waitForTimeout(500);
 
             const postRec = await restoreLedger(alice);
             const keptIds = [offNotes[0], offNotes[1], offNotes[3], offNotes[4]].map((n) => postRec.body.transactions.find((t) => t.note === n).id);
 
-            await verifyDeepBatch15s(aliceObj.page, async () => {
+            await verifyDeepBatch15s(aliceObj.page, async (round) => {
               await clickDesktopTab(aliceObj.page, /سجل المعاملات/);
               for (const kn of [offNotes[0], offNotes[1], offNotes[3], offNotes[4]]) {
                 await aliceObj.page.getByText(kn).first().waitFor({ state: 'visible', timeout: 8000 });
               }
               const [s, sb] = await Promise.all([restoreLedger(alice), restoreLedger(bob)]);
-              assert((s.body?.contacts || []).some((c) => c.name === `${uid}_UnloadPeer`), 'U18: UnloadPeer stayed persisted online');
-              assert(!(s.body?.contacts || []).some((c) => c.name === 'OffDelContactU18'), 'U18: offline-deleted local contact never resurrected after reconnect');
+              for (const kid of keptIds) {
+                const mA = (s.body?.transactions || []).filter((t) => t.id === kid);
+                assert(mA.length === 1, `U18 [round ${round}]: kept offline tx ${kid} duplicate count=${mA.length}`);
+              }
+              assert((s.body?.contacts || []).some((c) => c.name === `${uid}_UnloadPeer`), `U18 [round ${round}]: UnloadPeer stayed persisted online`);
+              assert(!(s.body?.contacts || []).some((c) => c.name === 'OffDelContactU18'), `U18 [round ${round}]: offline-deleted local contact never resurrected after reconnect`);
               const modA = s.body.transactions.find((t) => t.id === expDebtIds[1] || t.originalTxId === expDebtIds[1]);
               const modB = sb.body.transactions.find((t) => t.id === expDebtIds[1] || t.originalTxId === expDebtIds[1]);
               const extA = s.body.transactions.find((t) => t.id === expDebtIds[2] || t.originalTxId === expDebtIds[2]);
               const extB = sb.body.transactions.find((t) => t.id === expDebtIds[2] || t.originalTxId === expDebtIds[2]);
-              assert(Math.abs(Number(modA?.originalAmount) - 20) <= 0.01 && Math.abs(Number(modB?.originalAmount) - 20) <= 0.01, 'U18: expired mod kept original $20 on both Alice & Bob');
-              assert(extA?.dueDate === dueIso && extB?.dueDate === dueIso, 'U18: expired ext kept original dueDate on both Alice & Bob');
+              assert(Math.abs(Number(modA?.originalAmount) - 20) <= 0.01 && Math.abs(Number(modB?.originalAmount) - 20) <= 0.01, `U18 [round ${round}]: expired mod kept original $20 on both Alice & Bob`);
+              assert(extA?.dueDate === dueIso && extB?.dueDate === dueIso, `U18 [round ${round}]: expired ext kept original dueDate on both Alice & Bob`);
             }, 'U18: Offline expenses+direct debts/offline-contact-delete (edit/settle-guard/3x-reloads/UNLOAD_BACKUP/Step-Up/flush) + 7d 4-kind expiry stable across 15s', {
               auth: alice,
               pinCode: '1357',
@@ -4696,10 +5047,16 @@ async function main() {
             await apiReq('/api/transactions/respond-online', 'POST', {
               responderUsername: bob.user.username, senderUsername: alice.user.username, actionType: 'CONFIRM', transactionId: mfEurId,
             }, { token: bob.token });
+            const mfIdemKey = `mf_idem_${uid}_${crypto.randomUUID()}`;
             const mfRes = await apiReq('/api/transactions/settle-multi-debt', 'POST', {
-              payerUsername: bob.user.username, recipientUsername: alice.user.username, paymentAmount: 18, paymentCurrency: 'USD', debtTransactionIds: [mfUsdId, mfEurId],
+              payerUsername: bob.user.username, recipientUsername: alice.user.username, paymentAmount: 18, paymentCurrency: 'USD', debtTransactionIds: [mfUsdId, mfEurId], idempotencyKey: mfIdemKey,
             }, { token: alice.token });
             assert(mfRes.status === 200 && mfRes.body?.settledTxIds?.length >= 2, `U19: multi-currency FIFO settled USD+EUR (${JSON.stringify(mfRes.body)})`);
+            // Immediate idempotent replay must return 200 with isIdempotentReplay=true without double settlement!
+            const mfReplay = await apiReq('/api/transactions/settle-multi-debt', 'POST', {
+              payerUsername: bob.user.username, recipientUsername: alice.user.username, paymentAmount: 18, paymentCurrency: 'USD', debtTransactionIds: [mfUsdId, mfEurId], idempotencyKey: mfIdemKey,
+            }, { token: alice.token });
+            assert(mfReplay.status === 200 && mfReplay.body?.isIdempotentReplay === true, `U19: settle-multi-debt idempotency replay expected 200 & isIdempotentReplay=true (got ${mfReplay.status}, ${JSON.stringify(mfReplay.body)})`);
 
             // 2d. Zero-decimal LBP minimum (1 LBP vs 0.5 LBP) in SettleConfirmModal + partial-repayment + settle-multi-debt
             const lbpId = `tx-${crypto.randomUUID()}`;
@@ -4944,15 +5301,17 @@ async function main() {
             // Bob:   5010 +100 -90 +18 -18 +1.12 -1.12 = 5020; owed=0, youOwe=0
             // Charlie: 20; youOwe=50
             await bobObj.page.waitForTimeout(1600);
-            await verifyDeepBatch15s(aliceObj.page, async () => {
+            await verifyDeepBatch15s(aliceObj.page, async (round) => {
               const [sA, sB, sC] = await Promise.all([restoreLedger(alice), restoreLedger(bob), restoreLedger(charlie)]);
               for (const id of [...dIds, fxFixId, fxFltId, dirFxFixId, dirFxFltId, mfUsdId, mfEurId, lbpId]) {
-                assert(sA.body.transactions.find((t) => t.id === id || t.originalTxId === id)?.settled === true, `U19 Alice: ${id} settled`);
-                assert(sB.body.transactions.find((t) => t.id === id || t.originalTxId === id)?.settled === true, `U19 Bob: ${id} settled`);
+                const mA = sA.body.transactions.filter((t) => (t.id === id || t.originalTxId === id) && t.subType !== 'SETTLEMENT');
+                const mB = sB.body.transactions.filter((t) => (t.id === id || t.originalTxId === id) && t.subType !== 'SETTLEMENT');
+                assert(mA.length === 1 && mA[0]?.settled === true, `U19 [round ${round}] Alice: ${id} single & settled (count=${mA.length})`);
+                assert(mB.length === 1 && mB[0]?.settled === true, `U19 [round ${round}] Bob: ${id} single & settled (count=${mB.length})`);
               }
-              assert(sA.body.transactions.find((t) => t.note === bilDatedExpNote)?.settled === true, 'U19: dated EXPENSE_REQ settled');
-              assert(sA.body.transactions.find((t) => t.note === bilDatedIncNote)?.settled === true, 'U19: dated INCOME_REQ collected');
-              assert(Math.abs(Number(sC.body.transactions.find((t) => t.id === chDebtId || t.originalTxId === chDebtId)?.remainingAmount) - 50) <= 0.01, 'U19: Charlie 50 USD debt untouched by blocked claims');
+              assert(sA.body.transactions.find((t) => t.note === bilDatedExpNote)?.settled === true, `U19 [round ${round}]: dated EXPENSE_REQ settled`);
+              assert(sA.body.transactions.find((t) => t.note === bilDatedIncNote)?.settled === true, `U19 [round ${round}]: dated INCOME_REQ collected`);
+              assert(Math.abs(Number(sC.body.transactions.find((t) => t.id === chDebtId || t.originalTxId === chDebtId)?.remainingAmount) - 50) <= 0.01, `U19 [round ${round}]: Charlie 50 USD debt untouched by blocked claims`);
             }, 'U19: Creditor direct settle + bilateral FIFO + cross-currency FX (claim & direct) + LBP zero-dec + dated bilateral + guards stable across 15s', {
               auth: alice,
               requiredTxIds: [...dIds, fxFixId, fxFltId, dirFxFixId, dirFxFltId, mfUsdId, mfEurId, lbpId, chDebtId],
@@ -5493,26 +5852,37 @@ async function main() {
             // - LocalWaiveU20: LocWaivePart (+30) + LocWaiveFull (0) => +30
             // - Dated direct EXPENSE: -dirEditExpUsd (EUR 10)
             // Header owed = 65 + 30 + 45 + 43 + 30 = 213; Header youOwe = 55 + dirEditExpUsd
-            await verifyDeepBatch15s(aliceObj.page, async () => {
+            await verifyDeepBatch15s(aliceObj.page, async (round) => {
               const [sA, sB, sC] = await Promise.all([restoreLedger(alice), restoreLedger(bob), restoreLedger(charlie)]);
-              assert(Math.abs(Number(sA.body.transactions.find((t) => t.id === preNegId)?.remainingAmount) - 65) <= 0.01, 'U20: PreNeg=65');
-              assert(Math.abs(Number(sA.body.transactions.find((t) => t.id === cntId)?.remainingAmount) - 23) <= 0.01, 'U20: Counter3=23');
-              assert(Math.abs(Number(sA.body.transactions.find((t) => t.id === chRedId)?.remainingAmount) - 20) <= 0.01, 'U20: RedBlock=20 untouched');
+              const pnA = sA.body.transactions.find((t) => t.id === preNegId);
+              const pnB = sB.body.transactions.find((t) => t.id === preNegId || t.originalTxId === preNegId);
+              assert(Math.abs(Number(pnA?.remainingAmount) - 65) <= 0.01 && Math.abs(Number(pnB?.remainingAmount) - 65) <= 0.01, `U20 [round ${round}]: PreNeg=65 both sides`);
+              assert(!pnA?.pendingAmountModification && !pnB?.pendingAmountModification, `U20 [round ${round}]: PreNeg no lingering pendingAmountModification`);
+              assert((pnA?.amountModificationHistory || []).length === (pnB?.amountModificationHistory || []).length, `U20 [round ${round}]: PreNeg mod history mismatch`);
+              assert(Math.abs(Number(sA.body.transactions.find((t) => t.id === cntId)?.remainingAmount) - 23) <= 0.01, `U20 [round ${round}]: Counter3=23`);
+              assert(Math.abs(Number(sA.body.transactions.find((t) => t.id === chRedId)?.remainingAmount) - 20) <= 0.01, `U20 [round ${round}]: RedBlock=20 untouched`);
               const pA = sA.body.transactions.find((t) => t.id === partId);
               const pB = sB.body.transactions.find((t) => t.id === partId || t.originalTxId === partId);
-              assert(Math.abs(Number(pA?.originalAmount) - 70) <= 0.01 && Math.abs(Number(pA?.remainingAmount) - 30) <= 0.01, 'U20 Alice: PartEdit=70 rem=30');
-              assert(Math.abs(Number(pB?.originalAmount) - 70) <= 0.01 && Math.abs(Number(pB?.remainingAmount) - 30) <= 0.01, 'U20 Bob: PartEdit=70 rem=30');
-              assert(Math.abs(Number(sB.body.transactions.find((t) => t.id === dExpModId || t.originalTxId === dExpModId)?.originalAmount) - 55) <= 0.01, 'U20: dated EXPENSE_REQ=55');
-              assert(Math.abs(Number(sB.body.transactions.find((t) => t.id === dIncModId || t.originalTxId === dIncModId)?.originalAmount) - 45) <= 0.01, 'U20: dated INCOME_REQ=45');
-              assert(sA.body.transactions.find((t) => t.id === wAId)?.settled === true && sB.body.transactions.find((t) => t.id === wAId || t.originalTxId === wAId)?.settled === true, 'U20: WaiveA settled both sides');
-              assert(sA.body.transactions.find((t) => t.id === wBId || t.originalTxId === wBId)?.settled === true && sB.body.transactions.find((t) => t.id === wBId)?.settled === true, 'U20: WaiveB settled both sides');
-              assert(sA.body.transactions.find((t) => t.id === borWaiveSrvId || t.originalTxId === borWaiveSrvId)?.settled === true && sB.body.transactions.find((t) => t.id === borWaiveSrvId || t.originalTxId === borWaiveSrvId)?.settled === true, 'U20: BORROW waiver settled both sides');
-              assert(sA.body.transactions.find((t) => t.id === datIncWaiveSrvId || t.originalTxId === datIncWaiveSrvId)?.settled === true && sB.body.transactions.find((t) => t.id === datIncWaiveSrvId || t.originalTxId === datIncWaiveSrvId)?.settled === true, 'U20: dated INCOME_REQ partial+full waiver settled both sides');
+              assert(Math.abs(Number(pA?.originalAmount) - 70) <= 0.01 && Math.abs(Number(pA?.remainingAmount) - 30) <= 0.01, `U20 [round ${round}] Alice: PartEdit=70 rem=30`);
+              assert(Math.abs(Number(pB?.originalAmount) - 70) <= 0.01 && Math.abs(Number(pB?.remainingAmount) - 30) <= 0.01, `U20 [round ${round}] Bob: PartEdit=70 rem=30`);
+              assert(!pA?.pendingAmountModification && !pB?.pendingAmountModification, `U20 [round ${round}]: PartEdit no lingering pendingAmountModification`);
+              assert((pA?.amountModificationHistory || []).length === (pB?.amountModificationHistory || []).length, `U20 [round ${round}]: PartEdit mod history mismatch`);
+              const rA = sA.body.transactions.find((t) => t.id === racePendId);
+              const rB = sB.body.transactions.find((t) => t.id === racePendId || t.originalTxId === racePendId);
+              if (rA || rB) {
+                assert(rA && rB && rA.status === rB.status && rA.status !== 'PENDING_APPROVAL', `U20 [round ${round}]: EditRespondRace split-brain A=${rA?.status} B=${rB?.status}`);
+              }
+              assert(Math.abs(Number(sB.body.transactions.find((t) => t.id === dExpModId || t.originalTxId === dExpModId)?.originalAmount) - 55) <= 0.01, `U20 [round ${round}]: dated EXPENSE_REQ=55`);
+              assert(Math.abs(Number(sB.body.transactions.find((t) => t.id === dIncModId || t.originalTxId === dIncModId)?.originalAmount) - 45) <= 0.01, `U20 [round ${round}]: dated INCOME_REQ=45`);
+              assert(sA.body.transactions.find((t) => t.id === wAId)?.settled === true && sB.body.transactions.find((t) => t.id === wAId || t.originalTxId === wAId)?.settled === true, `U20 [round ${round}]: WaiveA settled both sides`);
+              assert(sA.body.transactions.find((t) => t.id === wBId || t.originalTxId === wBId)?.settled === true && sB.body.transactions.find((t) => t.id === wBId)?.settled === true, `U20 [round ${round}]: WaiveB settled both sides`);
+              assert(sA.body.transactions.find((t) => t.id === borWaiveSrvId || t.originalTxId === borWaiveSrvId)?.settled === true && sB.body.transactions.find((t) => t.id === borWaiveSrvId || t.originalTxId === borWaiveSrvId)?.settled === true, `U20 [round ${round}]: BORROW waiver settled both sides`);
+              assert(sA.body.transactions.find((t) => t.id === datIncWaiveSrvId || t.originalTxId === datIncWaiveSrvId)?.settled === true && sB.body.transactions.find((t) => t.id === datIncWaiveSrvId || t.originalTxId === datIncWaiveSrvId)?.settled === true, `U20 [round ${round}]: dated INCOME_REQ partial+full waiver settled both sides`);
               const locPart = sA.body.transactions.find((t) => t.subType !== 'SETTLEMENT' && String(t.note || '').includes(`${uid}_LocWaivePart`));
-              assert(Math.abs(Number(locPart?.remainingAmount) - 30) <= 0.01, `U20: local partial waive=30 (got=${locPart?.remainingAmount})`);
+              assert(Math.abs(Number(locPart?.remainingAmount) - 30) <= 0.01, `U20 [round ${round}]: local partial waive=30 (got=${locPart?.remainingAmount})`);
               const locFull = sA.body.transactions.find((t) => t.subType !== 'SETTLEMENT' && String(t.note || '').includes(`${uid}_LocWaiveFull`));
-              assert(locFull?.settled === true, 'U20: local full waive settled');
-              assert(sA.body.transactions.find((t) => t.id === dirEditId)?.originalCurrency === 'EUR' && sA.body.transactions.find((t) => t.id === dirEditId)?.dueDate === newDueForDir, 'U20: direct currency & dueDate edited');
+              assert(locFull?.settled === true, `U20 [round ${round}]: local full waive settled`);
+              assert(sA.body.transactions.find((t) => t.id === dirEditId)?.originalCurrency === 'EUR' && sA.body.transactions.find((t) => t.id === dirEditId)?.dueDate === newDueForDir, `U20 [round ${round}]: direct currency & dueDate edited`);
             }, 'U20: Pre-accept negotiate, counter-rounds 3/24h, wallet blocks, partial-paid edit, dated mod, 3 pending edits/24h, race & waivers stable across 15s', {
               auth: alice,
               requiredTxIds: allAliceIds,
@@ -6221,13 +6591,19 @@ async function main() {
             await triggerAndWaitApi(aliceObj.page, '/api/transactions/settle-direct', () => lbM.getByRole('button', { name: 'تأكيد السداد' }).click());
             await lbM.waitFor({ state: 'hidden', timeout: 6000 }).catch(() => {});
 
-            // Archive LocFlowU22 then Restore from ArchiveView
+            // Archive LocFlowU22 then Restore from ArchiveView + 1-shot 502 HTML retry test on /api/sync/backup
             await clickDesktopTab(aliceObj.page, /الأشخاص والأرصدة/);
             await aliceObj.page.getByRole('button', { name: /جهات الاتصال/ }).first().click();
             const lfCard = aliceObj.page.locator('div.rounded-2xl').filter({ has: aliceObj.page.locator('h4', { hasText: 'LocFlowU22' }) }).first();
             await lfCard.waitFor({ state: 'visible', timeout: 8000 });
             await lfCard.click();
-            await triggerAndWaitApi(aliceObj.page, '/api/sync/backup', () => lfCard.getByRole('button', { name: 'أرشفة' }).click());
+            const injU22Arch = await injectOnceHtmlTransientError(aliceObj.page, aliceObj.controller, '/api/sync/backup', { status: 502 });
+            try {
+              await triggerAndWaitApi(aliceObj.page, '/api/sync/backup', () => lfCard.getByRole('button', { name: 'أرشفة' }).click());
+            } finally {
+              assert(injU22Arch.hits === 1, `U22: expected 1 injected 502 HTML hit on archive /api/sync/backup, got ${injU22Arch.hits}`);
+              await injU22Arch.cleanup();
+            }
             await clickDesktopTab(aliceObj.page, /الأرشيف/);
             await aliceObj.page.getByRole('button', { name: /جهات الاتصال/ }).first().click();
             const archRow = aliceObj.page.locator('div.rounded-3xl', { hasText: 'LocFlowU22' }).first();
@@ -6263,19 +6639,19 @@ async function main() {
             assert(lpSettle.status === 200 && lpSettle.body?.settledCount === 1, `U22: mode=LOCAL settle-direct succeeded (${lpSettle.status})`);
 
             const keep2Id = (await restoreLedger(alice)).body.transactions.find((t) => t.note === keep2Note).id;
-            await verifyDeepBatch15s(aliceObj.page, async () => {
+            await verifyDeepBatch15s(aliceObj.page, async (round) => {
               const s = await restoreLedger(alice);
               const txs = s.body?.transactions || [];
-              assert(!txs.some((t) => t.id === locPartExpId || t.id === locPartDebtId || String(t.note || '').includes(`${uid}_LocalPartitionOnly`)), 'U22: mode=LOCAL txs isolated from ONLINE ledger');
+              assert(!txs.some((t) => t.id === locPartExpId || t.id === locPartDebtId || String(t.note || '').includes(`${uid}_LocalPartitionOnly`)), `U22 [round ${round}]: mode=LOCAL txs isolated from ONLINE ledger`);
               const k2 = txs.find((t) => t.id === keep2Id);
-              assert(Math.abs(Number(k2?.originalAmount) - 55) <= 0.01 && Math.abs(Number(k2?.remainingAmount) - 40) <= 0.01, `U22: OffLocalU22 debt=55 rem=40 (got ${k2?.originalAmount}/${k2?.remainingAmount})`);
+              assert(Math.abs(Number(k2?.originalAmount) - 55) <= 0.01 && Math.abs(Number(k2?.remainingAmount) - 40) <= 0.01, `U22 [round ${round}]: OffLocalU22 debt=55 rem=40 (got ${k2?.originalAmount}/${k2?.remainingAmount})`);
               const restoredC = (s.body?.contacts || []).find((c) => c.name === 'LocFlowU22');
-              assert(restoredC && !restoredC.isArchived, 'U22: LocFlowU22 restored from archive');
+              assert(restoredC && !restoredC.isArchived, `U22 [round ${round}]: LocFlowU22 restored from archive`);
               const quarantineNow = await aliceObj.page.evaluate(async (uidVal) => {
                 const { storageService } = await import('/src/services/storageService.ts');
                 return storageService.getOfflineDirectQuarantine(uidVal);
               }, alice.user.id);
-              assert(quarantineNow.some((q) => q.transaction?.id === rejTxId), 'U22: offline quarantine persisted across reloads');
+              assert(quarantineNow.some((q) => q.transaction?.id === rejTxId), `U22 [round ${round}]: offline quarantine persisted across reloads`);
             }, 'U22: Offline REJECTED quarantine + wallet refund + full LOCAL lifecycle + server LOCAL partition isolation stable across 15s', {
               auth: alice,
               pinCode: '1357',
@@ -6293,6 +6669,539 @@ async function main() {
             });
           } finally {
             await aliceObj.context.close();
+          }
+        },
+      },
+
+      // =======================================================================
+      // UNIT 23: Two-Party Pending Conflict Races (Accept vs Cancel, Accept vs Reject, Edit-Pending vs Accept) -> 15s
+      // =======================================================================
+      {
+        id: 'U23',
+        name: 'U23: Two-party pending races (Accept vs Cancel, Accept vs Reject, Edit-Pending vs Accept) -> zero discrepancy both parties across 15s',
+        run: async () => {
+          const uid = nextUid('u23');
+          const alice = await registerVerifyAndLogin(`${uid}_a`, `${uid}_a@fairshare-test.org`, TEST_PASSWORD, 'Alice U23', `${uid}_d1`);
+          const bob = await registerVerifyAndLogin(`${uid}_b`, `${uid}_b@fairshare-test.org`, TEST_PASSWORD, 'Bob U23', `${uid}_d2`);
+          await makeFriends(alice, bob);
+          await seedWalletCash(alice, 5000);
+          await seedWalletCash(bob, 5000);
+
+          const aliceObj = await openAuthenticatedPage(browser, alice, `${uid}-a`);
+          const bobObj = await openAuthenticatedPage(browser, bob, `${uid}-b`);
+          const aliceTab2Obj = await openAuthenticatedPage(browser, alice, `${uid}-a-live`);
+          try {
+            const noteAC = `${uid}_AccVsCanc`;
+            const noteAR = `${uid}_AccVsRej`;
+            const noteEA = `${uid}_EditVsAcc`;
+            const idAC = `tx-${crypto.randomUUID()}`;
+            const idAR = `tx-${crypto.randomUUID()}`;
+            const idEA = `tx-${crypto.randomUUID()}`;
+
+            for (const [tid, n] of [
+              [idAC, noteAC],
+              [idAR, noteAR],
+              [idEA, noteEA],
+            ]) {
+              const cr = await apiReq('/api/transactions/create-online', 'POST', {
+                senderUserId: alice.user.id,
+                senderUsername: alice.user.username,
+                senderName: alice.user.name,
+                targetUsername: bob.user.username,
+                transaction: {
+                  id: tid,
+                  contactName: `@${bob.user.username}`,
+                  signedAmount: -40,
+                  originalAmount: 40,
+                  remainingAmount: 40,
+                  originalCurrency: 'USD',
+                  category: 'Loan & Repayment',
+                  flowType: 'YOU_PAID_THEM',
+                  mode: 'ONLINE',
+                  status: 'PENDING_APPROVAL',
+                  date: new Date().toISOString(),
+                  note: n,
+                },
+              }, { token: alice.token, bypassCooldown: true });
+              assert(cr.status === 200 || cr.status === 201, `U23: create ${n} failed (${cr.status})`);
+            }
+
+            aliceObj.controller.allowExpectedNetworkErrors = true;
+            bobObj.controller.allowExpectedNetworkErrors = true;
+
+            // Race 1: Bob CONFIRM vs Alice CANCEL
+            const race1 = await Promise.all([
+              apiReq('/api/transactions/respond-online', 'POST', {
+                responderUsername: bob.user.username,
+                senderUsername: alice.user.username,
+                actionType: 'CONFIRM',
+                transactionId: idAC,
+              }, { token: bob.token }),
+              apiReq('/api/transactions/respond-online', 'POST', {
+                responderUsername: alice.user.username,
+                senderUsername: alice.user.username,
+                actionType: 'CANCEL',
+                transactionId: idAC,
+              }, { token: alice.token }),
+            ]);
+            const r1Sorted = race1.map((r) => r.status).sort((a, b) => a - b);
+            assert(r1Sorted[0] === 200 && [400, 404, 409].includes(r1Sorted[1]), `U23 Race1 Confirm vs Cancel expected [200,400/404/409], got ${JSON.stringify(r1Sorted)}`);
+
+            // Race 2: Bob CONFIRM vs Bob REJECT
+            const race2 = await Promise.all([
+              apiReq('/api/transactions/respond-online', 'POST', {
+                responderUsername: bob.user.username,
+                senderUsername: alice.user.username,
+                actionType: 'CONFIRM',
+                transactionId: idAR,
+              }, { token: bob.token }),
+              apiReq('/api/transactions/respond-online', 'POST', {
+                responderUsername: bob.user.username,
+                senderUsername: alice.user.username,
+                actionType: 'REJECT',
+                transactionId: idAR,
+              }, { token: bob.token }),
+            ]);
+            const r2Sorted = race2.map((r) => r.status).sort((a, b) => a - b);
+            assert(r2Sorted[0] === 200 && [400, 404, 409].includes(r2Sorted[1]), `U23 Race2 Confirm vs Reject expected [200,400/404/409], got ${JSON.stringify(r2Sorted)}`);
+
+            // Race 3: Alice edit-pending (40 -> 55) vs Bob CONFIRM
+            const race3 = await Promise.all([
+              apiReq('/api/transactions/edit-pending', 'POST', {
+                senderUsername: alice.user.username,
+                transactionId: idEA,
+                updates: { originalAmount: 55, remainingAmount: 55, signedAmount: -55 },
+              }, { token: alice.token }),
+              apiReq('/api/transactions/respond-online', 'POST', {
+                responderUsername: bob.user.username,
+                senderUsername: alice.user.username,
+                actionType: 'CONFIRM',
+                transactionId: idEA,
+              }, { token: bob.token }),
+            ]);
+            const r3Sorted = race3.map((r) => r.status).sort((a, b) => a - b);
+            assert(r3Sorted[0] === 200 && [400, 404, 409].includes(r3Sorted[1]), `U23 Race3 Edit vs Confirm expected [200,400/404/409], got ${JSON.stringify(r3Sorted)}`);
+
+            // If edit-pending won Race 3 before CONFIRM arrived, Bob confirms the edited 55 USD pending tx cleanly
+            const preCheckA = await restoreLedger(alice);
+            const tEaMid = (preCheckA.body?.transactions || []).find((t) => t.id === idEA);
+            if (tEaMid?.status === 'PENDING_APPROVAL') {
+              const confEdited = await apiReq('/api/transactions/respond-online', 'POST', {
+                responderUsername: bob.user.username,
+                senderUsername: alice.user.username,
+                actionType: 'CONFIRM',
+                transactionId: idEA,
+              }, { token: bob.token });
+              assert(confEdited.status === 200, `U23: Bob follow-up confirm of edited pending tx failed (${confEdited.status})`);
+            }
+
+            aliceObj.controller.allowExpectedNetworkErrors = false;
+            bobObj.controller.allowExpectedNetworkErrors = false;
+
+            const [initA, initB] = await Promise.all([restoreLedger(alice), restoreLedger(bob)]);
+            const effRem = (t) => Number(t?.remainingAmount ?? t?.originalAmount);
+            const expectedOutcome = new Map();
+            const confirmedIds = [];
+            const absentIds = [];
+            const confirmedNotes = [];
+            const absentNotes = [];
+            let expOwedA = 0;
+            for (const [tid, n] of [
+              [idAC, noteAC],
+              [idAR, noteAR],
+              [idEA, noteEA],
+            ]) {
+              const tA = (initA.body?.transactions || []).find((t) => (t.id === tid || t.originalTxId === tid) && t.subType !== 'SETTLEMENT');
+              const tB = (initB.body?.transactions || []).find((t) => (t.id === tid || t.originalTxId === tid) && t.subType !== 'SETTLEMENT');
+              if (!tA && !tB) {
+                expectedOutcome.set(tid, { status: 'ABSENT', origAmt: 0, remAmt: null });
+                absentIds.push(tid);
+                absentNotes.push(n);
+              } else {
+                assert(Boolean(tA) && Boolean(tB), `U23 pre-15s split-brain on ${n}: A=${Boolean(tA)} B=${Boolean(tB)}`);
+                assert(tA.status === tB.status && (tA.status === 'CONFIRMED' || tA.status === 'REJECTED'), `U23 pre-15s ${n} status mismatch A=${tA.status} B=${tB.status}`);
+                assert(Math.abs(Number(tA.originalAmount) - Number(tB.originalAmount)) <= 0.01, `U23 pre-15s ${n} origAmt mismatch A=${tA.originalAmount} B=${tB.originalAmount}`);
+                const remVal = tA.status === 'CONFIRMED' ? effRem(tA) : null;
+                if (tA.status === 'CONFIRMED') {
+                  assert(Math.abs(effRem(tA) - effRem(tB)) <= 0.01, `U23 pre-15s ${n} remAmt mismatch A=${effRem(tA)} B=${effRem(tB)}`);
+                  confirmedIds.push(tid);
+                  confirmedNotes.push(n);
+                  expOwedA = round2(expOwedA + effRem(tA));
+                }
+                expectedOutcome.set(tid, { status: tA.status, origAmt: Number(tA.originalAmount), remAmt: remVal });
+              }
+            }
+
+            const expCashA = round2(5000 - expOwedA);
+            const expCashB = round2(5000 + expOwedA);
+            assert(Math.abs(Number(initA.body?.walletCash) - expCashA) <= 0.02, `U23 pre-15s Alice cash=${initA.body?.walletCash} vs ${expCashA}`);
+            assert(Math.abs(Number(initB.body?.walletCash) - expCashB) <= 0.02, `U23 pre-15s Bob cash=${initB.body?.walletCash} vs ${expCashB}`);
+
+            await bobObj.page.reload({ waitUntil: 'domcontentloaded' });
+            await waitForAuthenticatedShell(bobObj.page);
+            await aliceTab2Obj.page.reload({ waitUntil: 'domcontentloaded' });
+            await waitForAuthenticatedShell(aliceTab2Obj.page);
+            await aliceObj.page.waitForTimeout(400);
+
+            await verifyDeepBatch15s(aliceObj.page, async (round) => {
+              const [sA, sB] = await Promise.all([restoreLedger(alice), restoreLedger(bob)]);
+              for (const [tid, exp] of expectedOutcome.entries()) {
+                const mA = (sA.body?.transactions || []).filter((t) => (t.id === tid || t.originalTxId === tid) && t.subType !== 'SETTLEMENT');
+                const mB = (sB.body?.transactions || []).filter((t) => (t.id === tid || t.originalTxId === tid) && t.subType !== 'SETTLEMENT');
+                if (exp.status === 'ABSENT') {
+                  assert(mA.length === 0 && mB.length === 0, `U23 [round ${round}]: absent tx ${tid} resurrected (A=${mA.length}, B=${mB.length})`);
+                } else {
+                  assert(mA.length === 1 && mB.length === 1, `U23 [round ${round}]: tx ${tid} duplicate/missing (A=${mA.length}, B=${mB.length})`);
+                  assert(mA[0].status === exp.status && mB[0].status === exp.status, `U23 [round ${round}]: status drift on ${tid} A=${mA[0].status} B=${mB[0].status} vs ${exp.status}`);
+                  assert(Math.abs(Number(mA[0].originalAmount) - exp.origAmt) <= 0.01 && Math.abs(Number(mB[0].originalAmount) - exp.origAmt) <= 0.01, `U23 [round ${round}]: origAmt drift on ${tid}`);
+                  if (exp.status === 'CONFIRMED' && exp.remAmt !== null) {
+                    assert(Math.abs(effRem(mA[0]) - exp.remAmt) <= 0.01 && Math.abs(effRem(mB[0]) - exp.remAmt) <= 0.01, `U23 [round ${round}]: remAmt drift on ${tid} A=${effRem(mA[0])} B=${effRem(mB[0])} vs ${exp.remAmt}`);
+                  }
+                }
+              }
+              assert(Math.abs(Number(sA.body?.walletCash) - expCashA) <= 0.02 && Math.abs(Number(sB.body?.walletCash) - expCashB) <= 0.02, `U23 [round ${round}]: walletCash parity broken A=${sA.body?.walletCash} B=${sB.body?.walletCash}`);
+            }, 'U23: Two-party pending conflict races (Confirm vs Cancel/Reject/Edit) identical across both parties for 15s', {
+              auth: alice,
+              requiredTxIds: confirmedIds,
+              absentTxIds: absentIds,
+              requiredNotes: confirmedNotes,
+              absentNotes,
+              expectedWalletCash: expCashA,
+              expectedOwedToMe: expOwedA,
+              expectedYouOwe: 0,
+              expectedPeerBalances: [
+                { match: bob.user.username, altMatch: bob.user.name, tab: 'FRIENDS', expectedNet: expOwedA },
+              ],
+              staleBackupAttempt: { walletCash: 4999, transactions: [] },
+              counterparties: [
+                {
+                  auth: bob,
+                  page: bobObj.page,
+                  requiredTxIds: confirmedIds,
+                  absentTxIds: absentIds,
+                  requiredNotes: confirmedNotes,
+                  absentNotes,
+                  staleBackupAttempt: true,
+                  expectedWalletCash: expCashB,
+                  expectedOwedToMe: 0,
+                  expectedYouOwe: expOwedA,
+                  expectedPeerBalances: [
+                    { match: alice.user.username, altMatch: alice.user.name, tab: 'FRIENDS', expectedNet: -expOwedA },
+                  ],
+                },
+              ],
+              liveNoReloadPages: [
+                {
+                  page: aliceTab2Obj.page,
+                  requiredNotes: confirmedNotes,
+                  absentNotes,
+                  expectedWalletCash: expCashA,
+                  expectedOwedToMe: expOwedA,
+                  expectedYouOwe: 0,
+                  expectedPeerBalances: [
+                    { match: bob.user.username, altMatch: bob.user.name, tab: 'FRIENDS', expectedNet: expOwedA },
+                  ],
+                },
+              ],
+            });
+          } finally {
+            await aliceObj.context.close();
+            await bobObj.context.close();
+            await aliceTab2Obj.context.close();
+          }
+        },
+      },
+
+      // =======================================================================
+      // UNIT 24: Concurrent Double Modification, Accept-1st vs 2nd, Mutual Mod Race, Mod vs Waiver & Sequential UI Queue -> 15s
+      // =======================================================================
+      {
+        id: 'U24',
+        name: 'U24: Double modification races, Accept-1st vs 2nd, Mod vs Waiver, and Sequential UI Unified Queue -> 15s',
+        run: async () => {
+          const uid = nextUid('u24');
+          const alice = await registerVerifyAndLogin(`${uid}_a`, `${uid}_a@fairshare-test.org`, TEST_PASSWORD, 'Alice U24', `${uid}_d1`);
+          const bob = await registerVerifyAndLogin(`${uid}_b`, `${uid}_b@fairshare-test.org`, TEST_PASSWORD, 'Bob U24', `${uid}_d2`);
+          await makeFriends(alice, bob);
+          await seedWalletCash(alice, 5000);
+          await seedWalletCash(bob, 5000);
+
+          const aliceObj = await openAuthenticatedPage(browser, alice, `${uid}-a`);
+          const bobObj = await openAuthenticatedPage(browser, bob, `${uid}-b`);
+          try {
+            const effRem = (t) => Number(t?.remainingAmount ?? t?.originalAmount);
+            const dueIso = new Date(Date.now() + 7 * 86400000).toISOString();
+            const idDblMod = `tx-${crypto.randomUUID()}`;
+            const idMutMod = `tx-${crypto.randomUUID()}`;
+            const idModWaive = `tx-${crypto.randomUUID()}`;
+            const idUiQueue = `tx-${crypto.randomUUID()}`;
+
+            const noteDblMod = `${uid}_DblMod`;
+            const noteMutMod = `${uid}_MutMod`;
+            const noteModWaive = `${uid}_ModVsWaiveRace`;
+            const noteUiQueue = `${uid}_UiQueueTx`;
+
+            for (const [tid, n, amt, due] of [
+              [idDblMod, noteDblMod, 100, null],
+              [idMutMod, noteMutMod, 100, null],
+              [idModWaive, noteModWaive, 100, null],
+              [idUiQueue, noteUiQueue, 80, dueIso],
+            ]) {
+              await apiReq('/api/transactions/create-online', 'POST', {
+                senderUserId: alice.user.id,
+                senderUsername: alice.user.username,
+                senderName: alice.user.name,
+                targetUsername: bob.user.username,
+                transaction: {
+                  id: tid,
+                  contactName: `@${bob.user.username}`,
+                  signedAmount: -amt,
+                  originalAmount: amt,
+                  remainingAmount: amt,
+                  originalCurrency: 'USD',
+                  category: 'Loan & Repayment',
+                  flowType: 'YOU_PAID_THEM',
+                  mode: 'ONLINE',
+                  status: 'PENDING_APPROVAL',
+                  date: new Date().toISOString(),
+                  ...(due ? { dueDate: due } : {}),
+                  note: n,
+                },
+              }, { token: alice.token, bypassCooldown: true });
+              const cRes = await apiReq('/api/transactions/respond-online', 'POST', {
+                responderUsername: bob.user.username,
+                senderUsername: alice.user.username,
+                actionType: 'CONFIRM',
+                transactionId: tid,
+              }, { token: bob.token });
+              assert(cRes.status === 200, `U24: confirm ${n} failed (${cRes.status})`);
+            }
+
+            aliceObj.controller.allowExpectedNetworkErrors = true;
+            bobObj.controller.allowExpectedNetworkErrors = true;
+
+            // 1. Concurrent Double Modification proposals on idDblMod (120 from Alice vs 130 from Bob) -> only 1 wins!
+            const dblProp = await Promise.all([
+              apiReq('/api/transactions/modify-debt', 'POST', {
+                transactionId: idDblMod,
+                actionType: 'PROPOSE_OR_APPLY',
+                actorUsername: alice.user.username,
+                counterpartyUsername: bob.user.username,
+                newAmount: 120,
+                currency: 'USD',
+              }, { token: alice.token }),
+              apiReq('/api/transactions/modify-debt', 'POST', {
+                transactionId: idDblMod,
+                actionType: 'PROPOSE_OR_APPLY',
+                actorUsername: bob.user.username,
+                counterpartyUsername: alice.user.username,
+                newAmount: 130,
+                currency: 'USD',
+              }, { token: bob.token }),
+            ]);
+            const dblSorted = dblProp.map((r) => r.status).sort((a, b) => a - b);
+            assert(dblSorted[0] === 200 && [400, 409].includes(dblSorted[1]), `U24 DoubleMod PROPOSE race expected [200,400/409], got ${JSON.stringify(dblSorted)}`);
+
+            // Identify winner and race ACCEPT (by counterparty) vs a 2nd PROPOSE (140 by initiator)!
+            const midDblA = (await restoreLedger(alice)).body.transactions.find((t) => t.id === idDblMod);
+            assert(Boolean(midDblA?.pendingAmountModification), 'U24: expected winning pendingAmountModification on DblMod');
+            const winInitiator = midDblA.pendingAmountModification.requestedBy;
+            const winAccepterAuth = winInitiator === alice.user.username ? bob : alice;
+            const winInitiatorAuth = winInitiator === alice.user.username ? alice : bob;
+
+            const accVsSecond = await Promise.all([
+              apiReq('/api/transactions/modify-debt', 'POST', {
+                transactionId: idDblMod,
+                actionType: 'ACCEPT',
+                actorUsername: winAccepterAuth.user.username,
+                counterpartyUsername: winInitiatorAuth.user.username,
+                modId: midDblA.pendingAmountModification.modId,
+              }, { token: winAccepterAuth.token }),
+              apiReq('/api/transactions/modify-debt', 'POST', {
+                transactionId: idDblMod,
+                actionType: 'PROPOSE_OR_APPLY',
+                actorUsername: winInitiatorAuth.user.username,
+                counterpartyUsername: winAccepterAuth.user.username,
+                newAmount: 140,
+                currency: 'USD',
+              }, { token: winInitiatorAuth.token }),
+            ]);
+            const accSorted = accVsSecond.map((r) => r.status).sort((a, b) => a - b);
+            assert(accSorted[0] === 200 && [400, 409].includes(accSorted[1]), `U24 Accept-1st vs 2nd PROPOSE expected [200,400/409], got ${JSON.stringify(accSorted)}`);
+            // Ensure no unresolved pending mod remains on DblMod
+            const postDblA = (await restoreLedger(alice)).body.transactions.find((t) => t.id === idDblMod);
+            if (postDblA?.pendingAmountModification) {
+              const pBy = postDblA.pendingAmountModification.requestedBy;
+              const recAuth = pBy === alice.user.username ? bob : alice;
+              await apiReq('/api/transactions/modify-debt', 'POST', {
+                transactionId: idDblMod,
+                actionType: 'REJECT',
+                actorUsername: recAuth.user.username,
+                counterpartyUsername: pBy,
+                modId: postDblA.pendingAmountModification.modId,
+              }, { token: recAuth.token });
+            }
+
+            // 2. Mutual Modification Race (125 vs 85) -> 1 wins, then counterparty ACCEPTs it!
+            const mutRace = await Promise.all([
+              apiReq('/api/transactions/modify-debt', 'POST', {
+                transactionId: idMutMod,
+                actionType: 'PROPOSE_OR_APPLY',
+                actorUsername: alice.user.username,
+                counterpartyUsername: bob.user.username,
+                newAmount: 125,
+                currency: 'USD',
+              }, { token: alice.token }),
+              apiReq('/api/transactions/modify-debt', 'POST', {
+                transactionId: idMutMod,
+                actionType: 'PROPOSE_OR_APPLY',
+                actorUsername: bob.user.username,
+                counterpartyUsername: alice.user.username,
+                newAmount: 85,
+                currency: 'USD',
+              }, { token: bob.token }),
+            ]);
+            const mutSorted = mutRace.map((r) => r.status).sort((a, b) => a - b);
+            assert(mutSorted[0] === 200 && [400, 409].includes(mutSorted[1]), `U24 MutualMod race expected [200,400/409], got ${JSON.stringify(mutSorted)}`);
+            const midMut = (await restoreLedger(alice)).body.transactions.find((t) => t.id === idMutMod);
+            const mutRecAuth = midMut.pendingAmountModification.requestedBy === alice.user.username ? bob : alice;
+            const mutInit = midMut.pendingAmountModification.requestedBy;
+            const mutAcc = await apiReq('/api/transactions/modify-debt', 'POST', {
+              transactionId: idMutMod,
+              actionType: 'ACCEPT',
+              actorUsername: mutRecAuth.user.username,
+              counterpartyUsername: mutInit,
+              modId: midMut.pendingAmountModification.modId,
+            }, { token: mutRecAuth.token });
+            assert(mutAcc.status === 200, `U24: MutualMod accept failed (${mutAcc.status})`);
+
+            // 3. Mod vs Creditor Partial Waiver race (Bob PROPOSE_OR_APPLY 120 vs Alice partial-repayment isCreditorWaiver=true 30)
+            const modVsWaive = await Promise.all([
+              apiReq('/api/transactions/modify-debt', 'POST', {
+                transactionId: idModWaive,
+                actionType: 'PROPOSE_OR_APPLY',
+                actorUsername: bob.user.username,
+                counterpartyUsername: alice.user.username,
+                newAmount: 120,
+                currency: 'USD',
+              }, { token: bob.token }),
+              apiReq('/api/transactions/partial-repayment', 'POST', {
+                debtTransactionId: idModWaive,
+                actorUsername: alice.user.username,
+                payerUsername: bob.user.username,
+                recipientUsername: alice.user.username,
+                paymentAmount: 30,
+                paymentCurrency: 'USD',
+                currency: 'USD',
+                isCreditorWaiver: true,
+              }, { token: alice.token }),
+            ]);
+            assert(modVsWaive.some((r) => r.status === 200), `U24 ModVsWaive race expected at least one 200, got ${JSON.stringify(modVsWaive.map((r) => r.status))}`);
+
+            aliceObj.controller.allowExpectedNetworkErrors = false;
+            bobObj.controller.allowExpectedNetworkErrors = false;
+
+            // 4. Sequential UI Unified Queue: Alice waives 20 on UiQueueTx AND immediately extends dueDate (+أسبوع) via UI with 1-shot 502 HTML injected on waive!
+            await aliceObj.page.reload({ waitUntil: 'domcontentloaded' });
+            await waitForAuthenticatedShell(aliceObj.page);
+            const uqCard = await ensureFeedCardExpanded(aliceObj.page, noteUiQueue);
+            await uqCard.getByRole('button', { name: 'تنازل', exact: true }).click();
+            const uqWaiveModal = aliceObj.page.locator('div.fixed.inset-0').last();
+            await uqWaiveModal.locator('input[inputmode="decimal"], input[type="number"]').first().fill('20');
+            const injUq = await injectOnceHtmlTransientError(aliceObj.page, aliceObj.controller, '/api/transactions/partial-repayment', { status: 502 });
+            try {
+              await triggerAndWaitApi(aliceObj.page, '/api/transactions/partial-repayment', () => uqWaiveModal.getByRole('button', { name: 'تأكيد تخفيض الدين' }).click());
+              assert(injUq.hits === 1, `U24: expected 1 injected 502 HTML hit on UiQueueTx waive, got ${injUq.hits}`);
+            } finally {
+              await injUq.cleanup();
+            }
+            await uqWaiveModal.waitFor({ state: 'hidden', timeout: 6000 }).catch(() => {});
+
+            const uqCardExt = await ensureFeedCardExpanded(aliceObj.page, noteUiQueue);
+            await uqCardExt.getByRole('button', { name: 'تمديد المهلة', exact: true }).click();
+            const uqExtModal = aliceObj.page.locator('div.fixed.inset-0').last();
+            await uqExtModal.getByRole('button', { name: '+أسبوع', exact: true }).click();
+            await triggerAndWaitApi(aliceObj.page, '/api/transactions/extend-debt', () => uqExtModal.locator('button[type="submit"]').click());
+            await uqExtModal.waitFor({ state: 'hidden', timeout: 6000 }).catch(() => {});
+
+            // Clean up Bob's reload before baseline
+            await bobObj.page.reload({ waitUntil: 'domcontentloaded' });
+            await waitForAuthenticatedShell(bobObj.page);
+            await bobObj.page.waitForTimeout(400);
+
+            // Snapshot exact converged values for every tx across both Alice & Bob before 15s loop!
+            const [preA, preB] = await Promise.all([restoreLedger(alice), restoreLedger(bob)]);
+            const expectedById = new Map();
+            let expOwedA = 0;
+            const trackedIds = [idDblMod, idMutMod, idModWaive, idUiQueue];
+            for (const tid of trackedIds) {
+              const tA = (preA.body?.transactions || []).find((t) => (t.id === tid || t.originalTxId === tid) && t.subType !== 'SETTLEMENT');
+              const tB = (preB.body?.transactions || []).find((t) => (t.id === tid || t.originalTxId === tid) && t.subType !== 'SETTLEMENT');
+              assert(Boolean(tA) && Boolean(tB), `U24 pre-15s missing tx ${tid}`);
+              assert(Math.abs(Number(tA.originalAmount) - Number(tB.originalAmount)) <= 0.01, `U24 pre-15s origAmt mismatch on ${tid} A=${tA.originalAmount} B=${tB.originalAmount}`);
+              assert(Math.abs(effRem(tA) - effRem(tB)) <= 0.01, `U24 pre-15s remAmt mismatch on ${tid} A=${effRem(tA)} B=${effRem(tB)}`);
+              assert(Boolean(tA.pendingAmountModification) === Boolean(tB.pendingAmountModification), `U24 pre-15s pendingMod mismatch on ${tid}`);
+              assert((tA.amountModificationHistory || []).length === (tB.amountModificationHistory || []).length, `U24 pre-15s modHistory mismatch on ${tid}`);
+              assert((tA.dueDate || null) === (tB.dueDate || null), `U24 pre-15s dueDate mismatch on ${tid} A=${tA.dueDate} B=${tB.dueDate}`);
+              expectedById.set(tid, {
+                origAmt: Number(tA.originalAmount),
+                remAmt: effRem(tA),
+                dueDate: tA.dueDate || null,
+                hasPendingMod: Boolean(tA.pendingAmountModification),
+                histLen: (tA.amountModificationHistory || []).length,
+              });
+              expOwedA = round2(expOwedA + effRem(tA));
+            }
+            const uqSpec = expectedById.get(idUiQueue);
+            assert(Math.abs(uqSpec.origAmt - 80) <= 0.01 && Math.abs(uqSpec.remAmt - 60) <= 0.01 && uqSpec.dueDate && uqSpec.dueDate !== dueIso, `U24: UiQueueTx expected orig=80 rem=60 & extended dueDate (got orig=${uqSpec.origAmt} rem=${uqSpec.remAmt} due=${uqSpec.dueDate})`);
+
+            const expCashA = round2(Number(preA.body?.walletCash));
+            const expCashB = round2(Number(preB.body?.walletCash));
+            assert(Math.abs(expCashA + expCashB - 10000) <= 0.05, `U24: total money conservation failed A=${expCashA} B=${expCashB}`);
+
+            await verifyDeepBatch15s(aliceObj.page, async (round) => {
+              const [sA, sB] = await Promise.all([restoreLedger(alice), restoreLedger(bob)]);
+              for (const [tid, exp] of expectedById.entries()) {
+                const mA = (sA.body?.transactions || []).filter((t) => (t.id === tid || t.originalTxId === tid) && t.subType !== 'SETTLEMENT');
+                const mB = (sB.body?.transactions || []).filter((t) => (t.id === tid || t.originalTxId === tid) && t.subType !== 'SETTLEMENT');
+                assert(mA.length === 1 && mB.length === 1, `U24 [round ${round}]: tx ${tid} duplicate/missing A=${mA.length} B=${mB.length}`);
+                assert(Math.abs(Number(mA[0].originalAmount) - exp.origAmt) <= 0.01 && Math.abs(Number(mB[0].originalAmount) - exp.origAmt) <= 0.01, `U24 [round ${round}]: ${tid} origAmt drift A=${mA[0].originalAmount} B=${mB[0].originalAmount} vs ${exp.origAmt}`);
+                assert(Math.abs(effRem(mA[0]) - exp.remAmt) <= 0.01 && Math.abs(effRem(mB[0]) - exp.remAmt) <= 0.01, `U24 [round ${round}]: ${tid} remAmt drift A=${effRem(mA[0])} B=${effRem(mB[0])} vs ${exp.remAmt}`);
+                assert((mA[0].dueDate || null) === exp.dueDate && (mB[0].dueDate || null) === exp.dueDate, `U24 [round ${round}]: ${tid} dueDate drift`);
+                assert(Boolean(mA[0].pendingAmountModification) === exp.hasPendingMod && Boolean(mB[0].pendingAmountModification) === exp.hasPendingMod, `U24 [round ${round}]: ${tid} pendingMod drift`);
+                assert((mA[0].amountModificationHistory || []).length === exp.histLen && (mB[0].amountModificationHistory || []).length === exp.histLen, `U24 [round ${round}]: ${tid} modHistory drift`);
+              }
+              assert(Math.abs(Number(sA.body?.walletCash) - expCashA) <= 0.02 && Math.abs(Number(sB.body?.walletCash) - expCashB) <= 0.02, `U24 [round ${round}]: walletCash parity broken A=${sA.body?.walletCash} B=${sB.body?.walletCash}`);
+            }, 'U24: Double mod races, Accept-1st vs 2nd, Mod vs Waiver & sequential UI queue zero split-brain across 15s', {
+              auth: alice,
+              requiredTxIds: trackedIds,
+              requiredNotes: [noteDblMod, noteMutMod, noteModWaive, noteUiQueue],
+              expectedWalletCash: expCashA,
+              expectedOwedToMe: expOwedA,
+              expectedYouOwe: 0,
+              expectedPeerBalances: [
+                { match: bob.user.username, altMatch: bob.user.name, tab: 'FRIENDS', expectedNet: expOwedA },
+              ],
+              staleBackupAttempt: { walletCash: 4995, transactions: [] },
+              counterparties: [
+                {
+                  auth: bob,
+                  page: bobObj.page,
+                  requiredTxIds: trackedIds,
+                  requiredNotes: [noteDblMod, noteMutMod, noteModWaive, noteUiQueue],
+                  staleBackupAttempt: true,
+                  expectedWalletCash: expCashB,
+                  expectedOwedToMe: 0,
+                  expectedYouOwe: expOwedA,
+                  expectedPeerBalances: [
+                    { match: alice.user.username, altMatch: alice.user.name, tab: 'FRIENDS', expectedNet: -expOwedA },
+                  ],
+                },
+              ],
+            });
+          } finally {
+            await aliceObj.context.close();
+            await bobObj.context.close();
           }
         },
       },
