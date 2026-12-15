@@ -5507,14 +5507,25 @@ export const apiService = {
     userId?: string;
     notificationId?: string;
     markAll?: boolean;
-  }): Promise<{ success: boolean }> {
+  }): Promise<{
+    success: boolean;
+    offline?: boolean;
+    timeout?: boolean;
+    rateLimitExceeded?: boolean;
+    retryable?: boolean;
+    error?: string;
+  }> {
+    if (isOfflineNetworkFastFail()) {
+      const msg = getOfflineFastFailMessage();
+      return { success: false, offline: true, retryable: false, error: msg };
+    }
     const bodyStr = JSON.stringify(params);
     const maxAttempts = 2;
     for (let attempt = 0; attempt < maxAttempts; attempt++) {
       try {
         const res = await fetchWithInteractiveTimeout('/api/notifications/read', {
           method: 'POST',
-          headers: getAuthHeadersSnapshot(),
+          headers: getAuthHeadersSnapshot(undefined, params.userId),
           credentials: 'include',
           body: bodyStr,
         });
@@ -5523,16 +5534,46 @@ export const apiService = {
           await new Promise((r) => setTimeout(r, 320));
           continue;
         }
-        return { success: Boolean(res.ok && !isNonJson && data?.success) };
-      } catch {
+        if (!res.ok || isNonJson || !data?.success) {
+          const politeErr = getPoliteApiErrorMessage(
+            res.status,
+            data?.error || data?.message,
+            'تعذر تحديث حالة الإشعار على السيرفر، يرجى المحاولة مجدداً.',
+            'Unable to update notification status on the server, please try again.'
+          );
+          return {
+            success: false,
+            rateLimitExceeded: res.status === 429,
+            retryable: isTransientHttpOrPayloadError(res.status, data, isNonJson),
+            error: politeErr,
+          };
+        }
+        return { success: true };
+      } catch (err) {
+        if (isAbortTimeoutError(err) || isOfflineNetworkFastFail()) {
+          return buildInteractiveCatchFailure(
+            err,
+            'تعذر تحديث حالة الإشعار على السيرفر.',
+            'Unable to update notification status on the server.'
+          );
+        }
         if (attempt + 1 < maxAttempts) {
           await new Promise((r) => setTimeout(r, 320));
           continue;
         }
-        return { success: false };
+        return buildInteractiveCatchFailure(
+          err,
+          'تعذر تحديث حالة الإشعار على السيرفر، يرجى المحاولة مجدداً.',
+          'Unable to update notification status on the server, please try again.'
+        );
       }
     }
-    return { success: false };
+    return {
+      success: false,
+      error: getActiveAppLanguage() !== 'en'
+        ? 'تعذر تحديث حالة الإشعار على السيرفر.'
+        : 'Unable to update notification status on the server.',
+    };
   },
 
   /**
@@ -5543,14 +5584,25 @@ export const apiService = {
     userId?: string;
     notificationId?: string;
     clearAll?: boolean;
-  }): Promise<{ success: boolean }> {
+  }): Promise<{
+    success: boolean;
+    offline?: boolean;
+    timeout?: boolean;
+    rateLimitExceeded?: boolean;
+    retryable?: boolean;
+    error?: string;
+  }> {
+    if (isOfflineNetworkFastFail()) {
+      const msg = getOfflineFastFailMessage();
+      return { success: false, offline: true, retryable: false, error: msg };
+    }
     const bodyStr = JSON.stringify(params);
     const maxAttempts = 2;
     for (let attempt = 0; attempt < maxAttempts; attempt++) {
       try {
         const res = await fetchWithInteractiveTimeout('/api/notifications/delete', {
           method: 'POST',
-          headers: getAuthHeadersSnapshot(),
+          headers: getAuthHeadersSnapshot(undefined, params.userId),
           credentials: 'include',
           body: bodyStr,
         });
@@ -5559,16 +5611,46 @@ export const apiService = {
           await new Promise((r) => setTimeout(r, 320));
           continue;
         }
-        return { success: Boolean(res.ok && !isNonJson && data?.success) };
-      } catch {
+        if (!res.ok || isNonJson || !data?.success) {
+          const politeErr = getPoliteApiErrorMessage(
+            res.status,
+            data?.error || data?.message,
+            'تعذر حذف الإشعار من السيرفر، يرجى المحاولة مجدداً.',
+            'Unable to delete notification from the server, please try again.'
+          );
+          return {
+            success: false,
+            rateLimitExceeded: res.status === 429,
+            retryable: isTransientHttpOrPayloadError(res.status, data, isNonJson),
+            error: politeErr,
+          };
+        }
+        return { success: true };
+      } catch (err) {
+        if (isAbortTimeoutError(err) || isOfflineNetworkFastFail()) {
+          return buildInteractiveCatchFailure(
+            err,
+            'تعذر حذف الإشعار من السيرفر.',
+            'Unable to delete notification from the server.'
+          );
+        }
         if (attempt + 1 < maxAttempts) {
           await new Promise((r) => setTimeout(r, 320));
           continue;
         }
-        return { success: false };
+        return buildInteractiveCatchFailure(
+          err,
+          'تعذر حذف الإشعار من السيرفر، يرجى المحاولة مجدداً.',
+          'Unable to delete notification from the server, please try again.'
+        );
       }
     }
-    return { success: false };
+    return {
+      success: false,
+      error: getActiveAppLanguage() !== 'en'
+        ? 'تعذر حذف الإشعار من السيرفر.'
+        : 'Unable to delete notification from the server.',
+    };
   },
 
   /**

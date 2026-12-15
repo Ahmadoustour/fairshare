@@ -771,6 +771,88 @@ async function confirmVerificationModal(page, actionType = 'CONFIRM') {
   );
 }
 
+async function confirmCancelTransactionModal(page, opts = {}) {
+  const isEn = opts.lang === 'en';
+  const modal = page.locator('div[role="dialog"]').last();
+  await modal.waitFor({ state: 'visible', timeout: 8000 });
+  const expectedTitle = isEn ? 'Cancel Transaction' : 'إلغاء المعاملة';
+  const expectedCheckboxLabel = isEn
+    ? 'Are you sure you want to cancel and withdraw this request permanently?'
+    : 'هل أنت متأكد من إلغاء وسحب هذا الطلب نهائياً؟';
+  const expectedSpinText = isEn ? 'Checking & cancelling...' : 'جاري التحقق والإلغاء...';
+  const expectedCloseLabel = isEn ? 'Close' : 'إغلاق';
+
+  await modal.locator('h3', { hasText: expectedTitle }).first().waitFor({ state: 'visible', timeout: 5000 });
+  assert((await modal.locator('.animate-spin').count()) === 0, `CancelTransactionModal (${isEn ? 'EN' : 'AR'}): must not spin on open`);
+  const confirmBtn = modal.getByRole('button', { name: expectedTitle }).first();
+  const closeBtn = modal.getByRole('button', { name: expectedCloseLabel, exact: true }).last();
+  await confirmBtn.waitFor({ state: 'visible', timeout: 5000 });
+  await closeBtn.waitFor({ state: 'visible', timeout: 5000 });
+  assert(await confirmBtn.isDisabled(), `CancelTransactionModal (${isEn ? 'EN' : 'AR'}): confirm button must be disabled pre-checkbox`);
+  assert((await closeBtn.locator('.animate-spin').count()) === 0, `CancelTransactionModal (${isEn ? 'EN' : 'AR'}): Close button must not spin on open`);
+  assert(((await closeBtn.textContent()) || '').trim() === expectedCloseLabel, `CancelTransactionModal (${isEn ? 'EN' : 'AR'}): unexpected Close label`);
+  await modal.locator('label', { hasText: expectedCheckboxLabel }).first().waitFor({ state: 'visible', timeout: 5000 });
+
+  if (opts.closeOnly) {
+    await closeBtn.click();
+    await modal.waitFor({ state: 'hidden', timeout: 5000 });
+    return null;
+  }
+
+  const cb = modal.locator('input[type="checkbox"]').first();
+  if (!(await cb.isChecked())) {
+    await cb.check();
+  }
+  assert(await confirmBtn.isEnabled(), `CancelTransactionModal (${isEn ? 'EN' : 'AR'}): confirm button must enable after checkbox`);
+  assert((await modal.locator('.animate-spin').count()) === 0, `CancelTransactionModal (${isEn ? 'EN' : 'AR'}): no spinner before confirm click`);
+
+  let resp;
+  if (opts.verifyInFlightUi) {
+    let held = false;
+    let releaseHold;
+    const holdPromise = new Promise((res) => { releaseHold = res; });
+    const holdHandler = async (route) => {
+      if (!held && route.request().url().includes('/api/transactions/respond-online')) {
+        held = true;
+        await holdPromise;
+      }
+      await route.fallback().catch(() => {});
+    };
+    await page.route('**/api/transactions/respond-online*', holdHandler);
+    try {
+      const apiPromise = triggerAndWaitApi(
+        page,
+        '/api/transactions/respond-online',
+        () => confirmBtn.click(),
+        { anyStatus: opts.anyStatus, statuses: opts.statuses, timeout: opts.timeout }
+      );
+      const spinningBtn = modal.locator('button', { hasText: expectedSpinText }).first();
+      await spinningBtn.waitFor({ state: 'visible', timeout: 5000 });
+      assert((await spinningBtn.locator('.animate-spin').count()) === 1, `CancelTransactionModal (${isEn ? 'EN' : 'AR'}): confirm button must spin while cancelling`);
+      assert((await closeBtn.locator('.animate-spin').count()) === 0, `CancelTransactionModal (${isEn ? 'EN' : 'AR'}): Close button must stay static without spinner`);
+      assert(((await closeBtn.textContent()) || '').trim() === expectedCloseLabel, `CancelTransactionModal (${isEn ? 'EN' : 'AR'}): Close text must stay static while cancelling`);
+      assert(await closeBtn.isDisabled(), `CancelTransactionModal (${isEn ? 'EN' : 'AR'}): Close button should be disabled during submit`);
+      releaseHold();
+      resp = await apiPromise;
+    } finally {
+      if (releaseHold) releaseHold();
+      await page.unroute('**/api/transactions/respond-online*', holdHandler).catch(() => {});
+    }
+  } else {
+    resp = await triggerAndWaitApi(
+      page,
+      '/api/transactions/respond-online',
+      () => confirmBtn.click(),
+      { anyStatus: opts.anyStatus, statuses: opts.statuses, timeout: opts.timeout }
+    );
+  }
+
+  if (!opts.anyStatus) {
+    await modal.waitFor({ state: 'hidden', timeout: 8000 });
+  }
+  return resp;
+}
+
 async function getDisplayedHeaderBalances(page, ensureContactsTab = true) {
   const walletCard = page.locator('header div.rounded-2xl', { hasText: /محفظتك|الرصيد المتاح|المحفظة/ }).first();
   if (ensureContactsTab && (await walletCard.count()) === 0) {
@@ -2039,7 +2121,8 @@ async function main() {
             await clickDesktopTab(aliceObj.page, /سجل المعاملات/);
             const cancBannerA = aliceObj.page.locator('main div.rounded-2xl', { hasText: lockRollNote }).first();
             await cancBannerA.waitFor({ state: 'visible', timeout: 10000 });
-            await triggerAndWaitApi(aliceObj.page, '/api/transactions/respond-online', () => cancBannerA.getByRole('button', { name: 'إلغاء الطلب' }).click());
+            await cancBannerA.getByRole('button', { name: 'إلغاء الطلب' }).click();
+            await confirmCancelTransactionModal(aliceObj.page, { verifyInFlightUi: true });
             await bobObj.page.waitForFunction((n) => !(document.body?.textContent || '').includes(n) || !Array.from(document.querySelectorAll('main div.rounded-2xl')).some((el) => (el.textContent || '').includes(n) && (el.textContent || '').includes('قبول')), lockRollNote, { timeout: 10000 }).catch(() => {});
             await bobObj.page.reload({ waitUntil: 'domcontentloaded' });
             await waitForAuthenticatedShell(bobObj.page);
@@ -2427,19 +2510,42 @@ async function main() {
 
             await clickDesktopTab(bobObj.page, /سجل المعاملات/);
             await clickDesktopTab(aliceObj.page, /سجل المعاملات/);
+            // Assert CancelTransactionModal AR/EN labels, no-spin on open, disabled pre-checkbox, Close static without network call
+            {
+              const firstBannerAr = aliceObj.page.locator('main div.rounded-2xl', { hasText: specs[0].note }).first();
+              await firstBannerAr.waitFor({ state: 'visible', timeout: 8000 });
+              await firstBannerAr.getByRole('button', { name: 'إلغاء الطلب' }).click();
+              await confirmCancelTransactionModal(aliceObj.page, { lang: 'ar', closeOnly: true });
+
+              const langToggleBtn = aliceObj.page.locator('header button[title="Switch Language / تغيير اللغة"]').first();
+              await langToggleBtn.click();
+              const firstBannerEn = aliceObj.page.locator('main div.rounded-2xl', { hasText: specs[0].note }).first();
+              await firstBannerEn.waitFor({ state: 'visible', timeout: 8000 });
+              await firstBannerEn.getByRole('button', { name: 'Cancel Request' }).click();
+              await confirmCancelTransactionModal(aliceObj.page, { lang: 'en', closeOnly: true });
+              await langToggleBtn.click();
+            }
+
             for (let i = 0; i < specs.length; i++) {
               const sp = specs[i];
               const banner = aliceObj.page.locator('main div.rounded-2xl', { hasText: sp.note }).first();
               await banner.waitFor({ state: 'visible', timeout: 8000 });
-              const injU5a = i === 0 ? await injectOnceHtmlTransientError(aliceObj.page, aliceObj.controller, '/api/transactions/respond-online', { status: 502 }) : null;
-              try {
-                await triggerAndWaitApi(aliceObj.page, '/api/transactions/respond-online', () =>
-                  banner.getByRole('button', { name: 'إلغاء الطلب' }).click()
-                );
-              } finally {
-                if (injU5a) {
-                  assert(injU5a.hits === 1, `U5: expected 1 injected 502 HTML hit on respond-online CANCEL, got ${injU5a.hits}`);
-                  await injU5a.cleanup();
+              if (i === 1) {
+                const langToggleBtn = aliceObj.page.locator('header button[title="Switch Language / تغيير اللغة"]').first();
+                await langToggleBtn.click();
+                await banner.getByRole('button', { name: 'Cancel Request' }).click();
+                await confirmCancelTransactionModal(aliceObj.page, { lang: 'en', verifyInFlightUi: true });
+                await langToggleBtn.click();
+              } else {
+                const injU5a = i === 0 ? await injectOnceHtmlTransientError(aliceObj.page, aliceObj.controller, '/api/transactions/respond-online', { status: 502 }) : null;
+                try {
+                  await banner.getByRole('button', { name: 'إلغاء الطلب' }).click();
+                  await confirmCancelTransactionModal(aliceObj.page, { lang: 'ar', verifyInFlightUi: i === 2 });
+                } finally {
+                  if (injU5a) {
+                    assert(injU5a.hits === 1, `U5: expected 1 injected 502 HTML hit on respond-online CANCEL, got ${injU5a.hits}`);
+                    await injU5a.cleanup();
+                  }
                 }
               }
               await aliceObj.page.waitForTimeout(80);
@@ -2492,11 +2598,17 @@ async function main() {
             await crBanner.waitFor({ state: 'visible', timeout: 8000 });
             const injU5TwoShot = await injectMultiShotHtmlTransientError(aliceObj.page, aliceObj.controller, '/api/transactions/respond-online', { status: 503, maxHits: 2 });
             try {
-              await triggerAndWaitApi(aliceObj.page, '/api/transactions/respond-online', () => crBanner.getByRole('button', { name: 'إلغاء الطلب' }).click(), { anyStatus: true });
+              await crBanner.getByRole('button', { name: 'إلغاء الطلب' }).click();
+              await confirmCancelTransactionModal(aliceObj.page, { anyStatus: true });
               await assertPoliteToast(aliceObj.page, 'U5 cancel 2-shot 503 rollback', { injector: injU5TwoShot, expectedHits: 2 });
             } finally {
               assert(injU5TwoShot.hits === 2, `U5: expected 2 injected 503 HTML hits on CANCEL rollback, got ${injU5TwoShot.hits}`);
               await injU5TwoShot.cleanup();
+            }
+            const errCancelModal = aliceObj.page.locator('div[role="dialog"]').last();
+            if (await errCancelModal.isVisible().catch(() => false)) {
+              await errCancelModal.getByRole('button', { name: 'إغلاق', exact: true }).last().click();
+              await errCancelModal.waitFor({ state: 'hidden', timeout: 5000 });
             }
             await aliceObj.page.waitForTimeout(350);
             const afterCrRollA = await restoreLedger(alice);
@@ -2506,7 +2618,8 @@ async function main() {
             // Now cancel cleanly -> refund to 5000, then delete on both
             const crBannerRetry = aliceObj.page.locator('main div.rounded-2xl', { hasText: cancRollNote }).first();
             await crBannerRetry.waitFor({ state: 'visible', timeout: 8000 });
-            await triggerAndWaitApi(aliceObj.page, '/api/transactions/respond-online', () => crBannerRetry.getByRole('button', { name: 'إلغاء الطلب' }).click());
+            await crBannerRetry.getByRole('button', { name: 'إلغاء الطلب' }).click();
+            await confirmCancelTransactionModal(aliceObj.page);
             await bobObj.page.reload({ waitUntil: 'domcontentloaded' });
             await waitForAuthenticatedShell(bobObj.page);
             await deleteDirectTxUI(aliceObj.page, cancRollNote, true);
@@ -4020,9 +4133,8 @@ async function main() {
               if (step.outcome === 'CANCEL') {
                 const bCancClaim = bobObj.page.locator('main div.rounded-2xl', { has: bobObj.page.getByRole('button', { name: 'إلغاء الطلب' }) }).first();
                 await bCancClaim.waitFor({ state: 'visible', timeout: 8000 });
-                await triggerAndWaitApi(bobObj.page, '/api/transactions/respond-online', () =>
-                  bCancClaim.getByRole('button', { name: 'إلغاء الطلب' }).click()
-                );
+                await bCancClaim.getByRole('button', { name: 'إلغاء الطلب' }).click();
+                await confirmCancelTransactionModal(bobObj.page, { verifyInFlightUi: true });
               } else {
                 if (step.testRollback) {
                   const sBanFail = aliceObj.page.locator('main div.rounded-2xl', { hasText: new RegExp(`${bob.user.name}|${bob.user.username}`) }).filter({ hasText: 'طلب منك سداد الدين' }).filter({ hasText: step.amt }).first();
@@ -5126,7 +5238,8 @@ async function main() {
             await clickDesktopTab(aliceObj.page, /سجل المعاملات/);
             const blkCancBan = aliceObj.page.locator('main div.rounded-2xl', { hasText: blkUnfNote }).first();
             await blkCancBan.waitFor({ state: 'visible', timeout: 8000 });
-            await triggerAndWaitApi(aliceObj.page, '/api/transactions/respond-online', () => blkCancBan.getByRole('button', { name: 'إلغاء الطلب' }).click());
+            await blkCancBan.getByRole('button', { name: 'إلغاء الطلب' }).click();
+            await confirmCancelTransactionModal(aliceObj.page);
 
             // Unfriend Guard matrix on peers[2]: non-zero EUR debt, PENDING_MODIFICATION, PENDING_EXTENSION, PENDING_SETTLEMENT -> all blocked 400!
             const p2BlkId = `tx-${crypto.randomUUID()}`;
@@ -7242,9 +7355,8 @@ async function main() {
             assert(srv4thPend.status === 400 && srv4thPend.body?.pendingEditLimitReached, `U20: 4th pending edit rejected 400 (${srv4thPend.status})`);
             aliceObj.controller.allowExpectedNetworkErrors = false;
             // Cancel pending request -> refunds Alice 13 -> Alice back to 4832
-            await triggerAndWaitApi(aliceObj.page, '/api/transactions/respond-online', () =>
-              pb4.getByRole('button', { name: 'إلغاء الطلب' }).click()
-            );
+            await pb4.getByRole('button', { name: 'إلغاء الطلب' }).click();
+            await confirmCancelTransactionModal(aliceObj.page);
 
             // 5b. Concurrent 409 Conflict race between edit-pending and respond-online!
             const racePendId = `tx-${crypto.randomUUID()}`;
@@ -7642,9 +7754,8 @@ async function main() {
             await clickDesktopTab(bobObj.page, /سجل المعاملات/);
             const bobCanBan = bobObj.page.locator('main div.rounded-2xl', { hasText: revExpCanNote }).first();
             await bobCanBan.waitFor({ state: 'visible', timeout: 8000 });
-            await triggerAndWaitApi(bobObj.page, '/api/transactions/respond-online', () =>
-              bobCanBan.getByRole('button', { name: 'إلغاء الطلب' }).click()
-            );
+            await bobCanBan.getByRole('button', { name: 'إلغاء الطلب' }).click();
+            await confirmCancelTransactionModal(bobObj.page);
 
             // Alice reloads & accepts 3, rejects 2
             await aliceObj.page.reload({ waitUntil: 'domcontentloaded' });

@@ -13,6 +13,8 @@ import {
   CheckCircle2,
   XCircle,
   HeartHandshake,
+  Loader2,
+  AlertCircle,
 } from 'lucide-react';
 import { AppNotification, NotificationType } from '../types';
 import {
@@ -35,7 +37,7 @@ interface NotificationCenterModalProps {
   onRefreshNotifications: () => void;
   lang: Language;
   accountId?: string;
-  onOpenReminderModal?: (txId: string) => void;
+  onOpenReminderModal?: (txId: string) => void | Promise<void>;
   onOpenTransactionDetails?: (txId: string) => void;
   onOpenFriendRequests?: () => void;
 }
@@ -55,23 +57,92 @@ export const NotificationCenterModal: React.FC<NotificationCenterModalProps> = (
   type FilterCategory = 'ALL' | 'DEBT' | 'SECURITY' | 'TRANSACTIONS';
   const [filter, setFilter] = useState<FilterCategory>('ALL');
   const [showConfirmClear, setShowConfirmClear] = useState(false);
+  const [isMarkingAll, setIsMarkingAll] = useState(false);
+  const [isClearingAll, setIsClearingAll] = useState(false);
+  const [busyNotifIds, setBusyNotifIds] = useState<string[]>([]);
+  const [remindingNotifId, setRemindingNotifId] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
+
+  React.useEffect(() => {
+    if (!isOpen) return;
+    const handleEsc = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      if (isClearingAll || isMarkingAll || busyNotifIds.length > 0 || remindingNotifId) {
+        e.preventDefault();
+        e.stopPropagation();
+        return;
+      }
+      if (showConfirmClear) {
+        setShowConfirmClear(false);
+        return;
+      }
+      onClose();
+    };
+    window.addEventListener('keydown', handleEsc);
+    return () => window.removeEventListener('keydown', handleEsc);
+  }, [isOpen, showConfirmClear, isClearingAll, isMarkingAll, busyNotifIds.length, remindingNotifId, onClose]);
 
   if (!isOpen) return null;
 
-  const handleMarkAllRead = () => {
-    notificationService.markAllAsRead(accountId);
-    onRefreshNotifications();
-  };
+  const isGlobalBusy = isMarkingAll || isClearingAll || Boolean(remindingNotifId);
 
-  const handleClearAll = () => {
-    notificationService.clearAll(accountId);
-    onRefreshNotifications();
-  };
-
-  const handleItemClick = (n: AppNotification) => {
-    if (!n.read) {
-      notificationService.markAsRead(n.id, accountId);
+  const handleMarkAllRead = async () => {
+    if (isGlobalBusy) return;
+    setActionError(null);
+    setIsMarkingAll(true);
+    try {
+      const res = await notificationService.markAllAsReadAsync(accountId);
+      if (!res.ok) {
+        setActionError(
+          res.error ||
+            (isArabic ? 'تعذر تحديد الإشعارات كمقروءة على السيرفر' : 'Could not mark notifications as read on server')
+        );
+        return;
+      }
       onRefreshNotifications();
+    } finally {
+      setIsMarkingAll(false);
+    }
+  };
+
+  const handleClearAll = async () => {
+    if (isClearingAll || isMarkingAll) return;
+    setActionError(null);
+    setIsClearingAll(true);
+    try {
+      const res = await notificationService.clearAllAsync(accountId);
+      if (!res.ok) {
+        setActionError(
+          res.error ||
+            (isArabic ? 'تعذر مسح الإشعارات من السيرفر' : 'Could not clear notifications from server')
+        );
+        return;
+      }
+      setShowConfirmClear(false);
+      onRefreshNotifications();
+    } finally {
+      setIsClearingAll(false);
+    }
+  };
+
+  const handleItemClick = async (n: AppNotification) => {
+    if (isClearingAll || isMarkingAll || busyNotifIds.includes(n.id)) return;
+    setActionError(null);
+    if (!n.read) {
+      setBusyNotifIds((prev) => (prev.includes(n.id) ? prev : [...prev, n.id]));
+      try {
+        const res = await notificationService.markAsReadAsync(n.id, accountId);
+        if (!res.ok) {
+          setActionError(
+            res.error ||
+              (isArabic ? 'تعذر تحديث حالة الإشعار على السيرفر' : 'Could not update notification status on server')
+          );
+          return;
+        }
+        onRefreshNotifications();
+      } finally {
+        setBusyNotifIds((prev) => prev.filter((item) => item !== n.id));
+      }
     }
     if ((n.type === 'FRIEND_REQUEST_RECEIVED' || n.type === 'FRIEND_REQUEST_ACCEPTED') && onOpenFriendRequests) {
       onClose();
@@ -84,10 +155,24 @@ export const NotificationCenterModal: React.FC<NotificationCenterModalProps> = (
     }
   };
 
-  const handleDeleteItem = (e: React.MouseEvent, id: string) => {
+  const handleDeleteItem = async (e: React.MouseEvent, id: string) => {
     e.stopPropagation();
-    notificationService.deleteNotification(id, accountId);
-    onRefreshNotifications();
+    if (isClearingAll || isMarkingAll || busyNotifIds.includes(id)) return;
+    setActionError(null);
+    setBusyNotifIds((prev) => (prev.includes(id) ? prev : [...prev, id]));
+    try {
+      const res = await notificationService.deleteNotificationAsync(id, accountId);
+      if (!res.ok) {
+        setActionError(
+          res.error ||
+            (isArabic ? 'تعذر حذف الإشعار من السيرفر' : 'Could not delete notification from server')
+        );
+        return;
+      }
+      onRefreshNotifications();
+    } finally {
+      setBusyNotifIds((prev) => prev.filter((item) => item !== id));
+    }
   };
 
   const filtered = notifications.filter((n) => {
@@ -598,8 +683,9 @@ export const NotificationCenterModal: React.FC<NotificationCenterModalProps> = (
           </div>
           <button
             type="button"
+            disabled={isGlobalBusy || busyNotifIds.length > 0}
             onClick={onClose}
-            className="p-2 rounded-xl text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer"
+            className="p-2 rounded-xl text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
           >
             <X className="w-5 h-5" />
           </button>
@@ -658,19 +744,33 @@ export const NotificationCenterModal: React.FC<NotificationCenterModalProps> = (
             {unreadCount > 0 && (
               <button
                 type="button"
+                disabled={isGlobalBusy || busyNotifIds.length > 0}
                 onClick={handleMarkAllRead}
-                className="px-2.5 py-1 rounded-lg text-xs font-medium text-slate-600 dark:text-slate-400 hover:text-emerald-600 dark:hover:text-emerald-400 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors flex items-center gap-1 cursor-pointer"
+                className="px-2.5 py-1 rounded-lg text-xs font-medium text-slate-600 dark:text-slate-400 hover:text-emerald-600 dark:hover:text-emerald-400 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors flex items-center gap-1 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
                 title={isArabic ? 'تحديد الكل كمقروء' : 'Mark all as read'}
               >
-                <CheckCheck className="w-3.5 h-3.5" />
-                <span className="hidden sm:inline">{isArabic ? 'تحديد كمقروء' : 'Mark as read'}</span>
+                {isMarkingAll ? (
+                  <>
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    <span>{isArabic ? 'جاري التحديد...' : 'Updating...'}</span>
+                  </>
+                ) : (
+                  <>
+                    <CheckCheck className="w-3.5 h-3.5" />
+                    <span className="hidden sm:inline">{isArabic ? 'تحديد كمقروء' : 'Mark as read'}</span>
+                  </>
+                )}
               </button>
             )}
             {notifications.length > 0 && (
               <button
                 type="button"
-                onClick={() => setShowConfirmClear(true)}
-                className="p-1.5 text-slate-400 hover:text-rose-600 dark:hover:text-rose-400 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-lg transition-colors cursor-pointer"
+                disabled={isGlobalBusy || busyNotifIds.length > 0}
+                onClick={() => {
+                  setActionError(null);
+                  setShowConfirmClear(true);
+                }}
+                className="p-1.5 text-slate-400 hover:text-rose-600 dark:hover:text-rose-400 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-lg transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
                 title={isArabic ? 'مسح كل الإشعارات' : 'Clear all notifications'}
               >
                 <Trash2 className="w-3.5 h-3.5" />
@@ -679,11 +779,24 @@ export const NotificationCenterModal: React.FC<NotificationCenterModalProps> = (
           </div>
         </div>
 
+        {actionError && !showConfirmClear && (
+          <div className="mx-4 mt-3 p-2.5 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-700 dark:text-rose-300 text-xs font-semibold flex items-center gap-2 flex-shrink-0">
+            <AlertCircle className="w-4 h-4 flex-shrink-0" />
+            <span>{actionError}</span>
+          </div>
+        )}
+
         {/* Clear All Confirmation Modal */}
         {showConfirmClear && (
-          <div className="fixed inset-0 z-60 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs">
+          <div
+            className="fixed inset-0 z-60 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs"
+            onClick={() => {
+              if (!isClearingAll) setShowConfirmClear(false);
+            }}
+          >
             <div
               dir={isArabic ? 'rtl' : 'ltr'}
+              onClick={(e) => e.stopPropagation()}
               className="w-full max-w-sm p-6 rounded-3xl bg-white dark:bg-[#121622] border border-slate-200 dark:border-slate-800 shadow-2xl text-center space-y-4 animate-in fade-in zoom-in-95 duration-150"
             >
               <div className="w-12 h-12 rounded-2xl bg-rose-500/10 text-rose-500 flex items-center justify-center mx-auto">
@@ -699,23 +812,37 @@ export const NotificationCenterModal: React.FC<NotificationCenterModalProps> = (
                     : 'Are you sure you want to permanently clear all notifications?'}
                 </p>
               </div>
+              {actionError && (
+                <div className="p-2.5 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-700 dark:text-rose-300 text-xs font-semibold text-start flex items-center gap-1.5">
+                  <AlertCircle className="w-4 h-4 flex-shrink-0" />
+                  <span>{actionError}</span>
+                </div>
+              )}
               <div className="flex gap-2 pt-2">
                 <button
                   type="button"
-                  onClick={() => setShowConfirmClear(false)}
-                  className="flex-1 py-2.5 px-4 rounded-xl text-xs font-semibold bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700 transition-colors"
+                  disabled={isClearingAll}
+                  onClick={() => {
+                    if (!isClearingAll) setShowConfirmClear(false);
+                  }}
+                  className="flex-1 py-2.5 px-4 rounded-xl text-xs font-semibold bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700 transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
                 >
                   {isArabic ? 'إغلاق' : 'Close'}
                 </button>
                 <button
                   type="button"
-                  onClick={() => {
-                    setShowConfirmClear(false);
-                    handleClearAll();
-                  }}
-                  className="flex-1 py-2.5 px-4 rounded-xl text-xs font-semibold bg-rose-500 hover:bg-rose-600 text-white shadow-sm transition-colors"
+                  disabled={isClearingAll}
+                  onClick={handleClearAll}
+                  className="flex-1 py-2.5 px-4 rounded-xl text-xs font-semibold bg-rose-500 hover:bg-rose-600 text-white shadow-sm transition-colors cursor-pointer flex items-center justify-center gap-1.5 disabled:opacity-60 disabled:cursor-not-allowed"
                 >
-                  {isArabic ? 'نعم، مسح الكل' : 'Yes, Clear All'}
+                  {isClearingAll ? (
+                    <>
+                      <Loader2 className="w-3.5 h-3.5 animate-spin flex-shrink-0" />
+                      <span>{isArabic ? 'جاري المسح...' : 'Clearing...'}</span>
+                    </>
+                  ) : (
+                    <span>{isArabic ? 'نعم، مسح الكل' : 'Yes, Clear All'}</span>
+                  )}
                 </button>
               </div>
             </div>
@@ -741,11 +868,17 @@ export const NotificationCenterModal: React.FC<NotificationCenterModalProps> = (
           ) : (
             sortedFiltered.map((item) => {
               const localized = getLocalizedNotification(item, isArabic);
+              const isItemBusy = busyNotifIds.includes(item.id);
+              const isRemindingThis = remindingNotifId === item.id;
               return (
               <div
                 key={item.id}
                 onClick={() => handleItemClick(item)}
-                className={`p-3.5 rounded-2xl border transition-all cursor-pointer relative group ${
+                className={`p-3.5 rounded-2xl border transition-all relative group ${
+                  isItemBusy || isClearingAll || isMarkingAll
+                    ? 'opacity-70 cursor-wait'
+                    : 'cursor-pointer'
+                } ${
                   item.read
                     ? 'bg-white dark:bg-[#121721] border-slate-200/80 dark:border-slate-800/80 hover:border-slate-300 dark:hover:border-slate-700'
                     : 'bg-emerald-50/40 dark:bg-emerald-950/15 border-emerald-500/30 hover:border-emerald-500/50 shadow-xs'
@@ -761,9 +894,11 @@ export const NotificationCenterModal: React.FC<NotificationCenterModalProps> = (
                         <h5 className="text-xs font-bold text-slate-900 dark:text-white truncate">
                           {localized.title}
                         </h5>
-                        {!item.read && (
+                        {isItemBusy ? (
+                          <Loader2 className="w-3 h-3 animate-spin text-emerald-500 flex-shrink-0" />
+                        ) : !item.read ? (
                           <span className="w-2 h-2 rounded-full bg-emerald-500 flex-shrink-0 animate-pulse" />
-                        )}
+                        ) : null}
                       </div>
                       <p className="text-xs text-slate-600 dark:text-slate-300 mt-1 leading-relaxed break-words">
                         {localized.message}
@@ -776,11 +911,16 @@ export const NotificationCenterModal: React.FC<NotificationCenterModalProps> = (
 
                   <button
                     type="button"
+                    disabled={isItemBusy || isGlobalBusy}
                     onClick={(e) => handleDeleteItem(e, item.id)}
-                    className="p-1 text-slate-400 hover:text-rose-500 opacity-60 hover:opacity-100 transition-opacity"
+                    className="p-1 text-slate-400 hover:text-rose-500 opacity-60 hover:opacity-100 transition-opacity cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
                     title={isArabic ? 'حذف هذا الإشعار' : 'Delete this notification'}
                   >
-                    <Trash2 className="w-3.5 h-3.5" />
+                    {isItemBusy ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin text-rose-500" />
+                    ) : (
+                      <Trash2 className="w-3.5 h-3.5" />
+                    )}
                   </button>
                 </div>
 
@@ -793,12 +933,14 @@ export const NotificationCenterModal: React.FC<NotificationCenterModalProps> = (
                   <div className="mt-3 pt-2.5 border-t border-slate-200/60 dark:border-slate-800/60 flex items-center gap-2">
                     <button
                       type="button"
+                      disabled={isItemBusy || isGlobalBusy}
                       onClick={(e) => {
                         e.stopPropagation();
+                        if (isItemBusy || isGlobalBusy) return;
                         onClose();
                         onOpenTransactionDetails(item.transactionId!);
                       }}
-                      className="px-3 py-1.5 rounded-xl bg-blue-50 hover:bg-blue-100 text-blue-700 dark:bg-blue-500/10 dark:hover:bg-blue-500/20 dark:text-blue-300 border border-blue-200 dark:border-blue-500/30 font-bold text-xs flex items-center gap-1.5 transition-all cursor-pointer active:scale-95"
+                      className="px-3 py-1.5 rounded-xl bg-blue-50 hover:bg-blue-100 text-blue-700 dark:bg-blue-500/10 dark:hover:bg-blue-500/20 dark:text-blue-300 border border-blue-200 dark:border-blue-500/30 font-bold text-xs flex items-center gap-1.5 transition-all cursor-pointer active:scale-95 disabled:opacity-50 disabled:cursor-not-allowed"
                     >
                       <Clock className="w-3 h-3 flex-shrink-0" />
                       <span>{isArabic ? 'عرض في صفحة المعاملات 📋' : 'View in Transactions page 📋'}</span>
@@ -813,24 +955,42 @@ export const NotificationCenterModal: React.FC<NotificationCenterModalProps> = (
                     {isCreditorAlert && !item.meta?.isDirect && onOpenReminderModal ? (
                       <button
                         type="button"
-                        onClick={(e) => {
+                        disabled={isItemBusy || isGlobalBusy}
+                        onClick={async (e) => {
                           e.stopPropagation();
-                          onOpenReminderModal(item.transactionId!);
+                          if (isItemBusy || isGlobalBusy) return;
+                          setRemindingNotifId(item.id);
+                          try {
+                            await onOpenReminderModal(item.transactionId!);
+                          } finally {
+                            setRemindingNotifId(null);
+                          }
                         }}
-                        className="px-3 py-1.5 rounded-xl bg-amber-500 hover:bg-amber-600 text-white font-bold text-xs flex items-center gap-1.5 shadow-xs transition-all active:scale-95 cursor-pointer"
+                        className="px-3 py-1.5 rounded-xl bg-amber-500 hover:bg-amber-600 text-white font-bold text-xs flex items-center gap-1.5 shadow-xs transition-all active:scale-95 cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed"
                       >
-                        <Send className="w-3 h-3" />
-                        <span>{isArabic ? 'تذكير' : 'Remind'}</span>
+                        {isRemindingThis ? (
+                          <>
+                            <Loader2 className="w-3 h-3 animate-spin" />
+                            <span>{isArabic ? 'جاري الإرسال...' : 'Sending...'}</span>
+                          </>
+                        ) : (
+                          <>
+                            <Send className="w-3 h-3" />
+                            <span>{isArabic ? 'تذكير' : 'Remind'}</span>
+                          </>
+                        )}
                       </button>
                     ) : onOpenTransactionDetails ? (
                       <button
                         type="button"
+                        disabled={isItemBusy || isGlobalBusy}
                         onClick={(e) => {
                           e.stopPropagation();
+                          if (isItemBusy || isGlobalBusy) return;
                           onClose();
                           onOpenTransactionDetails(item.transactionId!);
                         }}
-                        className="px-3 py-1.5 rounded-xl bg-blue-600 hover:bg-blue-500 text-white font-bold text-xs flex items-center gap-1.5 shadow-xs transition-all active:scale-95 cursor-pointer"
+                        className="px-3 py-1.5 rounded-xl bg-blue-600 hover:bg-blue-500 text-white font-bold text-xs flex items-center gap-1.5 shadow-xs transition-all active:scale-95 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
                       >
                         <Clock className="w-3 h-3" />
                         <span>{isArabic ? 'عرض تفاصيل الدين والمهلة 📋' : 'View Debt Details & Due Date 📋'}</span>

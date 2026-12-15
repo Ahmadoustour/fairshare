@@ -15,6 +15,7 @@ import {
   CheckCircle2,
   XCircle,
   History,
+  Loader2,
 } from 'lucide-react';
 import { Contact, Transaction, CurrencyCode } from '../types';
 import { formatCurrencyValue, formatRawInCurrency, convertForTransaction } from '../utils/currencyRates';
@@ -43,8 +44,8 @@ interface ArchiveViewProps {
   transactions: Transaction[];
   currencyCode: CurrencyCode;
   lang: Language;
-  onRestoreContact: (contactId: string) => void;
-  onRestoreFormerFriend?: (formerPeerUserId: string, peerUsername?: string) => void;
+  onRestoreContact: (contactId: string) => void | boolean | { ok: boolean; error?: string } | Promise<void | boolean | { ok: boolean; error?: string }>;
+  onRestoreFormerFriend?: (formerPeerUserId: string, peerUsername?: string) => void | boolean | { ok: boolean; error?: string } | Promise<void | boolean | { ok: boolean; error?: string }>;
   currentUsername?: string;
   currentUserId?: string;
   initialExpandedGroupKey?: string | null;
@@ -85,6 +86,7 @@ export const ArchiveView: React.FC<ArchiveViewProps> = ({
   const [searchQuery, setSearchQuery] = useState('');
   const [expandedContactId, setExpandedContactId] = useState<string | null>(initialExpandedGroupKey);
   const [expandedTxId, setExpandedTxId] = useState<string | null>(initialExpandedTxId);
+  const [restoringKey, setRestoringKey] = useState<string | null>(null);
   const [viewCategory, setViewCategory] = useState<'FRIENDS' | 'CONTACTS'>(() => {
     try {
       const saved = localStorage.getItem('fairshare_archive_view_tab_v1');
@@ -1090,21 +1092,43 @@ export const ArchiveView: React.FC<ArchiveViewProps> = ({
                       </div>
                     </div>
                     <div className="flex items-center gap-2 flex-shrink-0">
-                      {canRestoreThisFormerFriend && (
-                        <button
-                          type="button"
-                          onClick={() => onRestoreFormerFriend?.(group.peerUserId!, group.peerKey)}
-                          className="px-2.5 sm:px-3 py-1.5 rounded-xl bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-600 dark:text-emerald-400 border border-emerald-500/30 font-bold text-xs flex items-center gap-1.5 transition-all cursor-pointer shadow-xs active:scale-95"
-                          title={
-                            isArabic
-                              ? 'استعادة ودمج السجل التاريخي مع نفس الصديق'
-                              : 'Restore & merge historical transactions with this active friend'
-                          }
-                        >
-                          <RotateCcw className="w-3.5 h-3.5 stroke-[2.2]" />
-                          <span>{isArabic ? 'استعادة' : 'Restore'}</span>
-                        </button>
-                      )}
+                      {canRestoreThisFormerFriend && (() => {
+                        const restoreId = `former:${group.peerUserId}`;
+                        const isRestoringThis = restoringKey === restoreId;
+                        return (
+                          <button
+                            type="button"
+                            disabled={isRestoringThis}
+                            onClick={async () => {
+                              if (restoringKey) return;
+                              setRestoringKey(restoreId);
+                              try {
+                                await onRestoreFormerFriend?.(group.peerUserId!, group.peerKey);
+                              } finally {
+                                setRestoringKey(null);
+                              }
+                            }}
+                            className="px-2.5 sm:px-3 py-1.5 rounded-xl bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-600 dark:text-emerald-400 border border-emerald-500/30 font-bold text-xs flex items-center gap-1.5 transition-all cursor-pointer shadow-xs active:scale-95 disabled:opacity-50 disabled:cursor-not-allowed"
+                            title={
+                              isArabic
+                                ? 'استعادة ودمج السجل التاريخي مع نفس الصديق'
+                                : 'Restore & merge historical transactions with this active friend'
+                            }
+                          >
+                            {isRestoringThis ? (
+                              <>
+                                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                <span>{isArabic ? 'جاري الاستعادة...' : 'Restoring...'}</span>
+                              </>
+                            ) : (
+                              <>
+                                <RotateCcw className="w-3.5 h-3.5 stroke-[2.2]" />
+                                <span>{isArabic ? 'استعادة' : 'Restore'}</span>
+                              </>
+                            )}
+                          </button>
+                        );
+                      })()}
                       <button
                         type="button"
                         onClick={() => setExpandedContactId(isGroupExpanded ? null : cardId)}
@@ -1245,15 +1269,39 @@ export const ArchiveView: React.FC<ArchiveViewProps> = ({
                       </div>
 
                       {/* Restore Button */}
-                      <button
-                        type="button"
-                        onClick={() => onRestoreContact(contact.id)}
-                        className="px-2.5 sm:px-3 py-1.5 rounded-xl bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-600 dark:text-emerald-400 border border-emerald-500/30 font-bold text-xs flex items-center gap-1.5 transition-all cursor-pointer shadow-xs active:scale-95"
-                        title={isArabic ? 'استعادة من الأرشيف' : 'Restore from Archive'}
-                      >
-                        <RotateCcw className="w-3.5 h-3.5 stroke-[2.2]" />
-                        <span>{isArabic ? 'استعادة' : 'Restore'}</span>
-                      </button>
+                      {(() => {
+                        const restoreId = `contact:${contact.id}`;
+                        const isRestoringThis = restoringKey === restoreId;
+                        return (
+                          <button
+                            type="button"
+                            disabled={isRestoringThis}
+                            onClick={async () => {
+                              if (restoringKey) return;
+                              setRestoringKey(restoreId);
+                              try {
+                                await onRestoreContact(contact.id);
+                              } finally {
+                                setRestoringKey(null);
+                              }
+                            }}
+                            className="px-2.5 sm:px-3 py-1.5 rounded-xl bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-600 dark:text-emerald-400 border border-emerald-500/30 font-bold text-xs flex items-center gap-1.5 transition-all cursor-pointer shadow-xs active:scale-95 disabled:opacity-50 disabled:cursor-not-allowed"
+                            title={isArabic ? 'استعادة من الأرشيف' : 'Restore from Archive'}
+                          >
+                            {isRestoringThis ? (
+                              <>
+                                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                <span>{isArabic ? 'جاري الاستعادة...' : 'Restoring...'}</span>
+                              </>
+                            ) : (
+                              <>
+                                <RotateCcw className="w-3.5 h-3.5 stroke-[2.2]" />
+                                <span>{isArabic ? 'استعادة' : 'Restore'}</span>
+                              </>
+                            )}
+                          </button>
+                        );
+                      })()}
 
                       {/* Expand/Collapse Toggle */}
                       <button

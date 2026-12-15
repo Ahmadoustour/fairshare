@@ -17,6 +17,7 @@ import {
   UserMinus,
   Scale,
   TrendingUp,
+  Loader2,
 } from 'lucide-react';
 import { Contact, Transaction, NetBalance, CurrencyCode } from '../types';
 import {
@@ -70,7 +71,7 @@ interface ContactCardListProps {
   onUpdateContact: (updatedContact: Contact) => void;
   onAddContact?: (newContact: { name: string; phone?: string; notes?: string; avatarColor?: string; avatarImage?: string }) => void;
   onOpenAddContactModal?: () => void;
-  onArchiveContact?: (id: string) => void;
+  onArchiveContact?: (id: string) => void | boolean | { ok: boolean; error?: string } | Promise<void | boolean | { ok: boolean; error?: string }>;
   onDeleteContact?: (id: string) => void | Promise<void | { ok: boolean; error?: string }>;
   onUnfriendPeer?: (contact: Contact) => Promise<{ success: boolean; error?: string; blockers?: any } | void> | void;
   onOpenFriendRequests?: () => void;
@@ -153,6 +154,24 @@ export const ContactCardList: React.FC<ContactCardListProps> = ({
   const [friendToUnfriend, setFriendToUnfriend] = useState<Contact | null>(null);
   const [unfriendSubmitting, setUnfriendSubmitting] = useState(false);
   const [unfriendError, setUnfriendError] = useState<string | null>(null);
+  const [archivingContactId, setArchivingContactId] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!friendToUnfriend) return;
+    const handleEsc = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        if (unfriendSubmitting) {
+          e.preventDefault();
+          e.stopPropagation();
+          return;
+        }
+        setFriendToUnfriend(null);
+        setUnfriendError(null);
+      }
+    };
+    window.addEventListener('keydown', handleEsc);
+    return () => window.removeEventListener('keydown', handleEsc);
+  }, [friendToUnfriend, unfriendSubmitting]);
 
   // Category view filter: 2 distinct tabs - Friends only vs Contacts only
   const [internalViewCategory, setInternalViewCategory] = useState<ContactsViewCategory>(() => {
@@ -830,20 +849,38 @@ export const ContactCardList: React.FC<ContactCardListProps> = ({
                             })()}
 
                           </div>
-                        ) : (
+                        ) : (() => {
+                          const isArchivingRow = archivingContactId === contact.id;
+                          return (
                           <div className="flex items-center gap-1.5">
                             {onArchiveContact && (
                               <button
                                 type="button"
-                                onClick={(e) => {
+                                disabled={isArchivingRow}
+                                onClick={async (e) => {
                                   e.stopPropagation();
-                                  onArchiveContact(contact.id);
+                                  if (archivingContactId) return;
+                                  setArchivingContactId(contact.id);
+                                  try {
+                                    await onArchiveContact(contact.id);
+                                  } finally {
+                                    setArchivingContactId(null);
+                                  }
                                 }}
-                                className="py-1 px-2.5 rounded-xl bg-amber-500/15 hover:bg-amber-500/25 text-amber-700 dark:text-amber-400 border border-amber-500/30 font-bold text-xs flex items-center gap-1 transition-all shadow-xs cursor-pointer active:scale-95"
+                                className="py-1 px-2.5 rounded-xl bg-amber-500/15 hover:bg-amber-500/25 text-amber-700 dark:text-amber-400 border border-amber-500/30 font-bold text-xs flex items-center gap-1 transition-all shadow-xs cursor-pointer active:scale-95 disabled:opacity-50 disabled:cursor-not-allowed"
                                 title={isArabic ? 'نقل الحساب المسوى إلى غرفة الأرشيف' : 'Move settled account to Archive Room'}
                               >
-                                <Archive className="w-3 h-3 stroke-[2.2]" />
-                                <span>{isArabic ? 'أرشفة' : 'Archive'}</span>
+                                {isArchivingRow ? (
+                                  <>
+                                    <Loader2 className="w-3 h-3 animate-spin" />
+                                    <span>{isArabic ? 'جاري الأرشفة...' : 'Archiving...'}</span>
+                                  </>
+                                ) : (
+                                  <>
+                                    <Archive className="w-3 h-3 stroke-[2.2]" />
+                                    <span>{isArabic ? 'أرشفة' : 'Archive'}</span>
+                                  </>
+                                )}
                               </button>
                             )}
                             {activeSyncMode === 'ONLINE' &&
@@ -866,12 +903,14 @@ export const ContactCardList: React.FC<ContactCardListProps> = ({
                               ) && (
                               <button
                                 type="button"
+                                disabled={isArchivingRow}
                                 onClick={(e) => {
                                   e.stopPropagation();
+                                  if (isArchivingRow) return;
                                   setUnfriendError(null);
                                   setFriendToUnfriend(contact);
                                 }}
-                                className="py-1 px-2.5 rounded-xl bg-rose-500/10 hover:bg-rose-500/20 text-rose-600 dark:text-rose-400 border border-rose-500/30 font-bold text-xs flex items-center gap-1 transition-all shadow-xs cursor-pointer active:scale-95"
+                                className="py-1 px-2.5 rounded-xl bg-rose-500/10 hover:bg-rose-500/20 text-rose-600 dark:text-rose-400 border border-rose-500/30 font-bold text-xs flex items-center gap-1 transition-all shadow-xs cursor-pointer active:scale-95 disabled:opacity-50 disabled:cursor-not-allowed"
                                 title={isArabic ? 'إلغاء الصداقة من الطرفين مع حفظ السجل التاريخي مقفلاً' : 'Mutual Unfriend while keeping locked history'}
                               >
                                 <UserMinus className="w-3 h-3 stroke-[2.2]" />
@@ -881,11 +920,13 @@ export const ContactCardList: React.FC<ContactCardListProps> = ({
                             {(activeSyncMode !== 'ONLINE' || isLocalContact(contact) || Boolean(contact.isOnlineLocal)) && onDeleteContact && (
                               <button
                                 type="button"
+                                disabled={isArchivingRow}
                                 onClick={(e) => {
                                   e.stopPropagation();
+                                  if (isArchivingRow) return;
                                   setContactToDelete(contact);
                                 }}
-                                className="py-1 px-2.5 rounded-xl bg-rose-500/10 hover:bg-rose-500/20 text-rose-600 dark:text-rose-400 border border-rose-500/30 font-bold text-xs flex items-center gap-1 transition-all shadow-xs cursor-pointer active:scale-95"
+                                className="py-1 px-2.5 rounded-xl bg-rose-500/10 hover:bg-rose-500/20 text-rose-600 dark:text-rose-400 border border-rose-500/30 font-bold text-xs flex items-center gap-1 transition-all shadow-xs cursor-pointer active:scale-95 disabled:opacity-50 disabled:cursor-not-allowed"
                                 title={isArabic ? 'حذف جهة الاتصال نهائياً' : 'Delete Contact Permanently'}
                               >
                                 <Trash2 className="w-3 h-3 stroke-[2.2]" />
@@ -893,7 +934,8 @@ export const ContactCardList: React.FC<ContactCardListProps> = ({
                               </button>
                             )}
                           </div>
-                        )}
+                          );
+                        })()}
                       </div>
                     </div>
 
@@ -1181,10 +1223,11 @@ export const ContactCardList: React.FC<ContactCardListProps> = ({
                 type="button"
                 disabled={unfriendSubmitting}
                 onClick={() => {
+                  if (unfriendSubmitting) return;
                   setFriendToUnfriend(null);
                   setUnfriendError(null);
                 }}
-                className="flex-1 py-2.5 px-4 rounded-xl text-xs font-semibold bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700 transition-colors cursor-pointer"
+                className="flex-1 py-2.5 px-4 rounded-xl text-xs font-semibold bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700 transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
               >
                 {isArabic ? 'إغلاق' : 'Close'}
               </button>
@@ -1192,7 +1235,7 @@ export const ContactCardList: React.FC<ContactCardListProps> = ({
                 type="button"
                 disabled={unfriendSubmitting}
                 onClick={async () => {
-                  if (!onUnfriendPeer || !friendToUnfriend) return;
+                  if (!onUnfriendPeer || !friendToUnfriend || unfriendSubmitting) return;
                   setUnfriendSubmitting(true);
                   setUnfriendError(null);
                   try {
@@ -1211,15 +1254,27 @@ export const ContactCardList: React.FC<ContactCardListProps> = ({
                       setFriendToUnfriend(null);
                       setUnfriendError(null);
                     }
+                  } catch (err: any) {
+                    setUnfriendError(
+                      err?.message ||
+                        (isArabic
+                          ? 'تعذر إلغاء الصداقة حالياً، يرجى المحاولة مجدداً'
+                          : 'Could not unfriend right now, please try again.')
+                    );
                   } finally {
                     setUnfriendSubmitting(false);
                   }
                 }}
-                className="flex-1 py-2.5 px-4 rounded-xl text-xs font-semibold bg-rose-600 hover:bg-rose-500 disabled:opacity-60 text-white shadow-sm transition-colors cursor-pointer"
+                className="flex-1 py-2.5 px-4 rounded-xl text-xs font-semibold bg-rose-600 hover:bg-rose-500 disabled:opacity-60 disabled:cursor-not-allowed text-white shadow-sm transition-colors cursor-pointer flex items-center justify-center gap-1.5"
               >
-                {unfriendSubmitting
-                  ? (isArabic ? 'جارٍ التنفيذ...' : 'Processing...')
-                  : (isArabic ? 'تأكيد إلغاء الصداقة' : 'Confirm Unfriend')}
+                {unfriendSubmitting ? (
+                  <>
+                    <Loader2 className="w-3.5 h-3.5 animate-spin flex-shrink-0" />
+                    <span>{isArabic ? 'جارٍ التنفيذ...' : 'Processing...'}</span>
+                  </>
+                ) : (
+                  <span>{isArabic ? 'تأكيد إلغاء الصداقة' : 'Confirm Unfriend'}</span>
+                )}
               </button>
             </div>
           </div>

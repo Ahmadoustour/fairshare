@@ -730,6 +730,30 @@ class NotificationService {
     this.dispatchUpdateEvent();
   }
 
+  async markAsReadAsync(id: string, accountId?: string): Promise<{ ok: boolean; error?: string }> {
+    const sessionUser = apiService.getCurrentSession()?.user;
+    if (sessionUser?.username && (!accountId || !sessionUser.id || accountId === sessionUser.id)) {
+      const res = await apiService.markServerNotificationRead({
+        username: sessionUser.username,
+        userId: sessionUser.id,
+        notificationId: id,
+      });
+      if (!res?.success) {
+        return { ok: false, error: res?.error };
+      }
+    }
+    const list = this.getNotifications(accountId);
+    const updated = list.map((n) => (n.id === id ? { ...n, read: true } : n));
+    try {
+      const storage = this.getStorage();
+      if (storage) {
+        storage.setItem(this.getStorageKey(accountId), JSON.stringify(updated));
+      }
+    } catch {}
+    this.dispatchUpdateEvent();
+    return { ok: true };
+  }
+
   markAllAsRead(accountId?: string): void {
     const list = this.getNotifications(accountId);
     const updated = list.map((n) => ({ ...n, read: true }));
@@ -748,6 +772,30 @@ class NotificationService {
       }).catch(() => {});
     }
     this.dispatchUpdateEvent();
+  }
+
+  async markAllAsReadAsync(accountId?: string): Promise<{ ok: boolean; error?: string }> {
+    const sessionUser = apiService.getCurrentSession()?.user;
+    if (sessionUser?.username && (!accountId || !sessionUser.id || accountId === sessionUser.id)) {
+      const res = await apiService.markServerNotificationRead({
+        username: sessionUser.username,
+        userId: sessionUser.id,
+        markAll: true,
+      });
+      if (!res?.success) {
+        return { ok: false, error: res?.error };
+      }
+    }
+    const list = this.getNotifications(accountId);
+    const updated = list.map((n) => ({ ...n, read: true }));
+    try {
+      const storage = this.getStorage();
+      if (storage) {
+        storage.setItem(this.getStorageKey(accountId), JSON.stringify(updated));
+      }
+    } catch {}
+    this.dispatchUpdateEvent();
+    return { ok: true };
   }
 
   deleteNotification(id: string, accountId?: string): void {
@@ -769,6 +817,31 @@ class NotificationService {
       }).catch(() => {});
     }
     this.dispatchUpdateEvent();
+  }
+
+  async deleteNotificationAsync(id: string, accountId?: string): Promise<{ ok: boolean; error?: string }> {
+    const sessionUser = apiService.getCurrentSession()?.user;
+    if (sessionUser?.username && (!accountId || !sessionUser.id || accountId === sessionUser.id)) {
+      const res = await apiService.deleteServerNotification({
+        username: sessionUser.username,
+        userId: sessionUser.id,
+        notificationId: id,
+      });
+      if (!res?.success) {
+        return { ok: false, error: res?.error };
+      }
+    }
+    this.markDeletedLocally([id], accountId);
+    const list = this.getNotifications(accountId);
+    const updated = list.filter((n) => n.id !== id);
+    try {
+      const storage = this.getStorage();
+      if (storage) {
+        storage.setItem(this.getStorageKey(accountId), JSON.stringify(updated));
+      }
+    } catch {}
+    this.dispatchUpdateEvent();
+    return { ok: true };
   }
 
   removeNotification(id: string, accountId?: string): void {
@@ -865,6 +938,32 @@ class NotificationService {
       }).catch(() => {});
     }
     this.dispatchUpdateEvent();
+  }
+
+  async clearAllAsync(accountId?: string): Promise<{ ok: boolean; error?: string }> {
+    const sessionUser = apiService.getCurrentSession()?.user;
+    if (sessionUser?.username && (!accountId || !sessionUser.id || accountId === sessionUser.id)) {
+      const res = await apiService.deleteServerNotification({
+        username: sessionUser.username,
+        userId: sessionUser.id,
+        clearAll: true,
+      });
+      if (!res?.success) {
+        return { ok: false, error: res?.error };
+      }
+    }
+    const existing = this.getNotifications(accountId);
+    if (existing.length > 0) {
+      this.markDeletedLocally(existing.map((n) => n.id), accountId);
+    }
+    try {
+      const storage = this.getStorage();
+      if (storage) {
+        storage.removeItem(this.getStorageKey(accountId));
+      }
+    } catch {}
+    this.dispatchUpdateEvent();
+    return { ok: true };
   }
 
   clearAccountNotifications(accountId: string): void {

@@ -2804,14 +2804,18 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                                   <Clock className="w-4 h-4 text-amber-600 dark:text-amber-400" />
                                   <span>{isArabic ? '⏳ طلب السداد قيد الانتظار' : '⏳ Settlement request pending'}</span>
                                 </div>
-                              ) : (
+                              ) : (() => {
+                                const rowInFlight = isTxInFlight(tx);
+                                return (
                                 <button
                                   type="button"
+                                  disabled={rowInFlight}
                                   onClick={(e) => {
                                     e.stopPropagation();
+                                    if (rowInFlight) return;
                                     onSettleSingleTransaction?.(tx);
                                   }}
-                                  className="w-full py-2 px-3.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs flex items-center justify-center gap-1.5 transition-all shadow-xs cursor-pointer"
+                                  className="w-full py-2 px-3.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs flex items-center justify-center gap-1.5 transition-all shadow-xs cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
                                 >
                                   <CheckCircle2 className="w-3.5 h-3.5 stroke-[2.5]" />
                                   <span>
@@ -2839,7 +2843,8 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                                     })()}
                                   </span>
                                 </button>
-                              )}
+                                );
+                              })()}
                             </div>
                           )}
 
@@ -2888,15 +2893,18 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                               );
                             }
 
+                            const rowInFlight = isTxInFlight(tx);
                             return (
                               <div className="pt-1">
                                 <button
                                   type="button"
+                                  disabled={rowInFlight}
                                   onClick={(e) => {
                                     e.stopPropagation();
+                                    if (rowInFlight) return;
                                     onOpenExtendModal?.(tx);
                                   }}
-                                  className="w-full py-2.5 px-3 rounded-xl bg-amber-500/10 hover:bg-amber-500/20 text-amber-700 dark:text-amber-300 border border-amber-500/30 font-bold text-xs flex items-center justify-center gap-1.5 transition-all cursor-pointer active:scale-95 shadow-xs"
+                                  className="w-full py-2.5 px-3 rounded-xl bg-amber-500/10 hover:bg-amber-500/20 text-amber-700 dark:text-amber-300 border border-amber-500/30 font-bold text-xs flex items-center justify-center gap-1.5 transition-all cursor-pointer active:scale-95 shadow-xs disabled:opacity-50 disabled:cursor-not-allowed"
                                 >
                                   <Calendar className="w-3.5 h-3.5" />
                                   <span>
@@ -2940,6 +2948,9 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                               return null;
                             }
 
+                            const rowInFlight = isTxInFlight(tx);
+                            const isRemindingSpin = rowInFlight && getTxInFlightAction(tx) === 'REMIND';
+
                             return (
                               <div className={`pt-1 grid gap-2 ${!isDirectTx ? 'grid-cols-2' : 'grid-cols-1'}`}>
                                 {/* Professional Repayment Reminder for Bilateral Friend Debts & Dated Income Requests */}
@@ -2954,10 +2965,10 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                                   return (
                                     <button
                                       type="button"
-                                      disabled={isReminderBlocked}
+                                      disabled={isReminderBlocked || rowInFlight}
                                       onClick={(e) => {
                                         e.stopPropagation();
-                                        if (!isReminderBlocked) {
+                                        if (!isReminderBlocked && !rowInFlight) {
                                           if (onDirectSendReminder) {
                                             onDirectSendReminder(tx);
                                           } else if (onOpenReminderModal) {
@@ -2973,13 +2984,24 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                                           : (isArabic ? 'إرسال تذكير بالسداد للمدين مباشرة بضغطة واحدة' : 'Send repayment reminder directly to debtor with one click')
                                       }
                                       className={`py-2 px-3 rounded-xl font-bold text-xs flex items-center justify-center gap-1.5 transition-colors shadow-xs transform-gpu select-none ${
-                                        isReminderBlocked
+                                        isRemindingSpin
+                                          ? 'bg-blue-500/20 text-blue-700 dark:text-blue-300 border border-blue-500/30 opacity-80 cursor-wait'
+                                          : isReminderBlocked || rowInFlight
                                           ? 'bg-slate-100 text-slate-400 dark:bg-zinc-800 dark:text-zinc-500 border border-slate-200 dark:border-zinc-700 opacity-60 cursor-not-allowed'
                                           : 'bg-blue-500/10 hover:bg-blue-500/20 text-blue-700 dark:text-blue-300 border border-blue-500/30 cursor-pointer active:scale-95'
                                       }`}
                                     >
-                                      <Bell className="w-3.5 h-3.5" />
-                                      <span>{isArabic ? 'تذكير' : 'Remind'}</span>
+                                      {isRemindingSpin ? (
+                                        <>
+                                          <Loader2 className="w-3.5 h-3.5 animate-spin flex-shrink-0" />
+                                          <span>{isArabic ? 'جاري الإرسال...' : 'Sending...'}</span>
+                                        </>
+                                      ) : (
+                                        <>
+                                          <Bell className="w-3.5 h-3.5" />
+                                          <span>{isArabic ? 'تذكير' : 'Remind'}</span>
+                                        </>
+                                      )}
                                     </button>
                                   );
                                 })()}
@@ -2987,11 +3009,13 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                                 {/* Creditor Unilateral Action: Forgive / Reduce (Bilateral Friend Debts, Local Direct Debts, & Dated Deferred Income) */}
                                 <button
                                   type="button"
+                                  disabled={rowInFlight}
                                   onClick={(e) => {
                                     e.stopPropagation();
+                                    if (rowInFlight) return;
                                     onOpenDebtReductionModal?.(tx);
                                   }}
-                                  className="py-2 px-3 rounded-xl bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-700 dark:text-emerald-300 border border-emerald-500/30 font-bold text-xs flex items-center justify-center gap-1.5 transition-all cursor-pointer active:scale-95 shadow-xs"
+                                  className="py-2 px-3 rounded-xl bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-700 dark:text-emerald-300 border border-emerald-500/30 font-bold text-xs flex items-center justify-center gap-1.5 transition-all cursor-pointer active:scale-95 shadow-xs disabled:opacity-50 disabled:cursor-not-allowed"
                                 >
                                   <HeartHandshake className="w-4 h-4 text-emerald-600 dark:text-emerald-400 stroke-[2.2]" />
                                   <span>
@@ -3058,6 +3082,8 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                               (isUnsettledDatedRequest && isDirectTx)
                             );
 
+                            const rowInFlight = isTxInFlight(tx);
+
                             if (canEditDirect) {
                               const isCardEditLimitReached = Boolean(
                                 (isSenderOfPending && getPendingEditCountInLast24Hours(tx) >= 3) ||
@@ -3069,14 +3095,14 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                                 <div className="pt-1 space-y-1.5">
                                   <button
                                     type="button"
-                                    disabled={isCardEditLimitReached}
+                                    disabled={isCardEditLimitReached || rowInFlight}
                                     onClick={(e) => {
                                       e.stopPropagation();
-                                      if (!isCardEditLimitReached) handleStartEditPending(tx);
+                                      if (!isCardEditLimitReached && !rowInFlight) handleStartEditPending(tx);
                                     }}
                                     title={isCardEditLimitReached ? getUnifiedLimitReachedMessage(isArabic) : undefined}
                                     className={`w-full py-2 px-3 rounded-xl font-bold text-xs flex items-center justify-center gap-1.5 transition-all ${
-                                      isCardEditLimitReached
+                                      isCardEditLimitReached || rowInFlight
                                         ? 'bg-slate-100 text-slate-400 dark:bg-zinc-800 dark:text-zinc-500 border border-slate-200 dark:border-zinc-700 opacity-60 cursor-not-allowed'
                                         : 'bg-blue-500/10 hover:bg-blue-500/20 text-blue-700 dark:text-blue-300 border border-blue-500/30 cursor-pointer active:scale-95'
                                     }`}
@@ -3119,10 +3145,10 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                               <div className="pt-1 space-y-1.5">
                                 <button
                                   type="button"
-                                  disabled={isMaxNegotiations}
+                                  disabled={isMaxNegotiations || rowInFlight}
                                   onClick={(e) => {
                                     e.stopPropagation();
-                                    if (isMaxNegotiations) return;
+                                    if (isMaxNegotiations || rowInFlight) return;
                                     if (onOpenNegotiateModal) {
                                       onOpenNegotiateModal(tx);
                                     } else {
@@ -3131,7 +3157,7 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                                   }}
                                   title={isMaxNegotiations ? getUnifiedLimitReachedMessage(isArabic) : undefined}
                                   className={`w-full py-2 px-3 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 transition-colors ${
-                                    isMaxNegotiations
+                                    isMaxNegotiations || rowInFlight
                                       ? 'bg-slate-100 text-slate-400 dark:bg-zinc-800 dark:text-zinc-500 border border-slate-200 dark:border-zinc-700 opacity-60 cursor-not-allowed'
                                       : 'bg-blue-500/10 hover:bg-blue-500/20 text-blue-700 dark:text-blue-300 border border-blue-500/30 cursor-pointer active:scale-95'
                                   }`}

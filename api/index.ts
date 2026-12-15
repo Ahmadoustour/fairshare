@@ -7307,12 +7307,33 @@ function cleanExpiredPendingRequestsInLedgers(
   };
 }
 
-async function pruneExpiredPendingRequestsForLedgers(
+function hasCanonicalTxMatchInSetServer(set: Set<string>, rawId?: string | null): boolean {
+  if (!rawId || !set || set.size === 0) return false;
+  const s = String(rawId).trim();
+  if (!s) return false;
+  if (set.has(s)) return true;
+  const stripped = s.replace(/^tx_mirror_/, '');
+  if (stripped && (set.has(stripped) || set.has(`tx_mirror_${stripped}`))) return true;
+  return false;
+}
+
+async function pruneExpiredPendingRequestsDetailedForLedgers(
   targetLedgers: Record<string, ServerLedgerEntry>,
   nowMs: number = Date.now()
-): Promise<boolean> {
+): Promise<{
+  pruned: boolean;
+  globalExpired: {
+    pendingTxIds: Set<string>;
+    settlementDebtIds: Set<string>;
+    settleTxIds: Set<string>;
+    modTxIds: Set<string>;
+    extTxIds: Set<string>;
+  };
+}> {
   const { anyChanged, dirtyEntries, globalExpired, expiredPrepaidRefunds } = cleanExpiredPendingRequestsInLedgers(targetLedgers, nowMs);
-  if (!anyChanged) return false;
+  if (!anyChanged) {
+    return { pruned: false, globalExpired };
+  }
   await saveLedgerKeys(dirtyEntries);
 
   for (const expRef of expiredPrepaidRefunds) {
@@ -7417,7 +7438,15 @@ async function pruneExpiredPendingRequestsForLedgers(
   }
 
   await pruneExpiredPendingNotificationsServer(globalExpired);
-  return true;
+  return { pruned: true, globalExpired };
+}
+
+async function pruneExpiredPendingRequestsForLedgers(
+  targetLedgers: Record<string, ServerLedgerEntry>,
+  nowMs: number = Date.now()
+): Promise<boolean> {
+  const res = await pruneExpiredPendingRequestsDetailedForLedgers(targetLedgers, nowMs);
+  return res.pruned;
 }
 
 const RESERVED_SYSTEM_USERNAMES = new Set([
@@ -26646,6 +26675,11 @@ app.post(['/api/transactions/respond-online', '/transactions/respond-online', '/
           respCloudLockAcquired = true;
         }
         let ledgers = await loadLedgersByTxOrUserKeys(cleanTxId, lockKeys, { requireCloud: true, scanAllRemoteCopies: true });
+        const expInitResp = await pruneExpiredPendingRequestsDetailedForLedgers(ledgers);
+        const respExpiredPendingIds = new Set<string>([
+          ...Array.from(expInitResp.globalExpired.pendingTxIds),
+          ...Array.from(expInitResp.globalExpired.settleTxIds),
+        ]);
         if (scopedRespCacheKey) {
           const persistedRespOp = findPersistedLedgerIdempotencyOp(ledgers, scopedRespCacheKey);
           if (persistedRespOp) {
@@ -26851,6 +26885,19 @@ app.post(['/api/transactions/respond-online', '/transactions/respond-online', '/
 
       if (closedRejCanCopy) {
         const authCopyClosed = findBestActorCopyForConflict(targetLedgers, closedRejCanCopy || primaryFound);
+        const wasCancelledByOwner = Boolean(
+          closedRejCanCopy?.canceledBy ||
+          closedRejCanCopy?.status === 'CANCELLED' ||
+          String(closedRejCanCopy?.rejectionReason || '').includes('ملغاة بواسطة صاحب المعاملة') ||
+          String(closedRejCanCopy?.rejectionReason || '').includes('Cancelled by transaction owner')
+        );
+        const closedConflictMsg = wasCancelledByOwner
+          ? (isArResp
+              ? 'ملغاة بواسطة صاحب المعاملة: تم إلغاء هذه المعاملة مسبقاً ولا يمكن إعادة تنفيذ الإجراء عليها (409 Conflict: Cancelled by transaction owner)'
+              : 'Cancelled by transaction owner: this transaction was already cancelled (409 Conflict)')
+          : (isArResp
+              ? 'تم إلغاء أو رفض هذه المعاملة مسبقاً ولا يمكن إعادة تنفيذ الإجراء عليها (409 Conflict: Transaction Already Rejected or Cancelled)'
+              : 'Transaction was already rejected or cancelled (409 Conflict: Transaction Already Rejected or Cancelled)');
         return {
           inspection,
           errorResponse: {
@@ -26859,7 +26906,7 @@ app.post(['/api/transactions/respond-online', '/transactions/respond-online', '/
               targetLedgers,
               authCopyClosed,
               responderUser || senderUser,
-              'تم إلغاء أو رفض هذه المعاملة مسبقاً ولا يمكن إعادة تنفيذ الإجراء عليها (409 Conflict: Transaction Already Rejected or Cancelled)'
+              closedConflictMsg
             ),
           },
         };
@@ -26925,10 +26972,13 @@ app.post(['/api/transactions/respond-online', '/transactions/respond-online', '/
     foundTargetTx = initialValidation.inspection.primaryFound;
 
     // Guard against nonexistent or cross-worker phantom transactions in race conditions
-    if (!foundTargetTx) {
+    if (!foundTargetTx && !hasCanonicalTxMatchInSetServer(respExpiredPendingIds, cleanTxId)) {
       // Re-scan ledgers one last time to ensure it's not a cross-ledger sync delay
       const freshLedgers = await loadLedgersByTxOrUserKeys(cleanTxId, lockKeys, { requireCloud: true, scanAllRemoteCopies: true });
       Object.assign(ledgers, freshLedgers);
+      const expFreshResp = await pruneExpiredPendingRequestsDetailedForLedgers(ledgers);
+      expFreshResp.globalExpired.pendingTxIds.forEach((id) => respExpiredPendingIds.add(id));
+      expFreshResp.globalExpired.settleTxIds.forEach((id) => respExpiredPendingIds.add(id));
       initialValidation = validateRespondTargetState(ledgers);
       if (initialValidation.errorResponse) {
         for (const a of respTxAliases) activeResolvingTransactions.delete(a);
@@ -26939,6 +26989,15 @@ app.post(['/api/transactions/respond-online', '/transactions/respond-online', '/
 
     if (!foundTargetTx) {
       for (const a of respTxAliases) activeResolvingTransactions.delete(a);
+      if (hasCanonicalTxMatchInSetServer(respExpiredPendingIds, cleanTxId)) {
+        return res.status(410).json({
+          success: false,
+          expired: true,
+          error: isArResp
+            ? 'انتهت صلاحية هذا الطلب المعلق (تجاوز 7 أيام) وتمت إزالته تلقائياً'
+            : 'This pending request has expired (exceeded 7 days) and was automatically removed',
+        });
+      }
       return res.status(404).json({ success: false, error: 'المعاملة غير موجودة بالسجل المالي' });
     }
 
@@ -27255,6 +27314,9 @@ app.post(['/api/transactions/respond-online', '/transactions/respond-online', '/
     );
     await getUsersByKeys(postLockPartyKeys);
     ledgers = await loadLedgersByTxOrUserKeys(cleanTxId, postLockPartyKeys, { requireCloud: true, scanAllRemoteCopies: true });
+    const expPostResp = await pruneExpiredPendingRequestsDetailedForLedgers(ledgers);
+    expPostResp.globalExpired.pendingTxIds.forEach((id) => respExpiredPendingIds.add(id));
+    expPostResp.globalExpired.settleTxIds.forEach((id) => respExpiredPendingIds.add(id));
     const refreshedUsers = getUsers();
     users = refreshedUsers;
     const effectiveSenderUser = refreshedUsers.find((u) => u.username.toLowerCase() === cleanSender) || senderUser;
@@ -27271,6 +27333,15 @@ app.post(['/api/transactions/respond-online', '/transactions/respond-online', '/
     foundTargetTx = postLockValidation.inspection.primaryFound || postLockValidation.inspection.closedRejCanCopy;
     if (!foundTargetTx) {
       for (const a of respTxAliases) activeResolvingTransactions.delete(a);
+      if (hasCanonicalTxMatchInSetServer(respExpiredPendingIds, cleanTxId)) {
+        return res.status(410).json({
+          success: false,
+          expired: true,
+          error: isArResp
+            ? 'انتهت صلاحية هذا الطلب المعلق (تجاوز 7 أيام) وتمت إزالته تلقائياً'
+            : 'This pending request has expired (exceeded 7 days) and was automatically removed',
+        });
+      }
       return res.status(404).json({ success: false, error: 'المعاملة غير موجودة بالسجل المالي' });
     }
     const postLockParticipantErr = validateParticipantAndHistory(foundTargetTx, postLockValidation.inspection.immutableHistoryCopy);
@@ -27603,7 +27674,7 @@ app.post(['/api/transactions/respond-online', '/transactions/respond-online', '/
               if (isCanceller) {
                 tx.canceledBy = cleanResponder;
                 tx.rejectedBy = cleanResponder;
-                tx.rejectionReason = safeReason || 'ملغاة بواسطة صاحب المعاملة';
+                tx.rejectionReason = safeReason || (isArResp ? 'ملغاة بواسطة صاحب المعاملة' : 'Cancelled by transaction owner');
               } else {
                 if (!tx.canceledBy && preservedExistingCanceledBy) {
                   tx.canceledBy = preservedExistingCanceledBy;
@@ -27905,7 +27976,7 @@ app.post(['/api/transactions/respond-online', '/transactions/respond-online', '/
               if (isCancelledBySender) {
                 tx.canceledBy = cleanResponder;
                 tx.rejectedBy = cleanResponder;
-                tx.rejectionReason = safeReason || 'ملغاة بواسطة صاحب المعاملة';
+                tx.rejectionReason = safeReason || (isArResp ? 'ملغاة بواسطة صاحب المعاملة' : 'Cancelled by transaction owner');
               } else {
                 if (!tx.canceledBy && preservedExistingCanceledBy) {
                   tx.canceledBy = preservedExistingCanceledBy;
@@ -28734,6 +28805,7 @@ app.post(['/api/transactions/extend-debt', '/transactions/extend-debt'], async (
         });
       }
     }
+    const extExpRes = await pruneExpiredPendingRequestsDetailedForLedgers(ledgers);
     const beforeSnap = snapshotLedgerEntries(ledgers);
 
     // 1. Locate transaction to validate state, participant ownership, and role
@@ -28775,6 +28847,15 @@ app.post(['/api/transactions/extend-debt', '/transactions/extend-debt'], async (
     }
 
     if (!matchedTargetTx) {
+      if (hasCanonicalTxMatchInSetServer(extExpRes.globalExpired.pendingTxIds, cleanTxId) || hasCanonicalTxMatchInSetServer(extExpRes.globalExpired.settleTxIds, cleanTxId)) {
+        return res.status(410).json({
+          success: false,
+          expired: true,
+          error: isAr
+            ? 'انتهت صلاحية هذه المعاملة المعلقة (تجاوزت 7 أيام) وتمت إزالتها تلقائياً'
+            : 'This pending transaction has expired (exceeded 7 days) and was automatically removed',
+        });
+      }
       return res.status(404).json({ success: false, error: 'المعاملة غير موجودة بالسجل المالي' });
     }
     const extRelock = requestRelock([
@@ -28952,6 +29033,19 @@ app.post(['/api/transactions/extend-debt', '/transactions/extend-debt'], async (
     }
 
     if ((actionType === 'ACCEPT' || actionType === 'REJECT' || actionType === 'CANCEL') && (!sharedPendingExt || sharedPendingExt.status !== 'PENDING')) {
+      if (
+        hasCanonicalTxMatchInSetServer(extExpRes.globalExpired.extTxIds, cleanTxId) ||
+        hasCanonicalTxMatchInSetServer(extExpRes.globalExpired.extTxIds, matchedTargetTx?.id) ||
+        hasCanonicalTxMatchInSetServer(extExpRes.globalExpired.extTxIds, matchedTargetTx?.originalTxId)
+      ) {
+        return res.status(410).json({
+          success: false,
+          expired: true,
+          error: isAr
+            ? 'انتهت صلاحية طلب التمديد المعلق (تجاوز 7 أيام) وتمت إزالته تلقائياً'
+            : 'Pending extension request has expired (exceeded 7 days) and was automatically removed',
+        });
+      }
       return res.status(400).json({
         success: false,
         error: 'لا يوجد طلب تمديد معلق لهذه المعاملة لاتخاذ قرار بشأنه',
@@ -29858,6 +29952,7 @@ app.post('/api/transactions/edit-pending', async (req, res) => {
           return res.status(persistedEditPend.status).json({ ...persistedEditPend.body, isIdempotentReplay: true });
         }
       }
+      const editPendExpRes = await pruneExpiredPendingRequestsDetailedForLedgers(ledgers);
       const beforeSnap = snapshotLedgerEntries(ledgers);
       let targetTx: any = null;
       let targetLedgerKey: string | undefined;
@@ -29912,6 +30007,15 @@ app.post('/api/transactions/edit-pending', async (req, res) => {
       }
 
       if (!targetTx) {
+        if (hasCanonicalTxMatchInSetServer(editPendExpRes.globalExpired.pendingTxIds, cleanTxId) || hasCanonicalTxMatchInSetServer(editPendExpRes.globalExpired.settleTxIds, cleanTxId)) {
+          return res.status(410).json({
+            success: false,
+            expired: true,
+            error: isArPendPre
+              ? 'انتهت صلاحية هذا الطلب المعلق (تجاوز 7 أيام) وتمت إزالته تلقائياً'
+              : 'This pending request has expired (exceeded 7 days) and was automatically removed',
+          });
+        }
         return res.status(404).json({ success: false, error: 'المعاملة غير موجودة' });
       }
       const editPendRelock = requestRelock(
@@ -33690,6 +33794,7 @@ app.post('/api/transactions/modify-debt', async (req, res) => {
         return res.status(persistedModDebt.status).json({ ...persistedModDebt.body, isIdempotentReplay: true });
       }
     }
+    const modExpRes = await pruneExpiredPendingRequestsDetailedForLedgers(ledgers);
     const beforeSnap = snapshotLedgerEntries(ledgers);
     const users = getUsers();
     const actorUser = users.find((u) => u.username?.toLowerCase() === cleanActor);
@@ -33755,6 +33860,15 @@ app.post('/api/transactions/modify-debt', async (req, res) => {
 
     const refTx = actorTx || fallbackTx;
     if (!refTx) {
+      if (hasCanonicalTxMatchInSetServer(modExpRes.globalExpired.pendingTxIds, cleanTxId)) {
+        return res.status(410).json({
+          success: false,
+          expired: true,
+          error: isArMod
+            ? 'انتهت صلاحية هذا الطلب المعلق (تجاوز 7 أيام) وتمت إزالته تلقائياً'
+            : 'This pending request has expired (exceeded 7 days) and was automatically removed',
+        });
+      }
       return res.status(404).json({ success: false, error: 'معاملة الدين غير موجودة بالسجل المالي' });
     }
     const modRelock = requestRelock([
@@ -34616,6 +34730,19 @@ app.post('/api/transactions/modify-debt', async (req, res) => {
       }
 
       if (!pendingMod || pendingMod.status !== 'PENDING') {
+        if (
+          hasCanonicalTxMatchInSetServer(modExpRes.globalExpired.modTxIds, cleanTxId) ||
+          hasCanonicalTxMatchInSetServer(modExpRes.globalExpired.modTxIds, refTx?.id) ||
+          hasCanonicalTxMatchInSetServer(modExpRes.globalExpired.modTxIds, refTx?.originalTxId)
+        ) {
+          return res.status(410).json({
+            success: false,
+            expired: true,
+            error: isArMod
+              ? 'انتهت صلاحية طلب تعديل المبلغ المعلق (تجاوز 7 أيام) وتمت إزالته تلقائياً'
+              : 'Pending amount modification request has expired (exceeded 7 days) and was automatically removed',
+          });
+        }
         return res.status(400).json({
           success: false,
           error: 'لا يوجد طلب تعديل مبلغ معلق لهذه المعاملة لاتخاذ قرار بشأنه',
@@ -35388,6 +35515,7 @@ app.post('/api/transactions/partial-repayment', async (req, res) => {
         return res.status(persistedPrHit.status).json({ ...persistedPrHit.body, isIdempotentReplay: true });
       }
     }
+    const prExpRes = await pruneExpiredPendingRequestsDetailedForLedgers(ledgers);
     const prAliasSet = new Set<string>([...prAliases, ...expandTxLockAliases(cleanPrTxId, ledgers)]);
     for (const a of prAliasSet) {
       if (!prAliases.includes(a)) {
@@ -35435,6 +35563,15 @@ app.post('/api/transactions/partial-repayment', async (req, res) => {
     }
 
     if (!debtTx) {
+      if (hasCanonicalTxMatchInSetServer(prExpRes.globalExpired.pendingTxIds, cleanPrTxId)) {
+        return res.status(410).json({
+          success: false,
+          expired: true,
+          error: isArPr
+            ? 'انتهت صلاحية هذا الطلب المعلق (تجاوز 7 أيام) وتمت إزالته تلقائياً'
+            : 'This pending request has expired (exceeded 7 days) and was automatically removed',
+        });
+      }
       return res.status(404).json({ success: false, error: 'معاملة الدين غير موجودة' });
     }
     const prExtraPartyKeys = [

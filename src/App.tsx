@@ -31,8 +31,6 @@ import {
   executeOptimisticMutationWithRollback,
   resolveAuthoritativeDirectCash,
   executeSequentialDirectTxDeletes,
-  applySurgicalEditRollback,
-  applySurgicalSettlementRollback,
   applySurgicalExtensionRollback,
   shouldBilateralTxKeepLocalFinalStatus,
 } from './utils/optimisticSync';
@@ -642,108 +640,6 @@ export default function App() {
         inFlightEditTxCountsRef.current.set(a, prev - 1);
       }
     }
-  };
-
-  const executeSurgicalEditRollback = (params: {
-    txAliases: Set<string>;
-    prevTxsById: Map<string, Transaction>;
-    walletCashDeltaApplied: number;
-    errMsg?: string;
-    fallbackErrMsg: string;
-  }) => {
-    const { txAliases, prevTxsById, walletCashDeltaApplied, errMsg, fallbackErrMsg } = params;
-    const latestTxs = transactionsRef.current || [];
-    const latestContacts = contactsRef.current || [];
-    const latestCash =
-      typeof currentWalletCashRef.current === 'number'
-        ? currentWalletCashRef.current
-        : (settingsRef.current.currentWalletCash ?? 0);
-    const walletCurr = (settingsRef.current.walletCurrency || 'USD') as CurrencyCode;
-    const surgical = applySurgicalEditRollback({
-      currentTxs: latestTxs,
-      txAliases,
-      prevTxsById,
-      currentContacts: latestContacts,
-      currentCash: latestCash,
-      walletCashDeltaApplied,
-      walletCurrency: walletCurr,
-      ownerUsername: authUserRef.current?.username,
-    });
-    const cleanRolledTxs = deduplicateLedgerTransactions(surgical.transactions, { skipClientExistingMerge: true });
-    const rolledContacts = recalculateContactBalances(surgical.contacts, cleanRolledTxs);
-    contactsRef.current = rolledContacts;
-    setContacts(rolledContacts);
-    storageService.saveContacts(rolledContacts, activeAccount.id, activeAccount.mode);
-    transactionsRef.current = cleanRolledTxs;
-    setTransactions(cleanRolledTxs);
-    storageService.saveTransactions(cleanRolledTxs, activeAccount.id, activeAccount.mode);
-    if (Math.abs(walletCashDeltaApplied) > 0.0001) {
-      currentWalletCashRef.current = surgical.walletCash;
-      lastLocalWalletCashMutationRef.current = Date.now();
-      const revertedSettings = { ...settingsRef.current, currentWalletCash: surgical.walletCash };
-      settingsRef.current = revertedSettings;
-      setSettings(revertedSettings);
-      storageService.saveSettings(revertedSettings, activeAccount.id, activeAccount.mode);
-      storageService.saveWalletCash(surgical.walletCash, activeAccount.id, activeAccount.mode);
-      apiService.updateSessionUser({ walletCash: surgical.walletCash });
-      if (authUserRef.current) {
-        saveRegisteredUser({ ...authUserRef.current, walletCash: surgical.walletCash });
-      }
-    }
-    showToast(translateServerMessage(errMsg || '', settingsRef.current.language) || fallbackErrMsg);
-  };
-
-  const executeSurgicalSettlementRollback = (params: {
-    txAliases: Set<string>;
-    prevTxsById: Map<string, Transaction>;
-    removeTxIds?: Set<string>;
-    walletCashDeltaApplied: number;
-    errMsg?: string;
-    fallbackErrMsg: string;
-  }) => {
-    const { txAliases, prevTxsById, removeTxIds, walletCashDeltaApplied, errMsg, fallbackErrMsg } = params;
-    const latestTxs = transactionsRef.current || [];
-    const latestContacts = contactsRef.current || [];
-    const latestCash =
-      typeof currentWalletCashRef.current === 'number'
-        ? currentWalletCashRef.current
-        : (settingsRef.current.currentWalletCash ?? 0);
-    const walletCurr = (settingsRef.current.walletCurrency || 'USD') as CurrencyCode;
-    const surgical = applySurgicalSettlementRollback({
-      currentTxs: latestTxs,
-      txAliases,
-      prevTxsById,
-      removeTxIds,
-      currentContacts: latestContacts,
-      currentCash: latestCash,
-      walletCashDeltaApplied,
-      walletCurrency: walletCurr,
-      ownerUsername: authUserRef.current?.username,
-    });
-    const cleanRolledTxs = deduplicateLedgerTransactions(surgical.transactions, { skipClientExistingMerge: true });
-    const rolledContacts = recalculateContactBalances(surgical.contacts, cleanRolledTxs);
-    contactsRef.current = rolledContacts;
-    setContacts(rolledContacts);
-    storageService.saveContacts(rolledContacts, activeAccount.id, activeAccount.mode);
-    transactionsRef.current = cleanRolledTxs;
-    setTransactions(cleanRolledTxs);
-    storageService.saveTransactions(cleanRolledTxs, activeAccount.id, activeAccount.mode);
-    let finalRevSettings = settingsRef.current;
-    if (Math.abs(walletCashDeltaApplied) > 0.0001) {
-      currentWalletCashRef.current = surgical.walletCash;
-      lastLocalWalletCashMutationRef.current = Date.now();
-      finalRevSettings = { ...settingsRef.current, currentWalletCash: surgical.walletCash };
-      settingsRef.current = finalRevSettings;
-      setSettings(finalRevSettings);
-      storageService.saveSettings(finalRevSettings, activeAccount.id, activeAccount.mode);
-      storageService.saveWalletCash(surgical.walletCash, activeAccount.id, activeAccount.mode);
-      if (activeAccount.mode === 'ONLINE' && authUserRef.current) {
-        apiService.updateSessionUser({ walletCash: surgical.walletCash });
-        saveRegisteredUser({ ...authUserRef.current, walletCash: surgical.walletCash });
-      }
-    }
-    syncCurrentLedgerRef.current(rolledContacts, cleanRolledTxs, surgical.walletCash, finalRevSettings);
-    showToast(translateServerMessage(errMsg || '', settingsRef.current.language) || fallbackErrMsg);
   };
 
   const executeSurgicalExtensionRollback = (params: {
@@ -5128,6 +5024,140 @@ export default function App() {
   };
   syncCurrentLedgerRef.current = syncCurrentLedger;
 
+  const confirmLedgerSyncWithServer = async (
+    candidateContacts: Contact[],
+    candidateTransactions: Transaction[],
+    fallbackErrAr: string,
+    fallbackErrEn: string
+  ): Promise<{ ok: boolean; error?: string }> => {
+    const effectiveAuthUser = authUserRef.current || apiService.getCurrentSession()?.user || authUser;
+    const targetAccId = activeAccountIdRef.current || activeAccountRef.current?.id || activeAccount.id;
+    const targetAccMode = activeAccountRef.current?.mode || activeAccount.mode || 'ONLINE';
+
+    if (
+      targetAccMode !== 'ONLINE' ||
+      !effectiveAuthUser ||
+      !targetAccId ||
+      deletedAccountIdsRef.current.has(effectiveAuthUser.id) ||
+      deletedAccountIdsRef.current.has(targetAccId)
+    ) {
+      return { ok: true };
+    }
+
+    if (!initialRestoreCompletedRef.current) {
+      const initErr = isArabic
+        ? '⏳ جاري استعادة البيانات، يرجى المحاولة بعد لحظات'
+        : '⏳ Data restore in progress, please try again shortly';
+      showToast(initErr);
+      return { ok: false, error: initErr };
+    }
+
+    const effectiveContacts = (candidateContacts || []).filter((c) => isContactOnline(c));
+    const queuedOfflineOutboxIds = effectiveAuthUser?.id
+      ? new Set(
+          storageService
+            .getOfflineDirectOutbox(effectiveAuthUser.id)
+            .map((q) => String(q?.transaction?.id || '').trim())
+            .filter(Boolean)
+        )
+      : new Set<string>();
+    const effectiveTransactions = (candidateTransactions || []).filter(
+      (tx) => isTransactionOnline(tx) && !tx.offlinePendingSync && !queuedOfflineOutboxIds.has(String(tx.id || '').trim())
+    );
+    const effectiveSettings = settingsRef.current;
+    const effectiveCash =
+      typeof currentWalletCashRef.current === 'number'
+        ? currentWalletCashRef.current
+        : (effectiveSettings.currentWalletCash ?? 0);
+
+    const coalescedDeferred = deferredAutoBackupRef.current;
+    const mutEpoch = activeAccountEpochRef.current;
+    const allDeletedTxs = Array.from(
+      new Set([
+        ...(coalescedDeferred?.deletedTransactionIds || []),
+        ...Array.from(deletedTxIdsRef.current),
+        ...storageService.getGlobalDeletedTransactionKeys(targetAccId, targetAccMode),
+        ...storageService.getDeletedTransactionKeys(targetAccId, targetAccMode),
+      ])
+    );
+    const activeContactIds = new Set(
+      effectiveContacts.map((c) => String(c?.id || '').trim().toLowerCase()).filter(Boolean)
+    );
+    const activeContactNames = new Set(
+      effectiveContacts.map((c) => String(c?.name || '').trim().toLowerCase().replace(/^@+/, '')).filter(Boolean)
+    );
+    const explicitDelContacts = new Set(
+      (coalescedDeferred?.deletedContactIds || [])
+        .map((id) => String(id || '').trim().toLowerCase().replace(/^@+/, ''))
+        .filter(Boolean)
+    );
+    const allDeletedContacts = Array.from(
+      new Set([
+        ...(coalescedDeferred?.deletedContactIds || []),
+        ...storageService.getDeletedContactKeys(targetAccId, targetAccMode),
+      ])
+    ).filter((k) => {
+      const cleanK = String(k || '').trim().toLowerCase().replace(/^@+/, '');
+      if (!cleanK) return false;
+      if (explicitDelContacts.has(cleanK)) return true;
+      return !activeContactIds.has(cleanK) && !activeContactNames.has(cleanK);
+    });
+
+    const backupPayload = {
+      userId: effectiveAuthUser.id,
+      accountId: targetAccId,
+      mode: targetAccMode,
+      contacts: effectiveContacts,
+      transactions: effectiveTransactions,
+      walletCash: effectiveCash,
+      hasManualBaseCash: Boolean(effectiveSettings.hasManualBaseCash),
+      deletedTransactionIds: allDeletedTxs,
+      deletedContactIds: allDeletedContacts,
+      currency: (effectiveSettings.currency || 'USD') as CurrencyCode,
+      walletCurrency: (effectiveSettings.walletCurrency || 'USD') as CurrencyCode,
+      secondaryCurrency: (effectiveSettings.secondaryCurrency || 'LBP') as CurrencyCode,
+    };
+
+    inFlightMutationsRef.current += 1;
+    mutationCooldownUntilRef.current = Date.now() + 2500;
+    try {
+      const res = await runTrackedMutation(apiService.backupLedger(backupPayload));
+      if (
+        mutEpoch !== activeAccountEpochRef.current ||
+        deletingAccountIdsRef.current.has(effectiveAuthUser.id) ||
+        deletedAccountIdsRef.current.has(effectiveAuthUser.id)
+      ) {
+        return { ok: false };
+      }
+      if (res && (res.accountDeleted || res.sessionRevoked || res.forceLogout)) {
+        forcedLogoutHandlerRef.current(res.error, effectiveAuthUser.id);
+        return { ok: false, error: res.error };
+      }
+      if (!res || res.success === false) {
+        const errMsg = formatServerOrOfflineError(res, fallbackErrAr, fallbackErrEn);
+        showToast(errMsg);
+        return { ok: false, error: errMsg };
+      }
+      deferredAutoBackupRef.current = null;
+      if (typeof res.walletCash === 'number' && !isNaN(res.walletCash)) {
+        recordAppliedServerWalletCash(res);
+      }
+      return { ok: true };
+    } catch (err: any) {
+      if (mutEpoch !== activeAccountEpochRef.current) {
+        return { ok: false };
+      }
+      const errMsg = formatServerOrOfflineError(err, fallbackErrAr, fallbackErrEn);
+      showToast(errMsg);
+      return { ok: false, error: errMsg };
+    } finally {
+      if (mutEpoch === activeAccountEpochRef.current) {
+        inFlightMutationsRef.current = Math.max(0, inFlightMutationsRef.current - 1);
+        mutationCooldownUntilRef.current = Date.now() + 1800;
+      }
+    }
+  };
+
   const syncUserAccounts = (updatedAccounts: UserAccount[], overrideUserId?: string) => {
     const refAuthId = authUserRef.current?.id || authUser?.id;
     const effectiveUserId = overrideUserId || refAuthId || activeAccountRef.current?.id || activeAccount.id || 'acc_default';
@@ -5149,7 +5179,12 @@ export default function App() {
   const handleAddTransaction = async (
     txData: Omit<Transaction, 'id'>,
     newContactName?: string
-  ): Promise<boolean> => {
+  ): Promise<{ ok: boolean; error?: string }> => {
+    const failAddTx = (msg: string): { ok: boolean; error: string } => {
+      showToast(msg);
+      return { ok: false, error: msg };
+    };
+
     const isOnline = activeAccount.mode === 'ONLINE';
     const isRequestCashflow = Boolean(txData.isRequestCashflow);
     const isDirectCashflow = Boolean(!isRequestCashflow && (txData.isDirectCashflow || txData.flowType === 'INCOME' || txData.flowType === 'EXPENSE'));
@@ -5172,31 +5207,32 @@ export default function App() {
         (myEmailClean && targetUserClean === myEmailClean) ||
         (myEmailClean && targetUserClean === myEmailClean.split('@')[0]))
     ) {
-      showToast(isArabic ? '⚠️ لا يمكن إرسال أو تسجيل معاملة مالية لنفسك!' : '⚠️ You cannot send or record a financial transaction to yourself!');
-      return false;
+      return failAddTx(
+        isArabic
+          ? '⚠️ لا يمكن إرسال أو تسجيل معاملة مالية لنفسك!'
+          : '⚠️ You cannot send or record a financial transaction to yourself!'
+      );
     }
 
     // Protection 1b: Strictly rely on Accepted Friend Requests for peer debts and peer request cashflows in ONLINE mode
     if (!isDirect && !isDirectDebt && isOnline) {
       if (!authUser?.username) {
-        showToast(
+        return failAddTx(
           isArabic
             ? '⚠️ المعاملات المتبادلة تعتمد حصرياً على طلبات الصداقة في وضع الأونلاين. يرجى تسجيل الدخول وإضافة صديق أولاً.'
             : '⚠️ Peer transactions rely strictly on friend requests in Online mode. Please sign in and add a friend first.'
         );
-        return false;
       }
       const normalizedAccepted = acceptedFriends.map((f) => f.toLowerCase().replace(/^@+/, '').trim());
       const isAllowedFriend =
         normalizedAccepted.includes(targetUserClean) ||
         contacts.some((c) => isFriendContact(c) && cleanUsername(c.username || c.name) === targetUserClean);
       if (!targetUserClean || !isAllowedFriend) {
-        showToast(
+        return failAddTx(
           isArabic
             ? '⚠️ لا يمكن إرسال طلب المعاملة إلا للأصدقاء المقبولين فقط.'
             : '⚠️ Transaction requests can only be sent to accepted friends.'
         );
-        return false;
       }
     }
 
@@ -5225,12 +5261,11 @@ export default function App() {
         (!hasExplicitLocalId && startsWithAt && !hasMatchingLocalContact && matchesFriendUsername);
 
       if (isTargetFriend) {
-        showToast(
+        return failAddTx(
           isArabic
             ? '⚠️ المعاملات المباشرة مخصصة لجهات الاتصال فقط. المعاملات مع الأصدقاء (@username) تتم حصراً عبر خيار «طلب دين من صديق» لاعتمادها.'
             : '⚠️ Direct transactions are for contacts only. Transactions with friends (@username) are handled exclusively through the "Debt Request to Friend" option for approval.'
         );
-        return false;
       }
     }
 
@@ -5241,16 +5276,14 @@ export default function App() {
     const signedAbs = Math.abs(Number(txData.signedAmount ?? 0));
     const effectiveAmt = origVal > 0 ? origVal : signedAbs;
     if (effectiveAmt < addMinAmt) {
-      showToast(
+      return failAddTx(
         isArabic
           ? `⛔ خطأ: لا يمكن تسجيل معاملة أو دين بمبلغ أقل من ${addMinAmt} ${addTxCurr}!`
           : `⛔ Error: Transaction amount cannot be less than ${addMinAmt} ${addTxCurr}!`
       );
-      return false;
     }
 
     // Protection 2b: Wallet Cash Sufficiency Guard
-    // Neither expenses nor lending debt ("دين لك") can be recorded without sufficient wallet balance!
     const isDated = Boolean(txData.dueDate);
     const isOutflow = (isDirectCashflow && !isDated && (txData.flowType === 'EXPENSE' || txData.signedAmount < 0)) ||
                       (isRequestCashflow && !isDated && (txData.flowType === 'EXPENSE' || txData.signedAmount < 0)) ||
@@ -5263,39 +5296,35 @@ export default function App() {
         ? currentWalletCashRef.current
         : storageService.getWalletCash(activeAccount.id, activeAccount.mode);
       if (currentCash - outflowInWallet < -0.001) {
-        showToast(
+        return failAddTx(
           isArabic
             ? `⚠️ رصيد المحفظة غير كافٍ (${formatRawInCurrency(currentCash, walletCurr, true)}). لا يمكن تسجيل مصاريف أو دين لك بدون رصيد كافٍ في المحفظة.`
             : `⚠️ Insufficient wallet balance (${formatRawInCurrency(currentCash, walletCurr, false)}). Cannot record an expense or a debt owed to you without sufficient wallet funds.`
         );
-        return false;
       }
     }
 
     // Protection 0: Network Guard for Online Mode (ONLY Direct transactions are allowed offline for signed-in accounts)
     if (isOnline && !isNetworkOnline) {
       if (!authUser?.id || !isDirect || isRequestCashflow || Boolean(txData.targetUsername)) {
-        showToast(
+        return failAddTx(
           isArabic
             ? '⚠️ إرسال الطلبات للأصدقاء في وضع الأونلاين يتطلب اتصالاً بالإنترنت (4G أو Wi-Fi). المعاملات المباشرة فقط متاحة بدون إنترنت.'
             : '⚠️ Sending friend requests in Online mode requires an internet connection (4G or Wi-Fi). Only direct transactions are allowed offline.'
         );
-        return false;
       }
     }
 
     const currentTxsSnapshot = transactionsRef.current || transactions;
     // Protection 3: Active Unsettled Cap (2,000), Direct 24h Cap (75), and Online Request Rules (40 global/24h, 7/peer/24h, 8 pending/peer, 3 rejections shield)
     if (getActiveUnsettledTransactionCount(currentTxsSnapshot) >= MAX_ACTIVE_UNSETTLED_TRANSACTIONS) {
-      showToast(getUnifiedLimitReachedMessage(isArabic));
-      return false;
+      return failAddTx(getUnifiedLimitReachedMessage(isArabic));
     }
 
     if (isDirect || isDirectDebt) {
       const nowDirectMs = Date.now();
       if (getDailyDirectTransactionCount(currentTxsSnapshot, nowDirectMs) >= MAX_DAILY_DIRECT_TRANSACTIONS) {
-        showToast(getUnifiedLimitReachedMessage(isArabic));
-        return false;
+        return failAddTx(getUnifiedLimitReachedMessage(isArabic));
       }
       if (
         isDuplicateDirectTransaction(
@@ -5309,8 +5338,7 @@ export default function App() {
           nowDirectMs
         )
       ) {
-        showToast(getUnifiedLimitReachedMessage(isArabic));
-        return false;
+        return failAddTx(getUnifiedLimitReachedMessage(isArabic));
       }
     }
 
@@ -5319,7 +5347,6 @@ export default function App() {
       const myUsernameVal = authUser?.username || activeAccount.name;
       const contactIdentifier = (txData.contactName || '').trim().toLowerCase();
 
-      // Max 3 Rejections Shield: if 3 consecutive NEW requests to this person were rejected within 24h, temporarily block sender
       const rejectionShieldActive = isDailyPeerRejectionShieldActive(currentTxsSnapshot, {
         myUsername: myUsernameVal,
         contactId: txData.contactId,
@@ -5329,8 +5356,7 @@ export default function App() {
       });
 
       if (rejectionShieldActive) {
-        showToast(getUnifiedLimitReachedMessage(isArabic));
-        return false;
+        return failAddTx(getUnifiedLimitReachedMessage(isArabic));
       }
 
       const pendingPeerCount = getPendingRequestCountForPeer(currentTxsSnapshot, {
@@ -5341,27 +5367,22 @@ export default function App() {
       });
 
       if (pendingPeerCount >= MAX_PENDING_REQUESTS_PER_PEER) {
-        showToast(getPendingPeerLimitReachedMessage(isArabic));
-        return false;
+        return failAddTx(getPendingPeerLimitReachedMessage(isArabic));
       }
 
       if (getDailyGlobalOnlineRequestCount(currentTxsSnapshot, myUsernameVal, nowMs) >= MAX_DAILY_ONLINE_REQUESTS_GLOBAL) {
-        showToast(getUnifiedLimitReachedMessage(isArabic));
-        return false;
+        return failAddTx(getUnifiedLimitReachedMessage(isArabic));
       }
     }
-    let currentContacts = [...(contactsRef.current || contacts)];
 
-    // Peer requests in online mode strictly rely on accepted friends and NEVER create new contacts!
+    const baseContactsSnapshot = [...(contactsRef.current || contacts)];
     const isPeerRequest = isOnline && (!isDirect && !isDirectDebt);
-    let newlyCreatedLocalContactId: string | null = null;
     let newlyCreatedLocalContactObj: Contact | undefined = undefined;
     const contactQuotaScopeIdForTx = authUser?.id || activeAccount.id;
+    let newContactCreationMs: number | null = null;
 
     if (newContactName && !isPeerRequest) {
-      // Creating a contact during direct cashflow/direct debt MUST strictly create a personal local contact
-      // in CONTACTS (never a friend, even if name starts with '@').
-      const contactExists = currentContacts.some(
+      const contactExists = baseContactsSnapshot.some(
         (c) =>
           (!c.isArchived || isDirectDebt) &&
           ((txData.contactId && c.id === txData.contactId && isLocalContact(c)) ||
@@ -5373,10 +5394,10 @@ export default function App() {
           storageService.getDailyCreatedLocalContactCount(contactQuotaScopeIdForTx, nowContactMs) >=
           MAX_DAILY_LOCAL_CONTACT_CREATIONS
         ) {
-          return false;
+          return failAddTx(getUnifiedLimitReachedMessage(isArabic));
         }
         const knownExistingIds = [
-          ...currentContacts.map((c) => c.id),
+          ...baseContactsSnapshot.map((c) => c.id),
           ...storageService.getDeletedContactKeys(activeAccount.id, activeAccount.mode),
         ];
         const safeLocalId =
@@ -5385,16 +5406,15 @@ export default function App() {
           !knownExistingIds.some((id) => String(id).toLowerCase() === String(txData.contactId).toLowerCase())
             ? txData.contactId
             : generateRandomLocalContactId(knownExistingIds);
-        newlyCreatedLocalContactId = safeLocalId;
-        const nowContactIso = new Date().toISOString();
-        const newContact: Contact = {
+        newContactCreationMs = nowContactMs;
+        const nowContactIso = new Date(nowContactMs).toISOString();
+        newlyCreatedLocalContactObj = {
           id: safeLocalId,
           name: newContactName,
           username: undefined,
           avatarColor: DEFAULT_AVATAR_COLOR,
           createdAt: nowContactIso,
           updatedAt: nowContactIso,
-          // For direct expenses/incomes and request cashflows, initial debt balance is 0. For confirmed direct debts, balance starts immediately!
           netBalanceUSD: !isDirectCashflow && !isRequestCashflow && isDirectDebt ? txData.signedAmount : 0,
           totalGivenUSD: !isDirectCashflow && !isRequestCashflow && isDirectDebt ? (txData.signedAmount > 0 ? txData.signedAmount : 0) : 0,
           totalPaidUSD: !isDirectCashflow && !isRequestCashflow && isDirectDebt ? (txData.signedAmount < 0 ? Math.abs(txData.signedAmount) : 0) : 0,
@@ -5403,114 +5423,30 @@ export default function App() {
           isOnlineVerified: false,
           isFriend: false,
           mode: 'ONLINE',
-          ...(isOnline && !isNetworkOnline ? { offlinePendingSync: true } : {}),
         };
-        newlyCreatedLocalContactObj = newContact;
-        storageService.clearDeletedContact(newContact.id, newContactName, activeAccount.id, activeAccount.mode);
-        storageService.untrackArchivedContactKey(newContact.id, activeAccount.id);
-        storageService.recordCreatedLocalContactTimestamp(contactQuotaScopeIdForTx, 1, nowContactMs);
-        currentContacts.push(newContact);
-        handleContactsViewCategoryChange(resolveCategoryAfterContactCreation(newContact));
       }
-      setContacts(currentContacts);
-      contactsRef.current = currentContacts;
-      storageService.saveContacts(currentContacts, activeAccount.id, activeAccount.mode);
-    } else if (!isDirectCashflow && !isRequestCashflow) {
-      if (isDirectDebt && (txData.contactId || targetUserClean || (txData.contactName && txData.contactName.trim()))) {
-        // Direct debts are confirmed immediately (and auto-unarchive any archived local contact on match)
-        const targetCleanLower = cleanUsername(txData.contactName || '');
-        const nowDirectContactIso = new Date().toISOString();
-        currentContacts = currentContacts.map((c) => {
-          const isMatch = txData.contactId
-            ? c.id === txData.contactId
-            : (isLocalContact(c) && cleanUsername(c.name) === targetCleanLower);
-          if (isMatch) {
-            const updatedNet = (c.netBalanceUSD || 0) + txData.signedAmount;
-            const updatedGiven = txData.signedAmount > 0 ? (c.totalGivenUSD || 0) + txData.signedAmount : (c.totalGivenUSD || 0);
-            const updatedPaid = txData.signedAmount < 0 ? (c.totalPaidUSD || 0) + Math.abs(txData.signedAmount) : (c.totalPaidUSD || 0);
-            const isZeroBalance = Math.abs(updatedNet) < 0.001;
-            const keepArchived = Boolean(c.isArchived) && isZeroBalance;
-            if (!keepArchived && c.isArchived) {
-              storageService.untrackArchivedContactKey(c.id, activeAccount.id);
-              storageService.untrackArchivedContactKey(`local:${cleanUsername(c.name)}`, activeAccount.id);
-            }
-            const nextC: Contact = {
-              ...c,
-              netBalanceUSD: updatedNet,
-              totalGivenUSD: updatedGiven,
-              totalPaidUSD: updatedPaid,
-              isArchived: keepArchived ? true : false,
-              archivedAt: keepArchived ? c.archivedAt : undefined,
-              ...(keepArchived ? {} : { unarchivedAt: c.isArchived ? nowDirectContactIso : c.unarchivedAt }),
-              updatedAt: nowDirectContactIso,
-            };
-            if (!keepArchived) delete nextC.archivedAt;
-            return nextC;
-          }
-          return c;
-        });
-      }
-
-      setContacts(currentContacts);
-      contactsRef.current = currentContacts;
-      storageService.saveContacts(currentContacts, activeAccount.id, activeAccount.mode);
     }
 
     const fallbackLocalName = cleanUsername(newContactName || txData.contactName || '');
-    const matchedContact = currentContacts.find(
-      (c) =>
-        Boolean(txData.contactId && c.id === txData.contactId) ||
-        Boolean(
-          isDirect &&
-            (!c.isArchived || isDirectDebt) &&
-            isLocalContact(c) &&
-            fallbackLocalName &&
-            cleanUsername(c.name) === fallbackLocalName
-        ) ||
-        Boolean(
-          !isDirect &&
-            targetUserClean &&
-            isFriendContact(c) &&
-            (cleanUsername(c.username) === targetUserClean || cleanUsername(c.name) === targetUserClean)
-        )
-    );
-    const autoUnarchivingContactId = matchedContact?.id;
-    let workingBaseTxs = currentTxsSnapshot;
-    if (matchedContact && isFriendContact(matchedContact) && matchedContact.isArchived && !isDirect) {
-      const nowFriendUnarchIso = new Date().toISOString();
-      const mfUidClean = String(matchedContact.userId || '').trim().toLowerCase();
-      const mfUserClean = cleanUsername(matchedContact.username || matchedContact.name);
-      storageService.untrackArchivedContactKey(matchedContact.id, activeAccount.id);
-      if (mfUidClean) storageService.untrackArchivedContactKey(`friend-uid:${mfUidClean}`, activeAccount.id);
-      if (mfUserClean) {
-        storageService.untrackArchivedContactKey(`friend-user:${mfUserClean}`, activeAccount.id);
-        storageService.untrackArchivedContactKey(`friend:${mfUserClean}`, activeAccount.id);
-      }
-      currentContacts = currentContacts.map((c) => {
-        if (c.id !== matchedContact.id) return c;
-        const restoredF: Contact = { ...c, isArchived: false, archivedAt: undefined, unarchivedAt: nowFriendUnarchIso, updatedAt: nowFriendUnarchIso };
-        delete restoredF.archivedAt;
-        return restoredF;
-      });
-      setContacts(currentContacts);
-      contactsRef.current = currentContacts;
-      storageService.saveContacts(currentContacts, activeAccount.id, activeAccount.mode);
-    }
-    if (autoUnarchivingContactId && (!isDirect || isDirectDebt)) {
-      const nowTxUnarchIso = new Date().toISOString();
-      const parentMatched = currentContacts.find((c) => c.id === autoUnarchivingContactId);
-      if (parentMatched && !parentMatched.isArchived) {
-        workingBaseTxs = workingBaseTxs.map((t) => {
-          if (!t.isArchived || t.isDeletedPeerSnapshot || t.isFormerFriendTx) return t;
-          const matchesParent = t.contactId === autoUnarchivingContactId ||
-            (!t.contactId && isTransactionAssociatedWithContact(t, parentMatched, authUser?.username || activeAccount?.name, authUser?.id || activeAccount?.id));
-          if (!matchesParent) return t;
-          const nextT: Transaction = { ...t, isArchived: false, archivedAt: undefined, unarchivedAt: nowTxUnarchIso };
-          delete nextT.archivedAt;
-          return nextT;
-        });
-      }
-    }
+    const matchedContact =
+      newlyCreatedLocalContactObj ||
+      baseContactsSnapshot.find(
+        (c) =>
+          Boolean(txData.contactId && c.id === txData.contactId) ||
+          Boolean(
+            isDirect &&
+              (!c.isArchived || isDirectDebt) &&
+              isLocalContact(c) &&
+              fallbackLocalName &&
+              cleanUsername(c.name) === fallbackLocalName
+          ) ||
+          Boolean(
+            !isDirect &&
+              targetUserClean &&
+              isFriendContact(c) &&
+              (cleanUsername(c.username) === targetUserClean || cleanUsername(c.name) === targetUserClean)
+          )
+      );
 
     const hasNewTxDueDate = typeof txData.dueDate === 'string' && txData.dueDate.trim().length > 0;
     const isDirectUndatedCfCreation = Boolean(isDirectCashflow && !hasNewTxDueDate);
@@ -5539,27 +5475,9 @@ export default function App() {
       isDirectDebt: isDirectDebt,
       settled: isDirectUndatedCfCreation ? true : Boolean(txData.settled),
       remainingAmount: isDirectUndatedCfCreation ? undefined : txData.remainingAmount,
-      ...(isOnline && !isNetworkOnline && isDirect && !isRequestCashflow ? { offlinePendingSync: true } : {}),
       updatedAt: new Date().toISOString(),
     };
 
-    const updatedTxs = deduplicateLedgerTransactions([newTx, ...workingBaseTxs]);
-    setTransactions(updatedTxs);
-    transactionsRef.current = updatedTxs;
-    storageService.saveTransactions(updatedTxs, activeAccount.id, activeAccount.mode);
-
-    // Recalculate contact net debt balances strictly from confirmed debts: pending transactions stay 0!
-    if (!isDirectCashflow && !isRequestCashflow) {
-      currentContacts = recalculateContactBalances(currentContacts, updatedTxs);
-      setContacts(currentContacts);
-      contactsRef.current = currentContacts;
-      storageService.saveContacts(currentContacts, activeAccount.id, activeAccount.mode);
-    }
-
-    // Wallet Cash ("الأموال التي عندك"):
-    // Direct income adds cash, direct expense removes cash.
-    // Lending debt ("دين لك" - YOU_PAID_THEM / signedAmount < 0): you gave cash out of pocket -> deducted from wallet!
-    // Borrowing debt ("دين عليك" - THEY_GAVE_YOU / signedAmount > 0): you received cash -> added for direct debt.
     const walletCurr = settingsRef.current.walletCurrency || 'USD';
     const txCashAmt = convertForTransaction(
       newTx,
@@ -5569,17 +5487,12 @@ export default function App() {
     );
     let cashDelta = 0;
     if (isDirectCashflow) {
-      if (txData.dueDate) {
-        // Dated expense or dated income: obligation/receivable, does NOT alter wallet cash at creation!
-        cashDelta = 0;
-      } else {
+      if (!txData.dueDate) {
         cashDelta = txData.flowType === 'EXPENSE' || txData.signedAmount < 0 ? -txCashAmt : txCashAmt;
       }
     } else if (isRequestCashflow) {
-      if (txData.flowType === 'EXPENSE' || txData.signedAmount < 0) {
-        if (!txData.dueDate) {
-          cashDelta = -txCashAmt;
-        }
+      if ((txData.flowType === 'EXPENSE' || txData.signedAmount < 0) && !txData.dueDate) {
+        cashDelta = -txCashAmt;
       }
     } else if (isDirectDebt) {
       if (txData.flowType === 'YOU_PAID_THEM' || txData.signedAmount < 0) {
@@ -5589,132 +5502,179 @@ export default function App() {
       }
     } else {
       if (txData.flowType === 'YOU_PAID_THEM' || txData.signedAmount < 0) {
-        // Lent cash out to someone: deducted from wallet!
         cashDelta = -txCashAmt;
       }
     }
-    const currentCash = typeof currentWalletCashRef.current === 'number'
-      ? currentWalletCashRef.current
-      : (settingsRef.current.currentWalletCash ?? 0);
-    const rawNextCash = currentCash + cashDelta;
-    const updatedWalletCash = ['LBP', 'JPY', 'IRR', 'IQD'].includes(walletCurr)
-      ? Math.round(rawNextCash)
-      : Math.round(rawNextCash * 100) / 100;
-    const updatedSettings = { ...settingsRef.current, currentWalletCash: updatedWalletCash };
-    currentWalletCashRef.current = updatedWalletCash;
-    settingsRef.current = updatedSettings;
-    if (cashDelta !== 0) {
-      lastLocalWalletCashMutationRef.current = Date.now();
-    }
-    setSettings(updatedSettings);
-    storageService.saveSettings(updatedSettings, activeAccount.id, activeAccount.mode);
-    storageService.saveWalletCash(updatedWalletCash, activeAccount.id, activeAccount.mode);
-    const formatted = formatCurrencyValue(Math.abs(txData.signedAmount), currencyCode, isArabic);
-    let directCreateSucceeded = false;
-    const revertDirectRejection = (res: SyncResponse) => {
-      const latestTxsNow = transactionsRef.current || [];
-      const revertedTxs = latestTxsNow.filter((t) => t.id !== newTx.id);
-      const baseContactsForRevert = res?.contactQuotaExceeded && newlyCreatedLocalContactId
-        ? (contactsRef.current || []).filter((c) => c.id !== newlyCreatedLocalContactId)
-        : (contactsRef.current || currentContacts);
-      const revertedContacts = recalculateContactBalances(baseContactsForRevert, revertedTxs);
-      setTransactions(revertedTxs);
-      transactionsRef.current = revertedTxs;
-      storageService.saveTransactions(revertedTxs, activeAccount.id, activeAccount.mode);
-      setContacts(revertedContacts);
-      contactsRef.current = revertedContacts;
-      storageService.saveContacts(revertedContacts, activeAccount.id, activeAccount.mode);
-      if (res?.contactQuotaExceeded) {
-        const curQuotaCount = storageService.getDailyCreatedLocalContactCount(contactQuotaScopeIdForTx);
-        if (curQuotaCount < MAX_DAILY_LOCAL_CONTACT_CREATIONS) {
+
+    const commitAddedTransactionState = (opts?: {
+      committedTx?: Transaction;
+      serverWalletCash?: number;
+      offlinePendingContact?: boolean;
+      shouldSyncLedger?: boolean;
+    }) => {
+      const txToCommit = opts?.committedTx || newTx;
+      let latestContacts = [...(contactsRef.current || contacts)];
+      let latestBaseTxs = [...(transactionsRef.current || transactions)];
+
+      // 1. Commit new local contact if created for this transaction
+      if (newlyCreatedLocalContactObj && newContactName && !isPeerRequest) {
+        const alreadyExistsNow = latestContacts.some(
+          (c) =>
+            (!c.isArchived || isDirectDebt) &&
+            (c.id === newlyCreatedLocalContactObj!.id ||
+              (isLocalContact(c) && cleanUsername(c.name) === cleanUsername(newContactName)))
+        );
+        if (!alreadyExistsNow) {
+          const contactToSave: Contact = {
+            ...newlyCreatedLocalContactObj,
+            ...(opts?.offlinePendingContact ? { offlinePendingSync: true } : {}),
+          };
+          storageService.clearDeletedContact(contactToSave.id, newContactName, activeAccount.id, activeAccount.mode);
+          storageService.untrackArchivedContactKey(contactToSave.id, activeAccount.id);
           storageService.recordCreatedLocalContactTimestamp(
             contactQuotaScopeIdForTx,
-            MAX_DAILY_LOCAL_CONTACT_CREATIONS - curQuotaCount
+            1,
+            newContactCreationMs || Date.now()
           );
+          latestContacts.push(contactToSave);
+          handleContactsViewCategoryChange(resolveCategoryAfterContactCreation(contactToSave));
+        }
+      } else if (!isDirectCashflow && !isRequestCashflow) {
+        if (isDirectDebt && (txData.contactId || targetUserClean || (txData.contactName && txData.contactName.trim()))) {
+          const targetCleanLower = cleanUsername(txData.contactName || '');
+          const nowDirectContactIso = new Date().toISOString();
+          latestContacts = latestContacts.map((c) => {
+            const isMatch = txData.contactId
+              ? c.id === txData.contactId
+              : (isLocalContact(c) && cleanUsername(c.name) === targetCleanLower);
+            if (isMatch) {
+              const updatedNet = (c.netBalanceUSD || 0) + txData.signedAmount;
+              const updatedGiven = txData.signedAmount > 0 ? (c.totalGivenUSD || 0) + txData.signedAmount : (c.totalGivenUSD || 0);
+              const updatedPaid = txData.signedAmount < 0 ? (c.totalPaidUSD || 0) + Math.abs(txData.signedAmount) : (c.totalPaidUSD || 0);
+              const isZeroBalance = Math.abs(updatedNet) < 0.001;
+              const keepArchived = Boolean(c.isArchived) && isZeroBalance;
+              if (!keepArchived && c.isArchived) {
+                storageService.untrackArchivedContactKey(c.id, activeAccount.id);
+                storageService.untrackArchivedContactKey(`local:${cleanUsername(c.name)}`, activeAccount.id);
+              }
+              const nextC: Contact = {
+                ...c,
+                netBalanceUSD: updatedNet,
+                totalGivenUSD: updatedGiven,
+                totalPaidUSD: updatedPaid,
+                isArchived: keepArchived ? true : false,
+                archivedAt: keepArchived ? c.archivedAt : undefined,
+                ...(keepArchived ? {} : { unarchivedAt: c.isArchived ? nowDirectContactIso : c.unarchivedAt }),
+                updatedAt: nowDirectContactIso,
+              };
+              if (!keepArchived) delete nextC.archivedAt;
+              return nextC;
+            }
+            return c;
+          });
         }
       }
-      if (cashDelta !== 0) {
-        const latestCashNow = typeof currentWalletCashRef.current === 'number'
-          ? currentWalletCashRef.current
-          : (settingsRef.current.currentWalletCash ?? 0);
-        const revCurr = settingsRef.current.walletCurrency || 'USD';
-        const surgicalRevCash = Math.max(0, roundCurrencyAmount(latestCashNow - cashDelta, revCurr));
-        const revertedSettings = { ...settingsRef.current, currentWalletCash: surgicalRevCash };
-        currentWalletCashRef.current = surgicalRevCash;
-        lastLocalWalletCashMutationRef.current = Date.now();
-        settingsRef.current = revertedSettings;
-        setSettings(revertedSettings);
-        storageService.saveSettings(revertedSettings, activeAccount.id, activeAccount.mode);
-        storageService.saveWalletCash(surgicalRevCash, activeAccount.id, activeAccount.mode);
-        if (authUser && activeAccount.mode === 'ONLINE') {
-          apiService.updateSessionUser({ walletCash: surgicalRevCash });
-          saveRegisteredUser({ ...authUser, walletCash: surgicalRevCash });
-        }
-      }
-      if (directCreateSucceeded && authUser && activeAccount.mode === 'ONLINE') {
-        apiService.deleteDirectTransaction({
-          userId: authUser.id,
-          accountId: activeAccount.id,
-          username: authUser.username,
-          transactionId: newTx.id,
-          mode: activeAccount.mode,
-          idempotencyKey: `del_rev_${newTx.id}`,
-        }).catch(() => {});
-      }
-      if (res?.contactQuotaExceeded) {
-        return;
-      }
-      showToast(
-        translateServerMessage(res.error || '', settingsRef.current.language) ||
-          (res?.pendingLimitReached
-            ? getPendingPeerLimitReachedMessage(isArabic)
-            : getUnifiedLimitReachedMessage(isArabic))
+
+      const resolvedMatchNow = latestContacts.find(
+        (c) =>
+          Boolean((txToCommit.contactId || matchedContact?.id) && c.id === (txToCommit.contactId || matchedContact?.id)) ||
+          Boolean(
+            isDirect &&
+              (!c.isArchived || isDirectDebt) &&
+              isLocalContact(c) &&
+              fallbackLocalName &&
+              cleanUsername(c.name) === fallbackLocalName
+          ) ||
+          Boolean(
+            !isDirect &&
+              targetUserClean &&
+              isFriendContact(c) &&
+              (cleanUsername(c.username) === targetUserClean || cleanUsername(c.name) === targetUserClean)
+          )
       );
+      if (resolvedMatchNow && isFriendContact(resolvedMatchNow) && resolvedMatchNow.isArchived && !isDirect) {
+        const nowFriendUnarchIso = new Date().toISOString();
+        const mfUidClean = String(resolvedMatchNow.userId || '').trim().toLowerCase();
+        const mfUserClean = cleanUsername(resolvedMatchNow.username || resolvedMatchNow.name);
+        storageService.untrackArchivedContactKey(resolvedMatchNow.id, activeAccount.id);
+        if (mfUidClean) storageService.untrackArchivedContactKey(`friend-uid:${mfUidClean}`, activeAccount.id);
+        if (mfUserClean) {
+          storageService.untrackArchivedContactKey(`friend-user:${mfUserClean}`, activeAccount.id);
+          storageService.untrackArchivedContactKey(`friend:${mfUserClean}`, activeAccount.id);
+        }
+        latestContacts = latestContacts.map((c) => {
+          if (c.id !== resolvedMatchNow.id) return c;
+          const restoredF: Contact = { ...c, isArchived: false, archivedAt: undefined, unarchivedAt: nowFriendUnarchIso, updatedAt: nowFriendUnarchIso };
+          delete restoredF.archivedAt;
+          return restoredF;
+        });
+      }
+      if (resolvedMatchNow && (!isDirect || isDirectDebt) && !resolvedMatchNow.isArchived) {
+        const nowTxUnarchIso = new Date().toISOString();
+        latestBaseTxs = latestBaseTxs.map((t) => {
+          if (!t.isArchived || t.isDeletedPeerSnapshot || t.isFormerFriendTx) return t;
+          const matchesParent = t.contactId === resolvedMatchNow.id ||
+            (!t.contactId && isTransactionAssociatedWithContact(t, resolvedMatchNow, authUser?.username || activeAccount?.name, authUser?.id || activeAccount?.id));
+          if (!matchesParent) return t;
+          const nextT: Transaction = { ...t, isArchived: false, archivedAt: undefined, unarchivedAt: nowTxUnarchIso };
+          delete nextT.archivedAt;
+          return nextT;
+        });
+      }
+
+      // 2. Commit transaction list & contact debt balances
+      const committedTxs = deduplicateLedgerTransactions([txToCommit, ...latestBaseTxs]);
+      transactionsRef.current = committedTxs;
+      setTransactions(committedTxs);
+      storageService.saveTransactions(committedTxs, activeAccount.id, activeAccount.mode);
+
+      if (!isDirectCashflow && !isRequestCashflow) {
+        latestContacts = recalculateContactBalances(latestContacts, committedTxs);
+      }
+      contactsRef.current = latestContacts;
+      setContacts(latestContacts);
+      storageService.saveContacts(latestContacts, activeAccount.id, activeAccount.mode);
+
+      // 3. Commit wallet cash & settings
+      const curCashNow = typeof currentWalletCashRef.current === 'number'
+        ? currentWalletCashRef.current
+        : (settingsRef.current.currentWalletCash ?? 0);
+      const localCalculatedCash = roundCurrencyAmount(curCashNow + cashDelta, walletCurr);
+      const isOnlyQueuedOp = getTotalPendingTxQueueCount() <= 1;
+      const finalCash =
+        isOnlyQueuedOp && typeof opts?.serverWalletCash === 'number' && !isNaN(opts.serverWalletCash)
+          ? opts.serverWalletCash
+          : localCalculatedCash;
+      const nextSettings = { ...settingsRef.current, currentWalletCash: finalCash };
+      if (cashDelta !== 0 || (isOnlyQueuedOp && typeof opts?.serverWalletCash === 'number')) {
+        lastLocalWalletCashMutationRef.current = Date.now();
+      }
+      currentWalletCashRef.current = finalCash;
+      settingsRef.current = nextSettings;
+      setSettings(nextSettings);
+      storageService.saveSettings(nextSettings, activeAccount.id, activeAccount.mode);
+      storageService.saveWalletCash(finalCash, activeAccount.id, activeAccount.mode);
+
+      if (authUser && activeAccount.mode === 'ONLINE') {
+        apiService.updateSessionUser({ walletCash: finalCash });
+        saveRegisteredUser({ ...authUser, walletCash: finalCash });
+      }
+
+      if (opts?.shouldSyncLedger !== false) {
+        syncCurrentLedger(latestContacts, committedTxs, finalCash, nextSettings);
+      }
+      return { latestContacts, committedTxs, finalCash, nextSettings };
     };
 
-    const revertOnlineRequestCreation = (errText?: string, pendingLimitReached?: boolean) => {
-      const latestTxsNow = transactionsRef.current || [];
-      const revertedTxs = latestTxsNow.filter((t) => t.id !== newTx.id);
-      const revertedContacts = recalculateContactBalances(contactsRef.current || currentContacts, revertedTxs);
-      setTransactions(revertedTxs);
-      transactionsRef.current = revertedTxs;
-      storageService.saveTransactions(revertedTxs, activeAccount.id, activeAccount.mode);
-      setContacts(revertedContacts);
-      contactsRef.current = revertedContacts;
-      storageService.saveContacts(revertedContacts, activeAccount.id, activeAccount.mode);
-      if (cashDelta !== 0) {
-        const latestCashNow = typeof currentWalletCashRef.current === 'number'
-          ? currentWalletCashRef.current
-          : (settingsRef.current.currentWalletCash ?? 0);
-        const revCurr = settingsRef.current.walletCurrency || 'USD';
-        const surgicalRevCash = Math.max(0, roundCurrencyAmount(latestCashNow - cashDelta, revCurr));
-        const revertedSettings = { ...settingsRef.current, currentWalletCash: surgicalRevCash };
-        currentWalletCashRef.current = surgicalRevCash;
-        lastLocalWalletCashMutationRef.current = Date.now();
-        settingsRef.current = revertedSettings;
-        setSettings(revertedSettings);
-        storageService.saveSettings(revertedSettings, activeAccount.id, activeAccount.mode);
-        storageService.saveWalletCash(surgicalRevCash, activeAccount.id, activeAccount.mode);
-        if (authUser) {
-          apiService.updateSessionUser({ walletCash: surgicalRevCash });
-          saveRegisteredUser({ ...authUser, walletCash: surgicalRevCash });
-        }
-      }
-      showToast(
-        translateServerMessage(errText || '', settingsRef.current.language) ||
-          (pendingLimitReached
-            ? getPendingPeerLimitReachedMessage(isArabic)
-            : (isArabic ? '⚠️ تعذر إرسال المعاملة' : '⚠️ Failed to send transaction'))
-      );
-    };
+    const formatted = formatCurrencyValue(Math.abs(txData.signedAmount), currencyCode, isArabic);
 
     if (isOnline && (!isDirect || isRequestCashflow) && !isDirectDebt) {
       if (authUser) {
         const mutEpoch = activeAccountEpochRef.current;
         const createOnlineAliases = buildEditTxAliases(newTx);
-        const createdOnlineOk = await runTrackedMutation(() =>
-          enqueueAccountTxMutation(createOnlineAliases, async () => {
-            if (mutEpoch !== activeAccountEpochRef.current) return true;
+        return await runTrackedMutation(() =>
+          enqueueAccountTxMutation(createOnlineAliases, async (): Promise<{ ok: boolean; error?: string }> => {
+            if (mutEpoch !== activeAccountEpochRef.current) return { ok: true };
             try {
               const res = await apiService.createOnlineTransaction({
                 senderUserId: authUser.id,
@@ -5723,108 +5683,103 @@ export default function App() {
                 targetUsername: newTx.targetUsername || newTx.contactName,
                 transaction: newTx,
               });
-              if (mutEpoch !== activeAccountEpochRef.current) return true;
+              if (mutEpoch !== activeAccountEpochRef.current) return { ok: true };
               if (res && (res.accountDeleted || res.sessionRevoked)) {
                 forcedLogoutHandlerRef.current(res.error);
-                return false;
+                return { ok: false, error: res.error };
               }
               if (!res || res.success === false) {
-                revertOnlineRequestCreation(res?.error || res?.message, res?.pendingLimitReached);
-                return false;
+                const errMsg =
+                  formatServerOrOfflineError(
+                    res,
+                    'تعذر إرسال المعاملة للسيرفر، يرجى المحاولة مجدداً',
+                    'Failed to send transaction to server, please try again'
+                  ) ||
+                  (res?.pendingLimitReached
+                    ? getPendingPeerLimitReachedMessage(isArabic)
+                    : isArabic
+                    ? '⚠️ تعذر إرسال المعاملة'
+                    : '⚠️ Failed to send transaction');
+                return failAddTx(errMsg);
               }
+
               const srvCreatedTx = (res as any)?.transaction as Transaction | undefined;
-              const committedOnlineTxs = srvCreatedTx?.id
-                ? (transactionsRef.current || updatedTxs).map((t) =>
-                    t.id === newTx.id
-                      ? {
-                          ...t,
-                          ...(srvCreatedTx.settlementRateType ? { settlementRateType: srvCreatedTx.settlementRateType } : {}),
-                          ...(srvCreatedTx.fixedRateFromUSD !== undefined ? { fixedRateFromUSD: srvCreatedTx.fixedRateFromUSD } : {}),
-                          ...(srvCreatedTx.fixedRatesFromUSD ? { fixedRatesFromUSD: srvCreatedTx.fixedRatesFromUSD } : {}),
-                        }
-                      : t
-                  )
-                : (transactionsRef.current || updatedTxs);
-              if (srvCreatedTx?.id) {
-                transactionsRef.current = committedOnlineTxs;
-                setTransactions(committedOnlineTxs);
-                storageService.saveTransactions(committedOnlineTxs, activeAccount.id, activeAccount.mode);
-              }
-              const isOnlyQueuedOp = getTotalPendingTxQueueCount() <= 1;
-              const serverOnlineWalletCash =
-                isOnlyQueuedOp && typeof (res as any)?.walletCash === 'number' && !isNaN((res as any).walletCash)
-                  ? (res as any).walletCash
-                  : (typeof currentWalletCashRef.current === 'number' ? currentWalletCashRef.current : updatedWalletCash);
-              let finalOnlineSettings = settingsRef.current;
-              if (isOnlyQueuedOp && (cashDelta !== 0 || typeof (res as any)?.walletCash === 'number')) {
-                lastLocalWalletCashMutationRef.current = Date.now();
-                currentWalletCashRef.current = serverOnlineWalletCash;
-                finalOnlineSettings = { ...settingsRef.current, currentWalletCash: serverOnlineWalletCash };
-                settingsRef.current = finalOnlineSettings;
-                setSettings(finalOnlineSettings);
-                storageService.saveSettings(finalOnlineSettings, activeAccount.id, activeAccount.mode);
-                storageService.saveWalletCash(serverOnlineWalletCash, activeAccount.id, activeAccount.mode);
-                apiService.updateSessionUser({ walletCash: serverOnlineWalletCash });
-                saveRegisteredUser({ ...authUser, walletCash: serverOnlineWalletCash });
-              }
-              syncCurrentLedger(contactsRef.current || currentContacts, committedOnlineTxs, serverOnlineWalletCash, finalOnlineSettings);
+              const confirmedOnlineTx: Transaction = srvCreatedTx?.id
+                ? {
+                    ...newTx,
+                    ...(srvCreatedTx.settlementRateType ? { settlementRateType: srvCreatedTx.settlementRateType } : {}),
+                    ...(srvCreatedTx.fixedRateFromUSD !== undefined ? { fixedRateFromUSD: srvCreatedTx.fixedRateFromUSD } : {}),
+                    ...(srvCreatedTx.fixedRatesFromUSD ? { fixedRatesFromUSD: srvCreatedTx.fixedRatesFromUSD } : {}),
+                  }
+                : newTx;
+
+              commitAddedTransactionState({
+                committedTx: confirmedOnlineTx,
+                serverWalletCash: typeof (res as any)?.walletCash === 'number' ? (res as any).walletCash : undefined,
+                shouldSyncLedger: true,
+              });
+
               if (res.success && res.message) {
                 showToast(translateServerMessage(res.message, settingsRef.current.language));
               }
-              return true;
-            } catch {
-              if (mutEpoch !== activeAccountEpochRef.current) return true;
-              revertOnlineRequestCreation();
-              return false;
+              return { ok: true };
+            } catch (err: any) {
+              if (mutEpoch !== activeAccountEpochRef.current) return { ok: true };
+              const errMsg = formatServerOrOfflineError(
+                err,
+                '⚠️ تعذر إرسال المعاملة للسيرفر، يرجى المحاولة مجدداً',
+                '⚠️ Failed to send transaction to server, please try again'
+              );
+              return failAddTx(errMsg);
             }
           }),
           2500
         );
-        return createdOnlineOk;
       } else {
-        syncCurrentLedger(currentContacts, updatedTxs, updatedWalletCash, updatedSettings);
+        commitAddedTransactionState({ shouldSyncLedger: true });
         showToast(
           isArabic
             ? `تم إرسال القيد (${txData.signedAmount >= 0 ? '+' : '-'}${formatted}) وبانتظار تأكيد وصحة المعلومات من الطرف الآخر`
             : `Entry sent (${txData.signedAmount >= 0 ? '+' : '-'}${formatted}) and awaiting confirmation and accuracy verification from counterparty`
         );
+        return { ok: true };
       }
     } else if (isDirectCashflow || isDirectDebt) {
-      lastLocalWalletCashMutationRef.current = Date.now();
-      mutationCooldownUntilRef.current = Date.now() + 4000;
       const isQueuedOfflineDirect = Boolean(authUser && activeAccount.mode === 'ONLINE' && !isNetworkOnline);
       if (isQueuedOfflineDirect && authUser) {
-        const contactToAttach =
-          newlyCreatedLocalContactObj ||
-          (matchedContact && isLocalContact(matchedContact) ? matchedContact : undefined);
+        const offlineDirectTx: Transaction = { ...newTx, offlinePendingSync: true };
+        commitAddedTransactionState({
+          committedTx: offlineDirectTx,
+          offlinePendingContact: true,
+          shouldSyncLedger: false,
+        });
+        const contactToAttach = newlyCreatedLocalContactObj
+          ? { ...newlyCreatedLocalContactObj, offlinePendingSync: true }
+          : (matchedContact && isLocalContact(matchedContact) ? matchedContact : undefined);
         storageService.enqueueOfflineDirectOp({
-          opId: newTx.id,
+          opId: offlineDirectTx.id,
           userId: authUser.id,
           accountId: activeAccount.id,
-          createdAt: newTx.date || newTx.updatedAt || new Date().toISOString(),
-          transaction: newTx,
+          createdAt: offlineDirectTx.date || offlineDirectTx.updatedAt || new Date().toISOString(),
+          transaction: offlineDirectTx,
           ...(contactToAttach ? { localContact: contactToAttach } : {}),
         });
         refreshOfflineDirectOutboxCount(authUser.id);
-        apiService.updateSessionUser({ walletCash: updatedWalletCash });
-        saveRegisteredUser({ ...authUser, walletCash: updatedWalletCash });
         showToast(
           isArabic
             ? `✓ تم حفظ المعاملة المباشرة محلياً (${txData.signedAmount >= 0 ? '+' : '-'}${formatted}) وستُرسل تلقائياً عند عودة الإنترنت`
             : `✓ Direct transaction saved locally (${txData.signedAmount >= 0 ? '+' : '-'}${formatted}) and will auto-sync when online`
         );
-        return true;
+        return { ok: true };
       } else if (authUser && activeAccount.mode === 'ONLINE') {
-        apiService.updateSessionUser({ walletCash: updatedWalletCash });
-        saveRegisteredUser({ ...authUser, walletCash: updatedWalletCash });
         const mutEpoch = activeAccountEpochRef.current;
         const inlineLocalContactToAttach =
           newlyCreatedLocalContactObj ||
           (matchedContact && isLocalContact(matchedContact) ? matchedContact : undefined);
         const directCreateAliases = buildEditTxAliases(newTx);
-        const directCreateOk = await runTrackedMutation(() =>
-          enqueueAccountTxMutation(directCreateAliases, async () => {
-            if (mutEpoch !== activeAccountEpochRef.current) return true;
+        const directRes = await runTrackedMutation(() =>
+          enqueueAccountTxMutation(directCreateAliases, async (): Promise<{ ok: boolean; error?: string; offlineQueued?: boolean }> => {
+            if (mutEpoch !== activeAccountEpochRef.current) return { ok: true };
             try {
               const createRes = await apiService.createDirectTransaction({
                 userId: authUser.id,
@@ -5834,26 +5789,26 @@ export default function App() {
                 ...(inlineLocalContactToAttach ? { localContact: inlineLocalContactToAttach } : {}),
                 mode: activeAccount.mode,
               });
-              if (mutEpoch !== activeAccountEpochRef.current) return true;
+              if (mutEpoch !== activeAccountEpochRef.current) return { ok: true };
               if (createRes && (createRes.accountDeleted || createRes.sessionRevoked)) {
                 forcedLogoutHandlerRef.current(createRes.error);
-                return false;
+                return { ok: false, error: createRes.error };
               }
               if (createRes?.networkError) {
                 const pendingNewTx: Transaction = { ...newTx, offlinePendingSync: true };
-                const stampedPendingTxs = (transactionsRef.current || []).map((t) => (t.id === newTx.id ? pendingNewTx : t));
-                transactionsRef.current = stampedPendingTxs;
-                setTransactions(stampedPendingTxs);
-                storageService.saveTransactions(stampedPendingTxs, activeAccount.id, activeAccount.mode);
-
-                const contactToAttach =
-                  newlyCreatedLocalContactObj ||
-                  (matchedContact && isLocalContact(matchedContact) ? matchedContact : undefined);
+                commitAddedTransactionState({
+                  committedTx: pendingNewTx,
+                  offlinePendingContact: true,
+                  shouldSyncLedger: false,
+                });
+                const contactToAttach = newlyCreatedLocalContactObj
+                  ? { ...newlyCreatedLocalContactObj, offlinePendingSync: true }
+                  : (matchedContact && isLocalContact(matchedContact) ? matchedContact : undefined);
                 storageService.enqueueOfflineDirectOp({
-                  opId: newTx.id,
+                  opId: pendingNewTx.id,
                   userId: authUser.id,
                   accountId: activeAccount.id,
-                  createdAt: newTx.date || newTx.updatedAt || new Date().toISOString(),
+                  createdAt: pendingNewTx.date || pendingNewTx.updatedAt || new Date().toISOString(),
                   transaction: pendingNewTx,
                   ...(contactToAttach ? { localContact: contactToAttach } : {}),
                 });
@@ -5863,18 +5818,19 @@ export default function App() {
                     ? `✓ تم حفظ المعاملة المباشرة محلياً (${txData.signedAmount >= 0 ? '+' : '-'}${formatted}) وستُرسل تلقائياً عند عودة الإنترنت`
                     : `✓ Direct transaction saved locally (${txData.signedAmount >= 0 ? '+' : '-'}${formatted}) and will auto-sync when online`
                 );
-                return true;
+                return { ok: true, offlineQueued: true };
               }
               if (!createRes || !createRes.success) {
-                revertDirectRejection({
-                  success: false,
-                  quotaExceeded: Boolean(createRes?.quotaExceeded),
-                  contactQuotaExceeded: Boolean(createRes?.contactQuotaExceeded),
-                  error: createRes?.error || (isArabic ? '⚠️ تعذر حفظ المعاملة المباشرة على السيرفر' : '⚠️ Failed to save direct transaction on server'),
-                });
-                return false;
+                const errMsg =
+                  formatServerOrOfflineError(
+                    createRes,
+                    '⚠️ تعذر حفظ المعاملة المباشرة على السيرفر، يرجى المحاولة مجدداً',
+                    '⚠️ Failed to save direct transaction on server, please try again'
+                  ) || getUnifiedLimitReachedMessage(isArabic);
+                return failAddTx(errMsg);
               }
-              directCreateSucceeded = true;
+              lastLocalWalletCashMutationRef.current = Date.now();
+              mutationCooldownUntilRef.current = Date.now() + 4000;
               const appliedTx: Transaction = {
                 ...newTx,
                 ...(createRes.transaction || {}),
@@ -5883,45 +5839,28 @@ export default function App() {
                 serverWalletDelta: createRes.serverWalletDelta ?? createRes.transaction?.serverWalletDelta,
                 serverWalletCurrency: createRes.serverWalletCurrency ?? createRes.transaction?.serverWalletCurrency,
               };
-              const isOnlyQueuedOp = getTotalPendingTxQueueCount() <= 1;
-              const finalCash =
-                isOnlyQueuedOp && typeof createRes.walletCash === 'number'
-                  ? createRes.walletCash
-                  : (typeof currentWalletCashRef.current === 'number' ? currentWalletCashRef.current : updatedWalletCash);
-              const stampedTxs = (transactionsRef.current || []).map((t) => (t.id === newTx.id ? appliedTx : t));
-              transactionsRef.current = stampedTxs;
-              setTransactions(stampedTxs);
-              storageService.saveTransactions(stampedTxs, activeAccount.id, activeAccount.mode);
-
-              let syncedSettings = settingsRef.current;
-              if (isOnlyQueuedOp) {
-                syncedSettings = { ...settingsRef.current, currentWalletCash: finalCash };
-                currentWalletCashRef.current = finalCash;
-                lastLocalWalletCashMutationRef.current = Date.now();
-                settingsRef.current = syncedSettings;
-                setSettings(syncedSettings);
-                storageService.saveSettings(syncedSettings, activeAccount.id, activeAccount.mode);
-                storageService.saveWalletCash(finalCash, activeAccount.id, activeAccount.mode);
-                apiService.updateSessionUser({ walletCash: finalCash });
-                saveRegisteredUser({ ...authUser, walletCash: finalCash });
-              }
-
-              syncCurrentLedger(contactsRef.current || currentContacts, stampedTxs, finalCash, syncedSettings, undefined, undefined, revertDirectRejection);
-              return true;
-            } catch {
-              if (mutEpoch !== activeAccountEpochRef.current) return true;
-              revertDirectRejection({
-                success: false,
-                error: isArabic ? '⚠️ تعذر حفظ المعاملة المباشرة على السيرفر' : '⚠️ Failed to save direct transaction on server',
+              commitAddedTransactionState({
+                committedTx: appliedTx,
+                serverWalletCash: typeof createRes.walletCash === 'number' ? createRes.walletCash : undefined,
+                shouldSyncLedger: true,
               });
-              return false;
+              return { ok: true };
+            } catch (err: any) {
+              if (mutEpoch !== activeAccountEpochRef.current) return { ok: true };
+              const errMsg = formatServerOrOfflineError(
+                err,
+                '⚠️ تعذر حفظ المعاملة المباشرة على السيرفر، يرجى المحاولة مجدداً',
+                '⚠️ Failed to save direct transaction on server, please try again'
+              );
+              return failAddTx(errMsg);
             }
           }),
           3000
         );
-        if (!directCreateOk) return false;
+        if (!directRes.ok) return { ok: false, error: directRes.error };
+        if (directRes.offlineQueued) return { ok: true };
       } else {
-        syncCurrentLedger(currentContacts, updatedTxs, updatedWalletCash, updatedSettings, undefined, undefined, revertDirectRejection);
+        commitAddedTransactionState({ shouldSyncLedger: true });
       }
 
       if (isDirectCashflow) {
@@ -5953,15 +5892,16 @@ export default function App() {
           );
         }
       }
+      return { ok: true };
     } else {
-      syncCurrentLedger(currentContacts, updatedTxs, updatedWalletCash, updatedSettings, undefined, undefined, revertDirectRejection);
+      commitAddedTransactionState({ shouldSyncLedger: true });
       showToast(
         isArabic
           ? `تم تسجيل المعاملة بنجاح: ${txData.contactName} (${formatted})`
           : `Transaction recorded successfully: ${txData.contactName} (${formatted})`
       );
+      return { ok: true };
     }
-    return true;
   };
 
   const handleDeleteTransaction = async (id: string): Promise<{ ok: boolean; error?: string }> => {
@@ -6580,8 +6520,6 @@ export default function App() {
     const hasOpposingDebts = totalOwedToYouUSD > 0.005 && totalYouOweUSD > 0.005;
 
     if (hasOpposingDebts) {
-      const prevTxsBeforeNetting = transactionsRef.current || transactions;
-      const prevContactsBeforeNetting = contactsRef.current || contacts;
       const offsetUSD = Math.min(totalOwedToYouUSD, totalYouOweUSD);
       const nowIso = new Date().toISOString();
       const txUpdates = new Map<string, Transaction>();
@@ -6651,35 +6589,10 @@ export default function App() {
       applyOffset(txsYouOwe, offsetUSD, true);
       applyOffset(txsOwedToYou, offsetUSD, false);
 
-      const updatedExistingTxs = currentNetBaseTxs.map((t) => txUpdates.get(t.id) || t);
-      const dedupedUpdatedTxs = deduplicateLedgerTransactions(updatedExistingTxs);
-
       const remainingYouOwe = Math.max(0, totalYouOweUSD - offsetUSD);
       const remainingOwedToYou = Math.max(0, totalOwedToYouUSD - offsetUSD);
       const postNetUSD = Math.round((remainingYouOwe - remainingOwedToYou) * 100) / 100;
       const finalNet = Math.abs(postNetUSD) <= 0.01 ? 0 : postNetUSD;
-
-      const updatedContacts = currentNetBaseContacts.map((c) => {
-        const isTarget =
-          isTransactionForContact({ ...c, signedAmount: 0 } as any, contact, authUser?.username, authUser?.id) ||
-          (c.id ? c.id === contact.id : c.name.toLowerCase() === contact.name.toLowerCase());
-        if (isTarget) {
-          return {
-            ...c,
-            netBalanceUSD: finalNet,
-            totalPaidUSD: (c.totalPaidUSD || 0) + offsetUSD,
-            totalGivenUSD: (c.totalGivenUSD || 0) + offsetUSD,
-          };
-        }
-        return c;
-      });
-
-      transactionsRef.current = dedupedUpdatedTxs;
-      setTransactions(dedupedUpdatedTxs);
-      storageService.saveTransactions(dedupedUpdatedTxs, activeAccount.id, activeAccount.mode);
-      contactsRef.current = updatedContacts;
-      setContacts(updatedContacts);
-      storageService.saveContacts(updatedContacts, activeAccount.id, activeAccount.mode);
 
       const allNettingStageTxs = [...txsYouOwe, ...txsOwedToYou];
       const nettingCurrencies = Array.from(
@@ -6728,11 +6641,55 @@ export default function App() {
         }
       };
 
+      const commitStage1NettingState = (srvUpdatedList?: Transaction[]) => {
+        const latestBaseTxs = transactionsRef.current || currentNetBaseTxs;
+        const latestBaseContacts = contactsRef.current || currentNetBaseContacts;
+        let committedTxs = latestBaseTxs.map((t) => txUpdates.get(t.id) || t);
+        if (Array.isArray(srvUpdatedList) && srvUpdatedList.length > 0) {
+          const srvMap = new Map<string, Transaction>();
+          for (const stx of srvUpdatedList) {
+            for (const a of expandClientTxAliases(stx.id)) srvMap.set(a, stx);
+          }
+          committedTxs = committedTxs.map((lt) => {
+            const match = srvMap.get(lt.id);
+            return match ? { ...lt, ...match, signedAmount: lt.signedAmount } : lt;
+          });
+        }
+        committedTxs = deduplicateLedgerTransactions(committedTxs);
+        const updatedContacts = latestBaseContacts.map((c) => {
+          const isTarget =
+            isTransactionForContact({ ...c, signedAmount: 0 } as any, contact, authUser?.username, authUser?.id) ||
+            (c.id ? c.id === contact.id : c.name.toLowerCase() === contact.name.toLowerCase());
+          if (isTarget) {
+            return {
+              ...c,
+              netBalanceUSD: finalNet,
+              totalPaidUSD: (c.totalPaidUSD || 0) + offsetUSD,
+              totalGivenUSD: (c.totalGivenUSD || 0) + offsetUSD,
+            };
+          }
+          return c;
+        });
+        const committedContacts = recalculateContactBalances(updatedContacts, committedTxs);
+        transactionsRef.current = committedTxs;
+        contactsRef.current = committedContacts;
+        setTransactions(committedTxs);
+        setContacts(committedContacts);
+        storageService.saveTransactions(committedTxs, activeAccount.id, activeAccount.mode);
+        storageService.saveContacts(committedContacts, activeAccount.id, activeAccount.mode);
+        syncCurrentLedger(
+          committedContacts,
+          committedTxs,
+          typeof currentWalletCashRef.current === 'number'
+            ? currentWalletCashRef.current
+            : (settingsRef.current.currentWalletCash ?? 0),
+          settingsRef.current
+        );
+      };
+
       // CRITICAL: Wallet cash is NOT modified in Stage 1 mutual offset!
       if (isOnline && authUser && isPeerFriend) {
         const netMutEpoch = activeAccountEpochRef.current;
-        const netWalletCashSnap = currentWalletCashRef.current ?? settingsRef.current.currentWalletCash ?? 0;
-        const netSettingsSnap = settingsRef.current;
         const clientNettingId = `net_${Date.now()}_${generateSecureIdSuffix(6)}`;
         const netTxAliases = new Set<string>();
         for (const nt of allNettingStageTxs) {
@@ -6741,117 +6698,74 @@ export default function App() {
         for (const oid of offsetSettledIds) {
           for (const a of expandClientTxAliases(oid)) netTxAliases.add(a);
         }
-        const prevNetTxsById = capturePreEditTxsMap(prevTxsBeforeNetting, netTxAliases);
-        let nettingErrMsg: string | undefined;
-        const rollbackNetting = (errMsg?: string) => {
-          if (netMutEpoch !== activeAccountEpochRef.current) return;
-          nettingErrMsg = formatServerOrOfflineError(
-            errMsg,
-            '⚠️ تعذر تأكيد المقاصة التبادلية في السيرفر، تم التراجع عن التحديث المحلي',
-            '⚠️ Server rejected bilateral netting; local changes reverted'
-          );
-          executeSurgicalSettlementRollback({
-            txAliases: netTxAliases,
-            prevTxsById: prevNetTxsById,
-            walletCashDeltaApplied: 0,
-            errMsg,
-            fallbackErrMsg: isArabic
-              ? '⚠️ تعذر تأكيد المقاصة التبادلية في السيرفر، تم التراجع عن التحديث المحلي'
-              : '⚠️ Server rejected bilateral netting; local changes reverted',
-          });
-        };
-        addInFlightTxAliases(netTxAliases);
-        let nettingOk = false;
-        try {
-          const netOutcome = await runTrackedMutation(() =>
-            enqueueAccountTxMutation(netTxAliases, () => {
-              if (netMutEpoch !== activeAccountEpochRef.current) {
-                return Promise.resolve({ kind: 'COMMIT' as const, data: null });
-              }
-              return executeOptimisticMutationWithRollback({
-                mutate: () => {
-                  const peerUsernameFromNetting = (() => {
-                    for (const d of allNettingStageTxs) {
-                      const tU = cleanUsername(d?.targetUsername);
-                      if (tU && tU !== myUserClean) return tU;
-                      const sU = cleanUsername(d?.senderUsername);
-                      if (sU && sU !== myUserClean) return sU;
-                    }
-                    return '';
-                  })();
-                  const nettingUserB =
-                    resolveAuthenticContactUsername(contact) ||
-                    peerUsernameFromNetting ||
-                    resolveContactPeerUsername(contact);
-                  return apiService.performBilateralNetting({
-                    userA: authUser.username,
-                    userB: nettingUserB,
-                    currency: nettingCurrencyParam,
-                    mode: activeAccount.mode,
-                    debtTransactionIds: Array.from(new Set(offsetSettledIds)),
-                    clientNettingId,
-                    idempotencyKey: clientNettingId,
-                  });
-                },
-                onForceLogout: (err) => forcedLogoutHandlerRef.current(err),
-                onRollback: (err) => rollbackNetting(err),
-                onCommit: (_resCash, netRes) => {
-                  if (netMutEpoch !== activeAccountEpochRef.current) return;
-                  let committedTxs = transactionsRef.current || dedupedUpdatedTxs;
-                  const srvUpdatedList = Array.isArray((netRes as any)?.updatedTransactions)
-                    ? ((netRes as any).updatedTransactions as Transaction[])
-                    : [];
-                  if (srvUpdatedList.length > 0) {
-                    const srvMap = new Map<string, Transaction>();
-                    for (const stx of srvUpdatedList) {
-                      for (const a of expandClientTxAliases(stx.id)) srvMap.set(a, stx);
-                    }
-                    committedTxs = committedTxs.map((lt) => {
-                      const match = srvMap.get(lt.id);
-                      return match ? { ...lt, ...match, signedAmount: lt.signedAmount } : lt;
-                    });
-                  }
-                  committedTxs = deduplicateLedgerTransactions(committedTxs);
-                  const committedContacts = recalculateContactBalances(contactsRef.current || updatedContacts, committedTxs);
-                  transactionsRef.current = committedTxs;
-                  contactsRef.current = committedContacts;
-                  setTransactions(committedTxs);
-                  setContacts(committedContacts);
-                  storageService.saveTransactions(committedTxs, activeAccount.id, activeAccount.mode);
-                  storageService.saveContacts(committedContacts, activeAccount.id, activeAccount.mode);
-                  syncCurrentLedger(
-                    committedContacts,
-                    committedTxs,
-                    typeof currentWalletCashRef.current === 'number' ? currentWalletCashRef.current : netWalletCashSnap,
-                    settingsRef.current || netSettingsSnap
-                  );
-                  broadcastRealtimeSync();
-                  showNettingSuccessToast();
-                },
-              });
-            })
-          );
-          nettingOk = netOutcome.kind === 'COMMIT';
-          if (!nettingOk && !nettingErrMsg) {
-            nettingErrMsg = formatServerOrOfflineError(
-              (netOutcome as any)?.error,
-              '⚠️ تعذر تأكيد المقاصة التبادلية في السيرفر، تم التراجع عن التحديث المحلي',
-              '⚠️ Server rejected bilateral netting; local changes reverted'
-            );
+        const peerUsernameFromNetting = (() => {
+          for (const d of allNettingStageTxs) {
+            const tU = cleanUsername(d?.targetUsername);
+            if (tU && tU !== myUserClean) return tU;
+            const sU = cleanUsername(d?.senderUsername);
+            if (sU && sU !== myUserClean) return sU;
           }
-        } catch (err: any) {
-          nettingOk = false;
-          nettingErrMsg = formatServerOrOfflineError(
-            err,
-            '⚠️ تعذر تأكيد المقاصة التبادلية في السيرفر، تم التراجع عن التحديث المحلي',
-            '⚠️ Server rejected bilateral netting; local changes reverted'
+          return '';
+        })();
+        const nettingUserB =
+          resolveAuthenticContactUsername(contact) ||
+          peerUsernameFromNetting ||
+          resolveContactPeerUsername(contact);
+        addInFlightTxAliases(netTxAliases);
+        let netResult: { ok: boolean; error?: string } = { ok: false };
+        try {
+          netResult = await runTrackedMutation(() =>
+            enqueueAccountTxMutation(netTxAliases, async (): Promise<{ ok: boolean; error?: string }> => {
+              if (netMutEpoch !== activeAccountEpochRef.current) return { ok: true };
+              try {
+                const netRes = await apiService.performBilateralNetting({
+                  userA: authUser.username,
+                  userB: nettingUserB,
+                  currency: nettingCurrencyParam,
+                  mode: activeAccount.mode,
+                  debtTransactionIds: Array.from(new Set(offsetSettledIds)),
+                  clientNettingId,
+                  idempotencyKey: clientNettingId,
+                });
+                if (netMutEpoch !== activeAccountEpochRef.current) return { ok: true };
+                if (netRes && (netRes.accountDeleted || netRes.sessionRevoked)) {
+                  forcedLogoutHandlerRef.current(netRes.error);
+                  return { ok: false, error: netRes.error };
+                }
+                if (!netRes || !netRes.success) {
+                  const errMsg = formatServerOrOfflineError(
+                    netRes,
+                    '⚠️ تعذر تأكيد المقاصة التبادلية في السيرفر',
+                    '⚠️ Server rejected bilateral netting'
+                  );
+                  showToast(errMsg);
+                  return { ok: false, error: errMsg };
+                }
+                const srvUpdatedList = Array.isArray((netRes as any)?.updatedTransactions)
+                  ? ((netRes as any).updatedTransactions as Transaction[])
+                  : [];
+                commitStage1NettingState(srvUpdatedList);
+                broadcastRealtimeSync();
+                showNettingSuccessToast();
+                return { ok: true };
+              } catch (err: any) {
+                if (netMutEpoch !== activeAccountEpochRef.current) return { ok: true };
+                const errMsg = formatServerOrOfflineError(
+                  err,
+                  '⚠️ تعذر تأكيد المقاصة التبادلية في السيرفر',
+                  '⚠️ Server rejected bilateral netting'
+                );
+                showToast(errMsg);
+                return { ok: false, error: errMsg };
+              }
+            })
           );
         } finally {
           removeInFlightTxAliases(netTxAliases);
         }
-        return nettingOk ? { ok: true } : { ok: false, error: nettingErrMsg };
+        return netResult;
       } else {
-        syncCurrentLedger(updatedContacts, dedupedUpdatedTxs, currentWalletCashRef.current ?? settingsRef.current.currentWalletCash ?? 0, settingsRef.current);
+        commitStage1NettingState();
         showNettingSuccessToast();
         return { ok: true };
       }
@@ -7115,37 +7029,6 @@ export default function App() {
         updatedAt: settleNowIso,
       };
 
-      const currentTxsQuickSettle = transactionsRef.current || transactions;
-      const prevTxsBeforeSettle = currentTxsQuickSettle;
-      const updatedTxs = currentTxsQuickSettle.map((t) => {
-        if (!isSettlementTransaction(t) && selectedClaimDebts.some((sd) => isSameDebt(t, sd))) {
-          const nextSts = Array.isArray(t.settlementRequestTimestamps) ? [...t.settlementRequestTimestamps] : [];
-          nextSts.push(settleNowIso);
-          return {
-            ...t,
-            settlementRequestTimestamps: nextSts,
-            pendingSettlement: {
-              requestedBy: authUser?.username || activeAccount.name,
-              requestedAmount: settleAmountInDisplay,
-              paymentCurrency: payCurrVal,
-              paidAmount: payAmtVal,
-              exchangeRate: isCrossCurrency ? paymentMeta!.exchangeRate : 1,
-              status: 'PENDING' as const,
-              requestedAt: settleNowIso,
-              settlementTxId: settlementTx.id,
-              isPartial,
-            },
-            updatedAt: settleNowIso,
-          };
-        }
-        return t;
-      });
-
-      const dedupedUpdatedTxs = deduplicateLedgerTransactions([settlementTx, ...updatedTxs]);
-      transactionsRef.current = dedupedUpdatedTxs;
-      setTransactions(dedupedUpdatedTxs);
-      storageService.saveTransactions(dedupedUpdatedTxs, activeAccount.id, activeAccount.mode);
-
       const showClaimSentToast = () => {
         showToast(
           isArabic
@@ -7158,30 +7041,53 @@ export default function App() {
         );
       };
 
+      const commitStage2AClaimState = (srvSettleTx?: Transaction) => {
+        const latestBaseTxs = transactionsRef.current || transactions;
+        const resolvedSettleTx: Transaction = srvSettleTx?.id
+          ? { ...settlementTx, ...srvSettleTx, signedAmount: settlementTx.signedAmount }
+          : settlementTx;
+        const updatedTxs = latestBaseTxs.map((t) => {
+          if (!isSettlementTransaction(t) && selectedClaimDebts.some((sd) => isSameDebt(t, sd))) {
+            const nextSts = Array.isArray(t.settlementRequestTimestamps) ? [...t.settlementRequestTimestamps] : [];
+            nextSts.push(settleNowIso);
+            return {
+              ...t,
+              settlementRequestTimestamps: nextSts,
+              pendingSettlement: {
+                requestedBy: authUser?.username || activeAccount.name,
+                requestedAmount: settleAmountInDisplay,
+                paymentCurrency: payCurrVal,
+                paidAmount: payAmtVal,
+                exchangeRate: isCrossCurrency ? paymentMeta!.exchangeRate : 1,
+                status: 'PENDING' as const,
+                requestedAt: settleNowIso,
+                settlementTxId: resolvedSettleTx.id,
+                isPartial,
+              },
+              updatedAt: settleNowIso,
+            };
+          }
+          return t;
+        });
+        const committedTxs = deduplicateLedgerTransactions([resolvedSettleTx, ...updatedTxs]);
+        transactionsRef.current = committedTxs;
+        setTransactions(committedTxs);
+        storageService.saveTransactions(committedTxs, activeAccount.id, activeAccount.mode);
+        syncCurrentLedger(contactsRef.current || contacts, committedTxs);
+      };
+
       if (authUser) {
         const claimMutEpoch = activeAccountEpochRef.current;
         const claimAliases = new Set<string>(buildEditTxAliases(settlementTx));
         for (const sd of selectedClaimDebts) {
           for (const a of buildEditTxAliases(sd)) claimAliases.add(a);
         }
-        const prevClaimTxsById = capturePreEditTxsMap(prevTxsBeforeSettle, claimAliases);
-        const removeClaimIds = new Set<string>(expandClientTxAliases(settlementTx.id));
-        const rollbackClaimSettle = (errMsg?: string) => {
-          if (claimMutEpoch !== activeAccountEpochRef.current) return;
-          executeSurgicalSettlementRollback({
-            txAliases: claimAliases,
-            prevTxsById: prevClaimTxsById,
-            removeTxIds: removeClaimIds,
-            walletCashDeltaApplied: 0,
-            errMsg,
-            fallbackErrMsg: isArabic ? '⚠️ تعذر إرسال طلب السداد' : '⚠️ Failed to send settlement request',
-          });
-        };
         addInFlightTxAliases(claimAliases);
         let claimResult: { ok: boolean; error?: string } = { ok: false };
         try {
           claimResult = await runTrackedMutation(() =>
             enqueueAccountTxMutation(claimAliases, async (): Promise<{ ok: boolean; error?: string }> => {
+              if (claimMutEpoch !== activeAccountEpochRef.current) return { ok: true };
               try {
                 const res = await apiService.createOnlineTransaction({
                   senderUserId: authUser.id,
@@ -7196,39 +7102,37 @@ export default function App() {
                   return { ok: false, error: res.error };
                 }
                 if (!res || !res.success) {
-                  const errText = formatServerOrOfflineError(
-                    res,
-                    '⚠️ تعذر إرسال طلب السداد',
-                    '⚠️ Failed to send settlement request'
-                  );
-                  rollbackClaimSettle(errText);
+                  const errText =
+                    res?.error || res?.message
+                      ? formatServerOrOfflineError(
+                          res,
+                          '⚠️ تعذر إرسال طلب السداد',
+                          '⚠️ Failed to send settlement request'
+                        )
+                      : res?.pendingLimitReached
+                      ? getPendingPeerLimitReachedMessage(isArabic)
+                      : res?.quotaExceeded
+                      ? getUnifiedLimitReachedMessage(isArabic)
+                      : formatServerOrOfflineError(
+                          res,
+                          '⚠️ تعذر إرسال طلب السداد',
+                          '⚠️ Failed to send settlement request'
+                        );
+                  showToast(errText);
                   return { ok: false, error: errText };
                 }
-                let latestTxs = transactionsRef.current || dedupedUpdatedTxs;
-                const srvSettleTx = (res as any)?.transaction as Transaction | undefined;
-                if (srvSettleTx?.id) {
-                  latestTxs = deduplicateLedgerTransactions(
-                    latestTxs.map((lt) =>
-                      lt.id === settlementTx.id || lt.id === srvSettleTx.id
-                        ? { ...lt, ...srvSettleTx, signedAmount: lt.signedAmount }
-                        : lt
-                    )
-                  );
-                  transactionsRef.current = latestTxs;
-                  setTransactions(latestTxs);
-                  storageService.saveTransactions(latestTxs, activeAccount.id, activeAccount.mode);
-                }
-                syncCurrentLedger(contactsRef.current || contacts, latestTxs);
+                commitStage2AClaimState((res as any)?.transaction as Transaction | undefined);
                 broadcastRealtimeSync();
                 showClaimSentToast();
                 return { ok: true };
               } catch (err: any) {
+                if (claimMutEpoch !== activeAccountEpochRef.current) return { ok: true };
                 const errText = formatServerOrOfflineError(
                   err,
                   '⚠️ تعذر إرسال طلب السداد',
                   '⚠️ Failed to send settlement request'
                 );
-                rollbackClaimSettle(errText);
+                showToast(errText);
                 return { ok: false, error: errText };
               }
             })
@@ -7238,7 +7142,7 @@ export default function App() {
         }
         return claimResult;
       } else {
-        syncCurrentLedger(contactsRef.current || contacts, dedupedUpdatedTxs);
+        commitStage2AClaimState();
         showClaimSentToast();
         return { ok: true };
       }
@@ -7316,51 +7220,6 @@ export default function App() {
         return { ok: false, error: deficitErr };
       }
     }
-
-    const prevContactsBeforeSettle = contactsRef.current || contacts;
-    const prevTxsBeforeSettleB = transactionsRef.current || transactions;
-    const prevWalletCashBeforeSettle = typeof currentWalletCashRef.current === 'number'
-      ? currentWalletCashRef.current
-      : (settingsRef.current.currentWalletCash ?? 0);
-    const prevSettingsBeforeSettle = settingsRef.current;
-
-    const updatedContacts = contacts.map((c) => {
-      const isTargetContact = contact.id ? c.id === contact.id : c.name.toLowerCase() === contact.name.toLowerCase();
-      if (isTargetContact) {
-        const nextNetUSD = isPartial
-          ? Math.round(((c.netBalanceUSD || 0) + balancingSignedAmount) * 100) / 100
-          : 0;
-        return {
-          ...c,
-          netBalanceUSD: Math.abs(nextNetUSD) <= 0.01 ? 0 : nextNetUSD,
-          totalPaidUSD: balancingSignedAmount < 0 ? (c.totalPaidUSD || 0) + Math.abs(balancingSignedAmount) : (c.totalPaidUSD || 0),
-          totalGivenUSD: balancingSignedAmount > 0 ? (c.totalGivenUSD || 0) + balancingSignedAmount : (c.totalGivenUSD || 0),
-        };
-      }
-      return c;
-    });
-
-    contactsRef.current = updatedContacts;
-    setContacts(updatedContacts);
-    storageService.saveContacts(updatedContacts, activeAccount.id, activeAccount.mode);
-
-    const baseWalletCashQuick = typeof currentWalletCashRef.current === 'number'
-      ? currentWalletCashRef.current
-      : (settingsRef.current.currentWalletCash ?? 0);
-    const activeWalletCurrQuick = settingsRef.current.walletCurrency || 'USD';
-    const isZeroDecWalletQuick = ['LBP', 'IQD', 'JPY', 'IRR'].includes(activeWalletCurrQuick);
-    const rawUpdatedQuick = baseWalletCashQuick + deltaInWallet;
-    const updatedWalletCash = isZeroDecWalletQuick ? Math.round(rawUpdatedQuick) : Math.round(rawUpdatedQuick * 100) / 100;
-    const updatedSettings = { ...settingsRef.current, currentWalletCash: updatedWalletCash };
-    currentWalletCashRef.current = updatedWalletCash;
-    if (deltaInWallet !== 0) {
-      lastLocalWalletCashMutationRef.current = Date.now();
-      mutationCooldownUntilRef.current = Date.now() + 4000;
-    }
-    settingsRef.current = updatedSettings;
-    setSettings(updatedSettings);
-    storageService.saveSettings(updatedSettings, activeAccount.id, activeAccount.mode);
-    storageService.saveWalletCash(updatedWalletCash, activeAccount.id, activeAccount.mode);
 
     const nowIso = new Date().toISOString();
     let remainingRepayUSD = settleAmountUSD;
@@ -7602,13 +7461,6 @@ export default function App() {
       });
     }
 
-    const updatedExistingTxs = transactions.map((t) => txUpdatesMap.get(t.id) || t);
-
-    const updated = deduplicateLedgerTransactions(updatedExistingTxs);
-    transactionsRef.current = updated;
-    setTransactions(updated);
-    storageService.saveTransactions(updated, activeAccount.id, activeAccount.mode);
-
     const showQuickSettleSuccessToast = () => {
       showToast(
         isArabic
@@ -7621,10 +7473,79 @@ export default function App() {
       );
     };
 
-    if (isOnline && authUser) {
-      apiService.updateSessionUser({ walletCash: updatedWalletCash });
-      saveRegisteredUser({ ...authUser, walletCash: updatedWalletCash });
+    const commitStage2BState = (serverCashOverride?: number) => {
+      const latestContacts = contactsRef.current || contacts;
+      const latestTxs = transactionsRef.current || transactions;
+      const latestSettings = settingsRef.current;
+      const latestCash =
+        typeof currentWalletCashRef.current === 'number'
+          ? currentWalletCashRef.current
+          : (latestSettings.currentWalletCash ?? 0);
+      const activeWalletCurrQuick = latestSettings.walletCurrency || 'USD';
+      const isZeroDecWalletQuick = ['LBP', 'IQD', 'JPY', 'IRR'].includes(activeWalletCurrQuick);
+      const rawUpdatedQuick = latestCash + deltaInWallet;
+      const computedWalletCash = isZeroDecWalletQuick
+        ? Math.round(rawUpdatedQuick)
+        : Math.round(rawUpdatedQuick * 100) / 100;
+      const finalWalletCash =
+        typeof serverCashOverride === 'number'
+          ? resolveAuthoritativeDirectCash(serverCashOverride, computedWalletCash).serverCash
+          : computedWalletCash;
+      const updatedSettings = { ...latestSettings, currentWalletCash: finalWalletCash };
 
+      const updatedContacts = latestContacts.map((c) => {
+        const isTargetContact = contact.id
+          ? c.id === contact.id
+          : c.name.toLowerCase() === contact.name.toLowerCase();
+        if (isTargetContact) {
+          const nextNetUSD = isPartial
+            ? Math.round(((c.netBalanceUSD || 0) + balancingSignedAmount) * 100) / 100
+            : 0;
+          return {
+            ...c,
+            netBalanceUSD: Math.abs(nextNetUSD) <= 0.01 ? 0 : nextNetUSD,
+            totalPaidUSD:
+              balancingSignedAmount < 0
+                ? (c.totalPaidUSD || 0) + Math.abs(balancingSignedAmount)
+                : (c.totalPaidUSD || 0),
+            totalGivenUSD:
+              balancingSignedAmount > 0
+                ? (c.totalGivenUSD || 0) + balancingSignedAmount
+                : (c.totalGivenUSD || 0),
+          };
+        }
+        return c;
+      });
+      const updatedTxs = deduplicateLedgerTransactions(
+        latestTxs.map((t) => txUpdatesMap.get(t.id) || t)
+      );
+
+      contactsRef.current = updatedContacts;
+      setContacts(updatedContacts);
+      storageService.saveContacts(updatedContacts, activeAccount.id, activeAccount.mode);
+
+      currentWalletCashRef.current = finalWalletCash;
+      if (deltaInWallet !== 0 || finalWalletCash !== latestCash) {
+        lastLocalWalletCashMutationRef.current = Date.now();
+        mutationCooldownUntilRef.current = Date.now() + 4000;
+      }
+      settingsRef.current = updatedSettings;
+      setSettings(updatedSettings);
+      storageService.saveSettings(updatedSettings, activeAccount.id, activeAccount.mode);
+      storageService.saveWalletCash(finalWalletCash, activeAccount.id, activeAccount.mode);
+
+      transactionsRef.current = updatedTxs;
+      setTransactions(updatedTxs);
+      storageService.saveTransactions(updatedTxs, activeAccount.id, activeAccount.mode);
+
+      if (isOnline && authUser) {
+        apiService.updateSessionUser({ walletCash: finalWalletCash });
+        saveRegisteredUser({ ...authUser, walletCash: finalWalletCash });
+      }
+      syncCurrentLedger(updatedContacts, updatedTxs, finalWalletCash, updatedSettings);
+    };
+
+    if (isOnline && authUser) {
       const multiMutEpoch = activeAccountEpochRef.current;
       const multiAliases = new Set<string>();
       for (const utx of txUpdatesMap.values()) {
@@ -7634,99 +7555,74 @@ export default function App() {
         if (!sdId) continue;
         for (const a of expandClientTxAliases(sdId)) multiAliases.add(a);
       }
-      const prevMultiTxsById = capturePreEditTxsMap(prevTxsBeforeSettleB, multiAliases);
-      const multiWalletDelta = updatedWalletCash - prevWalletCashBeforeSettle;
 
       if (isPeerFriend) {
         const clientMultiSettleId = `ms_${Date.now()}_${generateSecureIdSuffix(6)}`;
-        let multiErrMsg: string | undefined;
-        const rollbackMultiSettle = (errMsg?: string) => {
-          if (multiMutEpoch !== activeAccountEpochRef.current) return;
-          multiErrMsg = formatServerOrOfflineError(
-            errMsg,
-            '⚠️ تعذر تأكيد تسوية الديون في السيرفر، تم التراجع عن التحديث المحلي',
-            '⚠️ Server rejected debt settlement; local changes reverted'
-          );
-          executeSurgicalSettlementRollback({
-            txAliases: multiAliases,
-            prevTxsById: prevMultiTxsById,
-            walletCashDeltaApplied: multiWalletDelta,
-            errMsg,
-            fallbackErrMsg: isArabic
-              ? '⚠️ تعذر تأكيد تسوية الديون في السيرفر، تم التراجع عن التحديث المحلي'
-              : '⚠️ Server rejected debt settlement; local changes reverted',
-          });
-        };
+        const peerUsernameFromUpdates = (() => {
+          for (const utx of txUpdatesMap.values()) {
+            const tU = cleanUsername(utx.targetUsername);
+            if (tU && tU !== myUserClean) return tU;
+            const sU = cleanUsername(utx.senderUsername);
+            if (sU && sU !== myUserClean) return sU;
+          }
+          return '';
+        })();
+        const peerUsername =
+          resolveAuthenticContactUsername(contact) ||
+          peerUsernameFromUpdates ||
+          resolveContactPeerUsername(contact);
+        const uniqueSettledDebtIds = Array.from(new Set(settledDebtIds.filter(Boolean)));
 
         addInFlightTxAliases(multiAliases);
-        let multiOk = false;
+        let multiResult: { ok: boolean; error?: string } = { ok: false };
         try {
-          const multiOutcome = await runTrackedMutation(() =>
-            enqueueAccountTxMutation(multiAliases, () => {
-              if (multiMutEpoch !== activeAccountEpochRef.current) {
-                return Promise.resolve({ kind: 'COMMIT' as const, data: null });
-              }
-              return executeOptimisticMutationWithRollback({
-                mutate: () => {
-                  const peerUsernameFromUpdates = (() => {
-                    for (const utx of txUpdatesMap.values()) {
-                      const tU = cleanUsername(utx.targetUsername);
-                      if (tU && tU !== myUserClean) return tU;
-                      const sU = cleanUsername(utx.senderUsername);
-                      if (sU && sU !== myUserClean) return sU;
-                    }
-                    return '';
-                  })();
-                  const peerUsername =
-                    resolveAuthenticContactUsername(contact) ||
-                    peerUsernameFromUpdates ||
-                    resolveContactPeerUsername(contact);
-                  const uniqueSettledDebtIds = Array.from(new Set(settledDebtIds.filter(Boolean)));
-                  return apiService.settleMultiDebtOnline({
-                    payerUsername: isDebtor ? authUser.username : peerUsername,
-                    recipientUsername: isDebtor ? peerUsername : authUser.username,
-                    paymentAmount: payAmtVal,
-                    currency: payCurrVal,
-                    debtTransactionIds: uniqueSettledDebtIds.length > 0 ? uniqueSettledDebtIds : undefined,
-                    clientMultiSettleId,
-                    idempotencyKey: clientMultiSettleId,
-                  });
-                },
-                onForceLogout: (err) => forcedLogoutHandlerRef.current(err),
-                onRollback: (err) => rollbackMultiSettle(err),
-                onCommit: () => {
-                  if (multiMutEpoch !== activeAccountEpochRef.current) return;
-                  syncCurrentLedger(
-                    contactsRef.current || updatedContacts,
-                    transactionsRef.current || updated,
-                    currentWalletCashRef.current ?? updatedWalletCash,
-                    settingsRef.current || updatedSettings
+          multiResult = await runTrackedMutation(() =>
+            enqueueAccountTxMutation(multiAliases, async (): Promise<{ ok: boolean; error?: string }> => {
+              if (multiMutEpoch !== activeAccountEpochRef.current) return { ok: true };
+              try {
+                const res = await apiService.settleMultiDebtOnline({
+                  payerUsername: isDebtor ? authUser.username : peerUsername,
+                  recipientUsername: isDebtor ? peerUsername : authUser.username,
+                  paymentAmount: payAmtVal,
+                  currency: payCurrVal,
+                  debtTransactionIds: uniqueSettledDebtIds.length > 0 ? uniqueSettledDebtIds : undefined,
+                  clientMultiSettleId,
+                  idempotencyKey: clientMultiSettleId,
+                });
+                if (multiMutEpoch !== activeAccountEpochRef.current) return { ok: true };
+                if (res && (res.accountDeleted || res.sessionRevoked)) {
+                  forcedLogoutHandlerRef.current(res.error);
+                  return { ok: false, error: res.error };
+                }
+                if (!res || !res.success) {
+                  const errMsg = formatServerOrOfflineError(
+                    res,
+                    '⚠️ تعذر تأكيد تسوية الديون في السيرفر',
+                    '⚠️ Server rejected debt settlement'
                   );
-                  broadcastRealtimeSync();
-                  showQuickSettleSuccessToast();
-                },
-              });
+                  showToast(errMsg);
+                  return { ok: false, error: errMsg };
+                }
+                commitStage2BState();
+                broadcastRealtimeSync();
+                showQuickSettleSuccessToast();
+                return { ok: true };
+              } catch (err: any) {
+                if (multiMutEpoch !== activeAccountEpochRef.current) return { ok: true };
+                const errMsg = formatServerOrOfflineError(
+                  err,
+                  '⚠️ تعذر تأكيد تسوية الديون في السيرفر',
+                  '⚠️ Server rejected debt settlement'
+                );
+                showToast(errMsg);
+                return { ok: false, error: errMsg };
+              }
             })
-          );
-          multiOk = multiOutcome.kind === 'COMMIT';
-          if (!multiOk && !multiErrMsg) {
-            multiErrMsg = formatServerOrOfflineError(
-              (multiOutcome as any)?.error,
-              '⚠️ تعذر تأكيد تسوية الديون في السيرفر، تم التراجع عن التحديث المحلي',
-              '⚠️ Server rejected debt settlement; local changes reverted'
-            );
-          }
-        } catch (err: any) {
-          multiOk = false;
-          multiErrMsg = formatServerOrOfflineError(
-            err,
-            '⚠️ تعذر تأكيد تسوية الديون في السيرفر، تم التراجع عن التحديث المحلي',
-            '⚠️ Server rejected debt settlement; local changes reverted'
           );
         } finally {
           removeInFlightTxAliases(multiAliases);
         }
-        return multiOk ? { ok: true } : { ok: false, error: multiErrMsg };
+        return multiResult;
       } else {
         const directSettlements = Array.from(txUpdatesMap.values()).map((updTx) => {
           const lastRep = Array.isArray(updTx.repaymentHistory) && updTx.repaymentHistory.length > 0
@@ -7743,103 +7639,65 @@ export default function App() {
           };
         });
         if (directSettlements.length > 0) {
-          let directMultiErrMsg: string | undefined;
-          const rollbackDirectMultiSettle = (errMsg?: string) => {
-            if (multiMutEpoch !== activeAccountEpochRef.current) return;
-            directMultiErrMsg = formatServerOrOfflineError(
-              errMsg,
-              '⚠️ تعذر تأكيد تسوية الديون في السيرفر، تم التراجع عن التحديث المحلي',
-              '⚠️ Server rejected debt settlement; local changes reverted'
-            );
-            executeSurgicalSettlementRollback({
-              txAliases: multiAliases,
-              prevTxsById: prevMultiTxsById,
-              walletCashDeltaApplied: multiWalletDelta,
-              errMsg,
-              fallbackErrMsg: isArabic
-                ? '⚠️ تعذر تأكيد تسوية الديون في السيرفر، تم التراجع عن التحديث المحلي'
-                : '⚠️ Server rejected debt settlement; local changes reverted',
-            });
-          };
-
           addInFlightTxAliases(multiAliases);
-          let directMultiOk = false;
+          let directMultiResult: { ok: boolean; error?: string } = { ok: false };
           try {
-            const directOutcome = await runTrackedMutation(() =>
-              enqueueAccountTxMutation(multiAliases, () => {
-                if (multiMutEpoch !== activeAccountEpochRef.current) {
-                  return Promise.resolve({ kind: 'COMMIT' as const, data: null });
-                }
-                return executeOptimisticMutationWithRollback({
-                  mutate: () =>
-                    apiService.settleDirectTransaction({
-                      userId: authUser.id,
-                      accountId: activeAccount.id,
-                      username: authUser.username,
-                      settlements: directSettlements,
-                      mode: activeAccount.mode,
-                    }),
-                  onForceLogout: (err) => forcedLogoutHandlerRef.current(err),
-                  onRollback: (err) => rollbackDirectMultiSettle(err),
-                  onCommit: (resWalletCash) => {
-                    if (multiMutEpoch !== activeAccountEpochRef.current) return;
-                    const isOnlyQueuedOp = getTotalPendingTxQueueCount() <= 1;
-                    const optimisticCashNow =
-                      typeof currentWalletCashRef.current === 'number'
-                        ? currentWalletCashRef.current
-                        : updatedWalletCash;
-                    let finalCash = optimisticCashNow;
-                    let nextSettleSettings = settingsRef.current || updatedSettings;
-                    if (isOnlyQueuedOp) {
-                      const { serverCash } = resolveAuthoritativeDirectCash(resWalletCash, optimisticCashNow);
-                      finalCash = serverCash;
-                      nextSettleSettings = { ...settingsRef.current, currentWalletCash: serverCash };
-                      currentWalletCashRef.current = serverCash;
-                      settingsRef.current = nextSettleSettings;
-                      setSettings(nextSettleSettings);
-                      storageService.saveSettings(nextSettleSettings, activeAccount.id, activeAccount.mode);
-                      storageService.saveWalletCash(serverCash, activeAccount.id, activeAccount.mode);
-                      apiService.updateSessionUser({ walletCash: serverCash });
-                      saveRegisteredUser({ ...authUser, walletCash: serverCash });
-                    }
-                    syncCurrentLedger(
-                      contactsRef.current || updatedContacts,
-                      transactionsRef.current || updated,
-                      finalCash,
-                      nextSettleSettings
+            directMultiResult = await runTrackedMutation(() =>
+              enqueueAccountTxMutation(multiAliases, async (): Promise<{ ok: boolean; error?: string }> => {
+                if (multiMutEpoch !== activeAccountEpochRef.current) return { ok: true };
+                try {
+                  const res = await apiService.settleDirectTransaction({
+                    userId: authUser.id,
+                    accountId: activeAccount.id,
+                    username: authUser.username,
+                    settlements: directSettlements,
+                    mode: activeAccount.mode,
+                  });
+                  if (multiMutEpoch !== activeAccountEpochRef.current) return { ok: true };
+                  if (res && (res.accountDeleted || res.sessionRevoked)) {
+                    forcedLogoutHandlerRef.current(res.error);
+                    return { ok: false, error: res.error };
+                  }
+                  if (!res || !res.success) {
+                    const errMsg = formatServerOrOfflineError(
+                      res,
+                      '⚠️ تعذر تأكيد تسوية الديون في السيرفر',
+                      '⚠️ Server rejected debt settlement'
                     );
-                    showQuickSettleSuccessToast();
-                  },
-                });
+                    showToast(errMsg);
+                    return { ok: false, error: errMsg };
+                  }
+                  const resCash =
+                    getTotalPendingTxQueueCount() <= 1 && typeof res.walletCash === 'number'
+                      ? res.walletCash
+                      : undefined;
+                  commitStage2BState(resCash);
+                  showQuickSettleSuccessToast();
+                  return { ok: true };
+                } catch (err: any) {
+                  if (multiMutEpoch !== activeAccountEpochRef.current) return { ok: true };
+                  const errMsg = formatServerOrOfflineError(
+                    err,
+                    '⚠️ تعذر تأكيد تسوية الديون في السيرفر',
+                    '⚠️ Server rejected debt settlement'
+                  );
+                  showToast(errMsg);
+                  return { ok: false, error: errMsg };
+                }
               })
-            );
-            directMultiOk = directOutcome.kind === 'COMMIT';
-            if (!directMultiOk && !directMultiErrMsg) {
-              directMultiErrMsg = formatServerOrOfflineError(
-                (directOutcome as any)?.error,
-                '⚠️ تعذر تأكيد تسوية الديون في السيرفر، تم التراجع عن التحديث المحلي',
-                '⚠️ Server rejected debt settlement; local changes reverted'
-              );
-            }
-          } catch (err: any) {
-            directMultiOk = false;
-            directMultiErrMsg = formatServerOrOfflineError(
-              err,
-              '⚠️ تعذر تأكيد تسوية الديون في السيرفر، تم التراجع عن التحديث المحلي',
-              '⚠️ Server rejected debt settlement; local changes reverted'
             );
           } finally {
             removeInFlightTxAliases(multiAliases);
           }
-          return directMultiOk ? { ok: true } : { ok: false, error: directMultiErrMsg };
+          return directMultiResult;
         } else {
-          syncCurrentLedger(updatedContacts, updated, updatedWalletCash, updatedSettings);
+          commitStage2BState();
           showQuickSettleSuccessToast();
           return { ok: true };
         }
       }
     } else {
-      syncCurrentLedger(updatedContacts, updated, updatedWalletCash, updatedSettings);
+      commitStage2BState();
       showQuickSettleSuccessToast();
       return { ok: true };
     }
@@ -8066,56 +7924,11 @@ export default function App() {
         updatedAt: settleNowIso,
       };
 
-      // Mark the original debt as having a pending settlement and record timestamp
-      const currentTxsSingleSettle = transactionsRef.current || transactions;
-      const prevTxsBeforeSingleSettle = currentTxsSingleSettle;
-      const updatedTxs = currentTxsSingleSettle.map((t) => {
-        if (!isSettlementTransaction(t) && isSameDebt(t, tx)) {
-          const nextSts = Array.isArray(t.settlementRequestTimestamps) ? [...t.settlementRequestTimestamps] : [];
-          nextSts.push(settleNowIso);
-          return {
-            ...t,
-            settlementRequestTimestamps: nextSts,
-            pendingSettlement: {
-              requestedBy: authUser.username,
-              requestedAmount: payAmt,
-              paymentCurrency: isCrossCurrency ? paymentMeta!.paymentCurrency : txCurr,
-              paidAmount: isCrossCurrency ? paymentMeta!.paidAmount : payAmt,
-              status: 'PENDING' as const,
-              requestedAt: settleNowIso,
-              settlementTxId: settlementTx.id,
-              repaymentRecord,
-              isPartial,
-            },
-            updatedAt: settleNowIso,
-          };
-        }
-        return t;
-      });
-
-      const dedupedUpdatedTxs = deduplicateLedgerTransactions([settlementTx, ...updatedTxs]);
-      transactionsRef.current = dedupedUpdatedTxs;
-      setTransactions(dedupedUpdatedTxs);
-      storageService.saveTransactions(dedupedUpdatedTxs, activeAccount.id, activeAccount.mode);
-
       const singleClaimMutEpoch = activeAccountEpochRef.current;
       const singleClaimAliases = new Set<string>([
         ...buildEditTxAliases(tx),
         ...buildEditTxAliases(settlementTx),
       ]);
-      const prevSingleClaimTxsById = capturePreEditTxsMap(prevTxsBeforeSingleSettle, singleClaimAliases);
-      const removeSingleClaimIds = new Set<string>(expandClientTxAliases(settlementTx.id));
-      const rollbackSingleClaim = (errMsg?: string) => {
-        if (singleClaimMutEpoch !== activeAccountEpochRef.current) return;
-        executeSurgicalSettlementRollback({
-          txAliases: singleClaimAliases,
-          prevTxsById: prevSingleClaimTxsById,
-          removeTxIds: removeSingleClaimIds,
-          walletCashDeltaApplied: 0,
-          errMsg,
-          fallbackErrMsg: isArabic ? '⚠️ تعذر إرسال طلب السداد' : '⚠️ Failed to send settlement claim',
-        });
-      };
 
       const showSingleClaimSuccessToast = () => {
         showToast(
@@ -8129,11 +7942,47 @@ export default function App() {
         );
       };
 
+      const commitCaseASingleClaimState = (srvSettleTx?: Transaction) => {
+        const latestBaseTxs = transactionsRef.current || transactions;
+        const resolvedSettleTx: Transaction = srvSettleTx?.id
+          ? { ...settlementTx, ...srvSettleTx, signedAmount: settlementTx.signedAmount }
+          : settlementTx;
+        const updatedTxs = latestBaseTxs.map((t) => {
+          if (!isSettlementTransaction(t) && isSameDebt(t, tx)) {
+            const nextSts = Array.isArray(t.settlementRequestTimestamps) ? [...t.settlementRequestTimestamps] : [];
+            nextSts.push(settleNowIso);
+            return {
+              ...t,
+              settlementRequestTimestamps: nextSts,
+              pendingSettlement: {
+                requestedBy: authUser.username,
+                requestedAmount: payAmt,
+                paymentCurrency: isCrossCurrency ? paymentMeta!.paymentCurrency : txCurr,
+                paidAmount: isCrossCurrency ? paymentMeta!.paidAmount : payAmt,
+                status: 'PENDING' as const,
+                requestedAt: settleNowIso,
+                settlementTxId: resolvedSettleTx.id,
+                repaymentRecord,
+                isPartial,
+              },
+              updatedAt: settleNowIso,
+            };
+          }
+          return t;
+        });
+        const committedTxs = deduplicateLedgerTransactions([resolvedSettleTx, ...updatedTxs]);
+        transactionsRef.current = committedTxs;
+        setTransactions(committedTxs);
+        storageService.saveTransactions(committedTxs, activeAccount.id, activeAccount.mode);
+        syncCurrentLedger(contactsRef.current || contacts, committedTxs);
+      };
+
       addInFlightTxAliases(singleClaimAliases);
       let singleClaimResult: { ok: boolean; error?: string } = { ok: false };
       try {
         singleClaimResult = await runTrackedMutation(() =>
           enqueueAccountTxMutation(singleClaimAliases, async (): Promise<{ ok: boolean; error?: string }> => {
+            if (singleClaimMutEpoch !== activeAccountEpochRef.current) return { ok: true };
             try {
               const res = await apiService.createOnlineTransaction({
                 senderUserId: authUser.id,
@@ -8148,39 +7997,37 @@ export default function App() {
                 return { ok: false, error: res.error };
               }
               if (!res || !res.success) {
-                const errText = formatServerOrOfflineError(
-                  res,
-                  '⚠️ تعذر إرسال طلب السداد',
-                  '⚠️ Failed to send settlement claim'
-                );
-                rollbackSingleClaim(errText);
+                const errText =
+                  res?.error || res?.message
+                    ? formatServerOrOfflineError(
+                        res,
+                        '⚠️ تعذر إرسال طلب السداد',
+                        '⚠️ Failed to send settlement claim'
+                      )
+                    : res?.pendingLimitReached
+                    ? getPendingPeerLimitReachedMessage(isArabic)
+                    : res?.quotaExceeded
+                    ? getUnifiedLimitReachedMessage(isArabic)
+                    : formatServerOrOfflineError(
+                        res,
+                        '⚠️ تعذر إرسال طلب السداد',
+                        '⚠️ Failed to send settlement claim'
+                      );
+                showToast(errText);
                 return { ok: false, error: errText };
               }
-              let latestTxs = transactionsRef.current || dedupedUpdatedTxs;
-              const srvSettleTx = (res as any)?.transaction as Transaction | undefined;
-              if (srvSettleTx?.id) {
-                latestTxs = deduplicateLedgerTransactions(
-                  latestTxs.map((lt) =>
-                    lt.id === settlementTx.id || lt.id === srvSettleTx.id
-                      ? { ...lt, ...srvSettleTx, signedAmount: lt.signedAmount }
-                      : lt
-                  )
-                );
-                transactionsRef.current = latestTxs;
-                setTransactions(latestTxs);
-                storageService.saveTransactions(latestTxs, activeAccount.id, activeAccount.mode);
-              }
-              syncCurrentLedger(contactsRef.current || contacts, latestTxs);
+              commitCaseASingleClaimState((res as any)?.transaction as Transaction | undefined);
               broadcastRealtimeSync();
               showSingleClaimSuccessToast();
               return { ok: true };
             } catch (err: any) {
+              if (singleClaimMutEpoch !== activeAccountEpochRef.current) return { ok: true };
               const errText = formatServerOrOfflineError(
                 err,
                 '⚠️ تعذر إرسال طلب السداد',
                 '⚠️ Failed to send settlement claim'
               );
-              rollbackSingleClaim(errText);
+              showToast(errText);
               return { ok: false, error: errText };
             }
           })
@@ -8225,52 +8072,6 @@ export default function App() {
       }
     }
 
-    const prevContactsBeforeSingle = contactsRef.current || contacts;
-    const prevTxsBeforeSingle = transactionsRef.current || transactions;
-    const prevWalletCashBeforeSingle = typeof currentWalletCashRef.current === 'number'
-      ? currentWalletCashRef.current
-      : (settingsRef.current.currentWalletCash ?? 0);
-    const prevSettingsBeforeSingle = settingsRef.current;
-
-    let updatedContacts = [...contacts];
-    if (targetContact) {
-      updatedContacts = contacts.map((c) => {
-        if (c.id === targetContact.id || c.name.toLowerCase() === targetContact.name.toLowerCase()) {
-          const updatedNet = (c.netBalanceUSD || 0) + repayDeltaInUSD;
-          const updatedPaid = repayDeltaInUSD < 0 ? (c.totalPaidUSD || 0) + Math.abs(repayDeltaInUSD) : (c.totalPaidUSD || 0);
-          const updatedGiven = repayDeltaInUSD > 0 ? (c.totalGivenUSD || 0) + repayDeltaInUSD : (c.totalGivenUSD || 0);
-          return {
-            ...c,
-            netBalanceUSD: Math.abs(updatedNet) <= 0.01 ? 0 : Math.round(updatedNet * 100) / 100,
-            totalPaidUSD: Math.round(updatedPaid * 100) / 100,
-            totalGivenUSD: Math.round(updatedGiven * 100) / 100,
-          };
-        }
-        return c;
-      });
-      contactsRef.current = updatedContacts;
-      setContacts(updatedContacts);
-      storageService.saveContacts(updatedContacts, activeAccount.id, activeAccount.mode);
-    }
-
-    const baseWalletCashSingle = typeof currentWalletCashRef.current === 'number'
-      ? currentWalletCashRef.current
-      : (settingsRef.current.currentWalletCash ?? 0);
-    const activeWalletCurrSingle = settingsRef.current.walletCurrency || 'USD';
-    const isZeroDecWalletSingle = ['LBP', 'IQD', 'JPY', 'IRR'].includes(activeWalletCurrSingle);
-    const rawUpdatedSingle = baseWalletCashSingle + repayDeltaInWallet;
-    const updatedWalletCash = isZeroDecWalletSingle ? Math.round(rawUpdatedSingle) : Math.round(rawUpdatedSingle * 100) / 100;
-    const updatedSettings = { ...settingsRef.current, currentWalletCash: updatedWalletCash };
-    currentWalletCashRef.current = updatedWalletCash;
-    if (repayDeltaInWallet !== 0) {
-      lastLocalWalletCashMutationRef.current = Date.now();
-      mutationCooldownUntilRef.current = Date.now() + 4000;
-    }
-    settingsRef.current = updatedSettings;
-    setSettings(updatedSettings);
-    storageService.saveSettings(updatedSettings, activeAccount.id, activeAccount.mode);
-    storageService.saveWalletCash(updatedWalletCash, activeAccount.id, activeAccount.mode);
-
     const repaymentRecord = {
       repaymentId: `rep_${Date.now()}_${generateSecureIdSuffix(6)}`,
       payerUsername: isDebtor ? activeAccount.name : tx.contactName,
@@ -8297,34 +8098,6 @@ export default function App() {
             : 'Settled full debt'),
     };
 
-    let updatedTxs = (transactionsRef.current || transactions).map((t) => {
-      if (t.id === tx.id) {
-        const history = Array.isArray(t.repaymentHistory) ? [...t.repaymentHistory] : [];
-        history.push(repaymentRecord);
-        const nowIso = new Date().toISOString();
-        const updatedT: Transaction = {
-          ...t,
-          originalAmount: origAmount,
-          remainingAmount: newRemaining,
-          repaymentHistory: history,
-          repayments: history,
-          settled: newRemaining <= 0,
-          settledAt: newRemaining <= 0 ? (t.settledAt || nowIso) : t.settledAt,
-          updatedAt: nowIso,
-        };
-        if (newRemaining <= 0) {
-          delete updatedT.pendingExtension;
-        }
-        delete updatedT.pendingSettlement;
-        return updatedT;
-      }
-      return t;
-    });
-
-    transactionsRef.current = updatedTxs;
-    setTransactions(updatedTxs);
-    storageService.saveTransactions(updatedTxs, activeAccount.id, activeAccount.mode);
-
     const showSingleRepaySuccessToast = () => {
       if (isPartial) {
         showToast(
@@ -8341,37 +8114,114 @@ export default function App() {
       }
     };
 
-    if (isOnline && authUser) {
-      apiService.updateSessionUser({ walletCash: updatedWalletCash });
-      saveRegisteredUser({ ...authUser, walletCash: updatedWalletCash });
-      const isBilateralPeerSingle = isBilateralPeerDebtTransaction(tx);
+    const commitCaseBSingleRepayState = (serverOpts?: {
+      walletCash?: number;
+      repaymentHistory?: any[];
+      remainingAmount?: number;
+      originalAmount?: number;
+      isSettled?: boolean;
+    }) => {
+      const latestContacts = contactsRef.current || contacts;
+      const latestTxs = transactionsRef.current || transactions;
+      const latestSettings = settingsRef.current;
+      const latestCash =
+        typeof currentWalletCashRef.current === 'number'
+          ? currentWalletCashRef.current
+          : (latestSettings.currentWalletCash ?? 0);
+      const activeWalletCurrSingle = latestSettings.walletCurrency || 'USD';
+      const isZeroDecWalletSingle = ['LBP', 'IQD', 'JPY', 'IRR'].includes(activeWalletCurrSingle);
+      const rawUpdatedSingle = latestCash + repayDeltaInWallet;
+      const computedWalletCash = isZeroDecWalletSingle
+        ? Math.round(rawUpdatedSingle)
+        : Math.round(rawUpdatedSingle * 100) / 100;
+      const finalWalletCash =
+        typeof serverOpts?.walletCash === 'number'
+          ? resolveAuthoritativeDirectCash(serverOpts.walletCash, computedWalletCash).serverCash
+          : computedWalletCash;
+      const updatedSettings = { ...latestSettings, currentWalletCash: finalWalletCash };
 
+      let updatedContacts = [...latestContacts];
+      if (targetContact) {
+        updatedContacts = latestContacts.map((c) => {
+          if (c.id === targetContact.id || c.name.toLowerCase() === targetContact.name.toLowerCase()) {
+            const updatedNet = (c.netBalanceUSD || 0) + repayDeltaInUSD;
+            const updatedPaid = repayDeltaInUSD < 0 ? (c.totalPaidUSD || 0) + Math.abs(repayDeltaInUSD) : (c.totalPaidUSD || 0);
+            const updatedGiven = repayDeltaInUSD > 0 ? (c.totalGivenUSD || 0) + repayDeltaInUSD : (c.totalGivenUSD || 0);
+            return {
+              ...c,
+              netBalanceUSD: Math.abs(updatedNet) <= 0.01 ? 0 : Math.round(updatedNet * 100) / 100,
+              totalPaidUSD: Math.round(updatedPaid * 100) / 100,
+              totalGivenUSD: Math.round(updatedGiven * 100) / 100,
+            };
+          }
+          return c;
+        });
+        contactsRef.current = updatedContacts;
+        setContacts(updatedContacts);
+        storageService.saveContacts(updatedContacts, activeAccount.id, activeAccount.mode);
+      }
+
+      currentWalletCashRef.current = finalWalletCash;
+      if (repayDeltaInWallet !== 0 || finalWalletCash !== latestCash) {
+        lastLocalWalletCashMutationRef.current = Date.now();
+        mutationCooldownUntilRef.current = Date.now() + 4000;
+      }
+      settingsRef.current = updatedSettings;
+      setSettings(updatedSettings);
+      storageService.saveSettings(updatedSettings, activeAccount.id, activeAccount.mode);
+      storageService.saveWalletCash(finalWalletCash, activeAccount.id, activeAccount.mode);
+
+      const nowIso = new Date().toISOString();
+      const updatedTxs = latestTxs.map((t) => {
+        if (t.id === tx.id) {
+          const fallbackHistory = [...(Array.isArray(t.repaymentHistory) ? t.repaymentHistory : []), repaymentRecord];
+          const finalHistory =
+            Array.isArray(serverOpts?.repaymentHistory) && serverOpts.repaymentHistory.length > 0
+              ? serverOpts.repaymentHistory
+              : fallbackHistory;
+          const finalRemaining =
+            typeof serverOpts?.remainingAmount === 'number' ? serverOpts.remainingAmount : newRemaining;
+          const finalOrigAmount =
+            typeof serverOpts?.originalAmount === 'number' ? serverOpts.originalAmount : origAmount;
+          const finalSettled =
+            typeof serverOpts?.isSettled === 'boolean' ? serverOpts.isSettled : finalRemaining <= 0;
+          const updatedT: Transaction = {
+            ...t,
+            originalAmount: finalOrigAmount,
+            remainingAmount: finalRemaining,
+            repaymentHistory: finalHistory,
+            repayments: finalHistory,
+            settled: finalSettled,
+            settledAt: finalSettled ? (t.settledAt || nowIso) : t.settledAt,
+            updatedAt: nowIso,
+          };
+          if (finalSettled) {
+            delete updatedT.pendingExtension;
+          }
+          delete updatedT.pendingSettlement;
+          return updatedT;
+        }
+        return t;
+      });
+
+      transactionsRef.current = updatedTxs;
+      setTransactions(updatedTxs);
+      storageService.saveTransactions(updatedTxs, activeAccount.id, activeAccount.mode);
+
+      if (isOnline && authUser) {
+        apiService.updateSessionUser({ walletCash: finalWalletCash });
+        saveRegisteredUser({ ...authUser, walletCash: finalWalletCash });
+      }
+      syncCurrentLedger(updatedContacts, updatedTxs, finalWalletCash, updatedSettings);
+    };
+
+    if (isOnline && authUser) {
+      const isBilateralPeerSingle = isBilateralPeerDebtTransaction(tx);
       const singleRepayMutEpoch = activeAccountEpochRef.current;
       const singleRepayAliases = buildEditTxAliases(tx);
-      const prevSingleTxsById = capturePreEditTxsMap(prevTxsBeforeSingle, singleRepayAliases);
-      const singleRepayWalletDelta = updatedWalletCash - prevWalletCashBeforeSingle;
-
-      let singleRepayErrMsg: string | undefined;
-      const rollbackSingleRepay = (errMsg?: string) => {
-        if (singleRepayMutEpoch !== activeAccountEpochRef.current) return;
-        singleRepayErrMsg = formatServerOrOfflineError(
-          errMsg,
-          '⚠️ تعذر تسجيل الدفعة في السيرفر، تم التراجع عن التحديث المحلي',
-          '⚠️ Server rejected repayment; local changes reverted'
-        );
-        executeSurgicalSettlementRollback({
-          txAliases: singleRepayAliases,
-          prevTxsById: prevSingleTxsById,
-          walletCashDeltaApplied: singleRepayWalletDelta,
-          errMsg,
-          fallbackErrMsg: isArabic
-            ? '⚠️ تعذر تسجيل الدفعة في السيرفر، تم التراجع عن التحديث المحلي'
-            : '⚠️ Server rejected repayment; local changes reverted',
-        });
-      };
 
       addInFlightTxAliases(singleRepayAliases);
-      let singleRepayOk = false;
+      let singleRepayResult: { ok: boolean; error?: string } = { ok: false };
       try {
         if (isBilateralPeerSingle) {
           const cleanTxTarget = (tx.targetUsername || '').replace(/^@+/, '').trim();
@@ -8382,125 +8232,114 @@ export default function App() {
             (cleanTxSender && cleanTxSender.toLowerCase() !== myUserClean ? cleanTxSender : '') ||
             cleanContactUser ||
             tx.contactName.replace(/^@+/, '').trim();
-          const repayOutcome = await runTrackedMutation(() =>
-            enqueueAccountTxMutation(singleRepayAliases, () => {
-              if (singleRepayMutEpoch !== activeAccountEpochRef.current) {
-                return Promise.resolve({ kind: 'COMMIT' as const, data: null });
-              }
-              return executeOptimisticMutationWithRollback({
-                mutate: () =>
-                  apiService.partialRepayDebt({
-                    debtTransactionId: tx.id,
-                    payerUsername: isDebtor ? authUser.username : peerUsernameForRepay,
-                    recipientUsername: isDebtor ? peerUsernameForRepay : authUser.username,
-                    paymentAmount: isCrossCurrency ? paymentMeta!.paidAmount : payAmt,
-                    currency: txCurr,
-                    paymentCurrency: isCrossCurrency ? paymentMeta!.paymentCurrency : txCurr,
-                    exchangeRate: isCrossCurrency ? paymentMeta!.exchangeRate : undefined,
-                    note: repaymentRecord.note,
-                    clientRepaymentId: repaymentRecord.repaymentId,
-                  }),
-                onForceLogout: (err) => forcedLogoutHandlerRef.current(err),
-                onRollback: (err) => rollbackSingleRepay(err),
-                onCommit: () => {
-                  if (singleRepayMutEpoch !== activeAccountEpochRef.current) return;
-                  syncCurrentLedger(
-                    contactsRef.current || updatedContacts,
-                    transactionsRef.current || updatedTxs,
-                    currentWalletCashRef.current ?? updatedWalletCash,
-                    settingsRef.current || updatedSettings
+          singleRepayResult = await runTrackedMutation(() =>
+            enqueueAccountTxMutation(singleRepayAliases, async (): Promise<{ ok: boolean; error?: string }> => {
+              if (singleRepayMutEpoch !== activeAccountEpochRef.current) return { ok: true };
+              try {
+                const res = await apiService.partialRepayDebt({
+                  debtTransactionId: tx.id,
+                  payerUsername: isDebtor ? authUser.username : peerUsernameForRepay,
+                  recipientUsername: isDebtor ? peerUsernameForRepay : authUser.username,
+                  paymentAmount: isCrossCurrency ? paymentMeta!.paidAmount : payAmt,
+                  currency: txCurr,
+                  paymentCurrency: isCrossCurrency ? paymentMeta!.paymentCurrency : txCurr,
+                  exchangeRate: isCrossCurrency ? paymentMeta!.exchangeRate : undefined,
+                  note: repaymentRecord.note,
+                  clientRepaymentId: repaymentRecord.repaymentId,
+                });
+                if (singleRepayMutEpoch !== activeAccountEpochRef.current) return { ok: true };
+                if (res && (res.accountDeleted || res.sessionRevoked)) {
+                  forcedLogoutHandlerRef.current(res.error);
+                  return { ok: false, error: res.error };
+                }
+                if (!res || !res.success) {
+                  const errMsg = formatServerOrOfflineError(
+                    res,
+                    '⚠️ تعذر تسجيل الدفعة في السيرفر',
+                    '⚠️ Server rejected repayment'
                   );
-                  broadcastRealtimeSync();
-                  showSingleRepaySuccessToast();
-                },
-              });
+                  showToast(errMsg);
+                  return { ok: false, error: errMsg };
+                }
+                commitCaseBSingleRepayState({
+                  repaymentHistory: res.repaymentHistory,
+                  remainingAmount: res.remainingAmount,
+                  originalAmount: res.originalAmount,
+                  isSettled: res.isSettled,
+                });
+                broadcastRealtimeSync();
+                showSingleRepaySuccessToast();
+                return { ok: true };
+              } catch (err: any) {
+                if (singleRepayMutEpoch !== activeAccountEpochRef.current) return { ok: true };
+                const errMsg = formatServerOrOfflineError(
+                  err,
+                  '⚠️ تعذر تسجيل الدفعة في السيرفر',
+                  '⚠️ Server rejected repayment'
+                );
+                showToast(errMsg);
+                return { ok: false, error: errMsg };
+              }
             })
           );
-          singleRepayOk = repayOutcome.kind === 'COMMIT';
-          if (!singleRepayOk && !singleRepayErrMsg) {
-            singleRepayErrMsg = formatServerOrOfflineError(
-              (repayOutcome as any)?.error,
-              '⚠️ تعذر تسجيل الدفعة في السيرفر، تم التراجع عن التحديث المحلي',
-              '⚠️ Server rejected repayment; local changes reverted'
-            );
-          }
         } else {
-          const directSettleOutcome = await runTrackedMutation(() =>
-            enqueueAccountTxMutation(singleRepayAliases, () => {
-              if (singleRepayMutEpoch !== activeAccountEpochRef.current) {
-                return Promise.resolve({ kind: 'COMMIT' as const, data: null });
-              }
-              return executeOptimisticMutationWithRollback({
-                mutate: () =>
-                  apiService.settleDirectTransaction({
-                    userId: authUser.id,
-                    accountId: activeAccount.id,
-                    username: authUser.username,
-                    transactionId: tx.id,
-                    debtAmount: payAmt,
-                    paymentAmount: isCrossCurrency ? paymentMeta!.paidAmount : payAmt,
-                    paymentCurrency: isCrossCurrency ? paymentMeta!.paymentCurrency : txCurr,
-                    exchangeRate: isCrossCurrency ? paymentMeta!.exchangeRate : undefined,
-                    clientRepaymentId: repaymentRecord.repaymentId,
-                    note: repaymentRecord.note,
-                    mode: activeAccount.mode,
-                  }),
-                onForceLogout: (err) => forcedLogoutHandlerRef.current(err),
-                onRollback: (err) => rollbackSingleRepay(err),
-                onCommit: (resWalletCash) => {
-                  if (singleRepayMutEpoch !== activeAccountEpochRef.current) return;
-                  const isOnlyQueuedOp = getTotalPendingTxQueueCount() <= 1;
-                  const optimisticCashNow =
-                    typeof currentWalletCashRef.current === 'number'
-                      ? currentWalletCashRef.current
-                      : updatedWalletCash;
-                  let finalCash = optimisticCashNow;
-                  let nextSettleSettings = settingsRef.current || updatedSettings;
-                  if (isOnlyQueuedOp) {
-                    const { serverCash } = resolveAuthoritativeDirectCash(resWalletCash, optimisticCashNow);
-                    finalCash = serverCash;
-                    nextSettleSettings = { ...settingsRef.current, currentWalletCash: serverCash };
-                    currentWalletCashRef.current = serverCash;
-                    settingsRef.current = nextSettleSettings;
-                    setSettings(nextSettleSettings);
-                    storageService.saveSettings(nextSettleSettings, activeAccount.id, activeAccount.mode);
-                    storageService.saveWalletCash(serverCash, activeAccount.id, activeAccount.mode);
-                    apiService.updateSessionUser({ walletCash: serverCash });
-                    saveRegisteredUser({ ...authUser, walletCash: serverCash });
-                  }
-                  syncCurrentLedger(
-                    contactsRef.current || updatedContacts,
-                    transactionsRef.current || updatedTxs,
-                    finalCash,
-                    nextSettleSettings
+          singleRepayResult = await runTrackedMutation(() =>
+            enqueueAccountTxMutation(singleRepayAliases, async (): Promise<{ ok: boolean; error?: string }> => {
+              if (singleRepayMutEpoch !== activeAccountEpochRef.current) return { ok: true };
+              try {
+                const res = await apiService.settleDirectTransaction({
+                  userId: authUser.id,
+                  accountId: activeAccount.id,
+                  username: authUser.username,
+                  transactionId: tx.id,
+                  debtAmount: payAmt,
+                  paymentAmount: isCrossCurrency ? paymentMeta!.paidAmount : payAmt,
+                  paymentCurrency: isCrossCurrency ? paymentMeta!.paymentCurrency : txCurr,
+                  exchangeRate: isCrossCurrency ? paymentMeta!.exchangeRate : undefined,
+                  clientRepaymentId: repaymentRecord.repaymentId,
+                  note: repaymentRecord.note,
+                  mode: activeAccount.mode,
+                });
+                if (singleRepayMutEpoch !== activeAccountEpochRef.current) return { ok: true };
+                if (res && (res.accountDeleted || res.sessionRevoked)) {
+                  forcedLogoutHandlerRef.current(res.error);
+                  return { ok: false, error: res.error };
+                }
+                if (!res || !res.success) {
+                  const errMsg = formatServerOrOfflineError(
+                    res,
+                    '⚠️ تعذر تسجيل الدفعة في السيرفر',
+                    '⚠️ Server rejected repayment'
                   );
-                  showSingleRepaySuccessToast();
-                },
-              });
+                  showToast(errMsg);
+                  return { ok: false, error: errMsg };
+                }
+                const resCash =
+                  getTotalPendingTxQueueCount() <= 1 && typeof res.walletCash === 'number'
+                    ? res.walletCash
+                    : undefined;
+                commitCaseBSingleRepayState({ walletCash: resCash });
+                showSingleRepaySuccessToast();
+                return { ok: true };
+              } catch (err: any) {
+                if (singleRepayMutEpoch !== activeAccountEpochRef.current) return { ok: true };
+                const errMsg = formatServerOrOfflineError(
+                  err,
+                  '⚠️ تعذر تسجيل الدفعة في السيرفر',
+                  '⚠️ Server rejected repayment'
+                );
+                showToast(errMsg);
+                return { ok: false, error: errMsg };
+              }
             })
           );
-          singleRepayOk = directSettleOutcome.kind === 'COMMIT';
-          if (!singleRepayOk && !singleRepayErrMsg) {
-            singleRepayErrMsg = formatServerOrOfflineError(
-              (directSettleOutcome as any)?.error,
-              '⚠️ تعذر تسجيل الدفعة في السيرفر، تم التراجع عن التحديث المحلي',
-              '⚠️ Server rejected repayment; local changes reverted'
-            );
-          }
         }
-      } catch (err: any) {
-        singleRepayOk = false;
-        singleRepayErrMsg = formatServerOrOfflineError(
-          err,
-          '⚠️ تعذر تسجيل الدفعة في السيرفر، تم التراجع عن التحديث المحلي',
-          '⚠️ Server rejected repayment; local changes reverted'
-        );
       } finally {
         removeInFlightTxAliases(singleRepayAliases);
       }
-      return singleRepayOk ? { ok: true } : { ok: false, error: singleRepayErrMsg };
+      return singleRepayResult;
     } else {
-      syncCurrentLedger(updatedContacts, updatedTxs, updatedWalletCash, updatedSettings);
+      commitCaseBSingleRepayState();
       showSingleRepaySuccessToast();
       return { ok: true };
     }
@@ -8877,7 +8716,7 @@ export default function App() {
   };
 
   // Point 9: Archive Room Handlers (Moving contact & all its transactions to archive room)
-  const handleArchiveContact = (contactId: string): { ok: boolean; error?: string } => {
+  const handleArchiveContact = async (contactId: string): Promise<{ ok: boolean; error?: string }> => {
     if (!requireOnlineNetworkForAction()) return { ok: false, error: getOfflineActionErrorText() };
     const currentContactsSnapshot = contactsRef.current || contacts;
     const currentTxsSnapshot = transactionsRef.current || transactions;
@@ -8905,7 +8744,8 @@ export default function App() {
     const targetUserIdClean = String(targetContact.userId || '').trim().toLowerCase();
     const isTargetFriendArchive = isFriendContact(targetContact);
     const nowIso = new Date().toISOString();
-    mutationCooldownUntilRef.current = Date.now() + 4000;
+    const mutEpoch = activeAccountEpochRef.current;
+
     const updatedContacts = currentContactsSnapshot.map((c) => {
       const cUserClean = (c.username || '').trim().toLowerCase().replace(/^@+/, '');
       const cUid = String(c.userId || '').trim().toLowerCase();
@@ -8925,15 +8765,6 @@ export default function App() {
       delete archivedContact.unarchivedAt;
       return archivedContact;
     });
-    contactsRef.current = updatedContacts;
-    setContacts(updatedContacts);
-    storageService.trackArchivedContactKey(contactId, activeAccount.id);
-    if (isTargetFriendArchive && targetUserIdClean) {
-      storageService.trackArchivedContactKey(`friend-uid:${targetUserIdClean}`, activeAccount.id);
-    } else if (isTargetFriendArchive && targetUserClean) {
-      storageService.trackArchivedContactKey(`friend-user:${targetUserClean}`, activeAccount.id);
-    }
-    storageService.saveContacts(updatedContacts, activeAccount.id, activeAccount.mode);
 
     // Also mark its transactions as archived AND merge any prior former-friend records ONLY matching exact peer userId
     // (never matches deleted-peer snapshots or different userIds that registered the same username)
@@ -8976,11 +8807,35 @@ export default function App() {
       delete archTx.unarchivedAt;
       return archTx;
     });
+
+    const syncRes = await confirmLedgerSyncWithServer(
+      updatedContacts,
+      updatedTxs,
+      '⚠️ تعذر مزامنة الأرشفة مع السيرفر، لم يتم نقل جهة الاتصال للأرشيف',
+      '⚠️ Failed to sync archive with server; contact was not archived'
+    );
+    if (!syncRes.ok) {
+      return { ok: false, error: syncRes.error };
+    }
+    if (mutEpoch !== activeAccountEpochRef.current) {
+      return { ok: false };
+    }
+
+    mutationCooldownUntilRef.current = Date.now() + 4000;
+    contactsRef.current = updatedContacts;
+    setContacts(updatedContacts);
+    storageService.trackArchivedContactKey(contactId, activeAccount.id);
+    if (isTargetFriendArchive && targetUserIdClean) {
+      storageService.trackArchivedContactKey(`friend-uid:${targetUserIdClean}`, activeAccount.id);
+    } else if (isTargetFriendArchive && targetUserClean) {
+      storageService.trackArchivedContactKey(`friend-user:${targetUserClean}`, activeAccount.id);
+    }
+    storageService.saveContacts(updatedContacts, activeAccount.id, activeAccount.mode);
+
     transactionsRef.current = updatedTxs;
     setTransactions(updatedTxs);
     storageService.saveTransactions(updatedTxs, activeAccount.id, activeAccount.mode);
-
-    syncCurrentLedger(updatedContacts, updatedTxs);
+    broadcastRealtimeSync();
 
     showToast(
       isArabic
@@ -8990,7 +8845,7 @@ export default function App() {
     return { ok: true };
   };
 
-  const handleRestoreContact = (contactId: string): { ok: boolean; error?: string } => {
+  const handleRestoreContact = async (contactId: string): Promise<{ ok: boolean; error?: string }> => {
     if (!requireOnlineNetworkForAction()) return { ok: false, error: getOfflineActionErrorText() };
     const currentContactsSnapshot = contactsRef.current || contacts;
     const currentTxsSnapshot = transactionsRef.current || transactions;
@@ -9002,7 +8857,7 @@ export default function App() {
     const targetNameClean = (targetContact.name || '').trim().toLowerCase().replace(/^@+/, '');
     const isTargetFriend = isFriendContact(targetContact);
     const nowIso = new Date().toISOString();
-    mutationCooldownUntilRef.current = Date.now() + 4000;
+    const mutEpoch = activeAccountEpochRef.current;
 
     // Check if an active non-archived friend card already exists for the same peer (merge into single card cleanly)
     const existingActiveDuplicate = isTargetFriend
@@ -9041,20 +8896,6 @@ export default function App() {
         delete restoredC.archivedAt;
         return restoredC;
       });
-    contactsRef.current = updatedContacts;
-    setContacts(updatedContacts);
-    storageService.untrackArchivedContactKey(contactId, activeAccount.id);
-    if (isTargetFriend && targetUserIdClean) {
-      storageService.untrackArchivedContactKey(`friend-uid:${targetUserIdClean}`, activeAccount.id);
-    }
-    if (isTargetFriend && targetUserClean) {
-      storageService.untrackArchivedContactKey(`friend-user:${targetUserClean}`, activeAccount.id);
-      storageService.untrackArchivedContactKey(`friend:${targetUserClean}`, activeAccount.id);
-    }
-    if (!isTargetFriend && targetNameClean) {
-      storageService.untrackArchivedContactKey(`local:${targetNameClean}`, activeAccount.id);
-    }
-    storageService.saveContacts(updatedContacts, activeAccount.id, activeAccount.mode);
 
     const otherActiveContactIds = new Set(
       currentContactsSnapshot
@@ -9108,11 +8949,40 @@ export default function App() {
       delete restoredTx.archivedAt;
       return restoredTx;
     });
+
+    const syncRes = await confirmLedgerSyncWithServer(
+      updatedContacts,
+      updatedTxs,
+      '⚠️ تعذر مزامنة الاستعادة مع السيرفر، لم يتم استعادة جهة الاتصال',
+      '⚠️ Failed to sync restore with server; contact was not restored'
+    );
+    if (!syncRes.ok) {
+      return { ok: false, error: syncRes.error };
+    }
+    if (mutEpoch !== activeAccountEpochRef.current) {
+      return { ok: false };
+    }
+
+    mutationCooldownUntilRef.current = Date.now() + 4000;
+    contactsRef.current = updatedContacts;
+    setContacts(updatedContacts);
+    storageService.untrackArchivedContactKey(contactId, activeAccount.id);
+    if (isTargetFriend && targetUserIdClean) {
+      storageService.untrackArchivedContactKey(`friend-uid:${targetUserIdClean}`, activeAccount.id);
+    }
+    if (isTargetFriend && targetUserClean) {
+      storageService.untrackArchivedContactKey(`friend-user:${targetUserClean}`, activeAccount.id);
+      storageService.untrackArchivedContactKey(`friend:${targetUserClean}`, activeAccount.id);
+    }
+    if (!isTargetFriend && targetNameClean) {
+      storageService.untrackArchivedContactKey(`local:${targetNameClean}`, activeAccount.id);
+    }
+    storageService.saveContacts(updatedContacts, activeAccount.id, activeAccount.mode);
+
     transactionsRef.current = updatedTxs;
     setTransactions(updatedTxs);
     storageService.saveTransactions(updatedTxs, activeAccount.id, activeAccount.mode);
-
-    syncCurrentLedger(updatedContacts, updatedTxs);
+    broadcastRealtimeSync();
 
     showToast(
       isArabic
@@ -9122,7 +8992,10 @@ export default function App() {
     return { ok: true };
   };
 
-  const handleRestoreFormerFriend = (formerPeerUserId: string, peerHandle?: string): { ok: boolean; error?: string } => {
+  const handleRestoreFormerFriend = async (
+    formerPeerUserId: string,
+    peerHandle?: string
+  ): Promise<{ ok: boolean; error?: string }> => {
     if (!requireOnlineNetworkForAction()) return { ok: false, error: getOfflineActionErrorText() };
     const cleanTargetUid = String(formerPeerUserId || '').trim().toLowerCase();
     if (!cleanTargetUid) {
@@ -9133,7 +9006,8 @@ export default function App() {
       return { ok: false, error: noUidErr };
     }
 
-    const activeFriendCard = (contactsRef.current || []).find((c) => {
+    const currentContactsSnapshot = contactsRef.current || contacts;
+    const activeFriendCard = currentContactsSnapshot.find((c) => {
       if (!c || c.isArchived || !isFriendContact(c)) return false;
       const cUid = String(c.userId || '').trim().toLowerCase();
       return Boolean(cUid && cUid === cleanTargetUid);
@@ -9148,7 +9022,7 @@ export default function App() {
     }
 
     const nowIso = new Date().toISOString();
-    mutationCooldownUntilRef.current = Date.now() + 4000;
+    const mutEpoch = activeAccountEpochRef.current;
     let restoredCount = 0;
     const updatedTxs = (transactionsRef.current || []).map((tx) => {
       if (!tx || !tx.isFormerFriendTx || tx.isDeletedPeerSnapshot) return tx;
@@ -9175,10 +9049,24 @@ export default function App() {
 
     if (restoredCount === 0) return { ok: false };
 
+    const syncRes = await confirmLedgerSyncWithServer(
+      currentContactsSnapshot,
+      updatedTxs,
+      '⚠️ تعذر مزامنة استعادة معاملات الصديق السابق مع السيرفر',
+      '⚠️ Failed to sync former-friend history restore with server'
+    );
+    if (!syncRes.ok) {
+      return { ok: false, error: syncRes.error };
+    }
+    if (mutEpoch !== activeAccountEpochRef.current) {
+      return { ok: false };
+    }
+
+    mutationCooldownUntilRef.current = Date.now() + 4000;
     transactionsRef.current = updatedTxs;
     setTransactions(updatedTxs);
     storageService.saveTransactions(updatedTxs, activeAccount.id, activeAccount.mode);
-    syncCurrentLedger(contactsRef.current, updatedTxs);
+    broadcastRealtimeSync();
 
     const displayName = activeFriendCard.name || (peerHandle ? `@${cleanUsername(peerHandle)}` : '');
     showToast(
@@ -9572,7 +9460,6 @@ export default function App() {
       const nextNote = updates.newNote !== undefined ? (updates.newNote.trim() || undefined) : tx.note;
       const nextDueDate = updates.newDueDate !== undefined ? updates.newDueDate : tx.dueDate;
 
-      // Recalculate Wallet Cash accurately (reverse old delta + apply new delta)
       const walletCurr = settingsRef.current.walletCurrency || 'USD';
       const isCashMoved = !tx.dueDate || Boolean(tx.settled);
       const oldCashDelta = !isCashMoved
@@ -9585,11 +9472,14 @@ export default function App() {
         : (targetCurrency === walletCurr
             ? (nextFlowType === 'EXPENSE' ? -Math.abs(newAmt) : Math.abs(newAmt))
             : convertForTransaction(tx, nextSignedAmount, 'USD', walletCurr));
-      const currentCash = typeof currentWalletCashRef.current === 'number' ? currentWalletCashRef.current : (settingsRef.current.currentWalletCash ?? 0);
-      const rawNextCash = currentCash - oldCashDelta + newCashDelta;
-      if (rawNextCash < -0.001) {
-        const formattedCurrent = formatRawInCurrency(currentCash, walletCurr, isArabic);
-        const formattedDeficit = formatRawInCurrency(Math.abs(rawNextCash), walletCurr, isArabic);
+      const currentCashCheck =
+        typeof currentWalletCashRef.current === 'number'
+          ? currentWalletCashRef.current
+          : (settingsRef.current.currentWalletCash ?? 0);
+      const rawNextCashCheck = currentCashCheck - oldCashDelta + newCashDelta;
+      if (rawNextCashCheck < -0.001) {
+        const formattedCurrent = formatRawInCurrency(currentCashCheck, walletCurr, isArabic);
+        const formattedDeficit = formatRawInCurrency(Math.abs(rawNextCashCheck), walletCurr, isArabic);
         const cashErr = isArabic
           ? `⛔ لا يمكن تعديل المعاملة بهذا المبلغ لأن رصيد المحفظة المتبقي (${formattedCurrent}) غير كافٍ، وسيصبح الرصيد سالباً بعجز قدره (${formattedDeficit}). يرجى تعديل أو حذف المصاريف والديون المسجلة أولاً.`
           : `⛔ Cannot edit transaction to this amount because remaining wallet balance (${formattedCurrent}) is insufficient and will become negative with a deficit of (${formattedDeficit}). Please adjust or delete recorded expenses and debts first.`;
@@ -9597,133 +9487,167 @@ export default function App() {
         return { ok: false, error: cashErr };
       }
 
-      const prevWalletCashBeforeDirectEdit = currentCash;
-      const prevSettingsBeforeDirectEdit = settingsRef.current;
-      const updatedWalletCash = ['LBP', 'JPY', 'IRR', 'IQD'].includes(walletCurr)
-        ? Math.round(rawNextCash)
-        : Math.round(rawNextCash * 100) / 100;
-      const updatedSettings = { ...settingsRef.current, currentWalletCash: updatedWalletCash };
-      currentWalletCashRef.current = updatedWalletCash;
-      lastLocalWalletCashMutationRef.current = Date.now();
-      mutationCooldownUntilRef.current = Date.now() + 4000;
-
       const directNowIso = new Date().toISOString();
       const directModId = `mod_dir_${Date.now()}_${generateSecureIdSuffix(6)}`;
-      const currentDirectTxsSnap = transactionsRef.current || transactions;
-      const currentDirectContactsSnap = contactsRef.current || contacts;
-      const updatedTxs = currentDirectTxsSnap.map((t) => {
-        if (t.id === tx.id) {
-          const prevAmt = t.originalAmount !== undefined ? Number(t.originalAmount) : Math.abs(Number(t.signedAmount || 0));
-          const prevCurr = (t.originalCurrency || settingsRef.current.currency || 'USD') as CurrencyCode;
-          const prevNote = t.note;
-          const prevDueDate = t.dueDate;
-          const prevReasons = Array.isArray(t.reasons) ? [...t.reasons] : (t.category ? [t.category] : undefined);
-          const nextRemaining = nextDueDate
-            ? Math.max(0, roundCurrencyAmount(newAmt - actualRepaid, targetCurrency))
-            : t.remainingAmount;
-          const nextSettled = nextDueDate
-            ? (nextRemaining !== undefined && nextRemaining <= 0)
-            : (Boolean(t.settled) || !isRequestCashflow);
-
-          const hasAnyChange =
-            Math.abs(newAmt - prevAmt) > 0.0001 ||
-            targetCurrency !== prevCurr ||
-            (nextNote || '') !== (prevNote || '') ||
-            (nextDueDate || '') !== (prevDueDate || '') ||
-            JSON.stringify(updatedReasons || []) !== JSON.stringify(prevReasons || []) ||
-            nextFlowType !== t.flowType;
-
-          const modHist = Array.isArray(t.amountModificationHistory) ? [...t.amountModificationHistory] : [];
-          let nextDirectEditTimestamps = Array.isArray(t.directEditTimestamps) ? [...t.directEditTimestamps] : undefined;
-          if (hasAnyChange) {
-            modHist.push({
-              modId: directModId,
-              modifiedBy: authUser?.username || activeAccount.name,
-              modifiedByRole: 'OWNER',
-              previousAmount: prevAmt,
-              newAmount: newAmt,
-              deltaAmount: Math.round((newAmt - prevAmt) * 100) / 100,
-              currency: targetCurrency,
-              previousCurrency: prevCurr,
-              previousNote: prevNote,
-              newNote: nextNote,
-              previousDueDate: prevDueDate,
-              newDueDate: nextDueDate,
-              previousReasons: prevReasons,
-              newReasons: updatedReasons,
-              editKind: isRequestCashflow ? 'PENDING_REQUEST_EDIT' : 'DIRECT_EDIT',
-              modifiedAt: directNowIso,
-              status: 'APPLIED_DIRECTLY',
-            });
-            if (!isRequestCashflow) {
-              const det = nextDirectEditTimestamps ? [...nextDirectEditTimestamps] : [];
-              let stampIso = directNowIso;
-              if (det.includes(stampIso)) {
-                stampIso = new Date(new Date(directNowIso).getTime() + det.length + 1).toISOString();
-              }
-              det.push(stampIso);
-              nextDirectEditTimestamps = det;
-            }
-          }
-
-          return {
-            ...t,
-            contactName: isRequestCashflow ? t.contactName : nextContactName,
-            flowType: nextFlowType,
-            isDirectCashflow: !isRequestCashflow,
-            isRequestCashflow: isRequestCashflow,
-            requestCashflowKind: isRequestCashflow ? nextFlowType : t.requestCashflowKind,
-            status: isRequestCashflow ? t.status : t.status,
-            isImmutable: isRequestCashflow ? nextSettled : false,
-            originalAmount: newAmt,
-            remainingAmount: nextRemaining,
-            settled: nextSettled,
-            signedAmount: nextSignedAmount,
-            originalCurrency: targetCurrency,
-            ...(t.settlementRateType === 'FIXED_AT_CREATION'
-              ? { fixedRateFromUSD: getTxEffectiveRateFromUSD(t, targetCurrency) }
-              : {}),
-            note: nextNote,
-            dueDate: nextDueDate,
-            reasons: updatedReasons,
-            category: nextCategory,
-            amountModificationHistory: modHist.length > 0 ? modHist : t.amountModificationHistory,
-            ...(nextDirectEditTimestamps ? { directEditTimestamps: nextDirectEditTimestamps } : {}),
-            updatedAt: directNowIso,
-          };
-        }
-        return t;
-      });
-
-      let nextContacts = currentDirectContactsSnap;
-      if (!isRequestCashflow && tx.contactId && nextContactName && nextContactName !== tx.contactName) {
-        nextContacts = currentDirectContactsSnap.map((c) => {
-          if (c.id === tx.contactId) {
-            return { ...c, name: nextContactName };
-          }
-          return c;
-        });
-        contactsRef.current = nextContacts;
-        setContacts(nextContacts);
-        storageService.saveContacts(nextContacts, activeAccount.id, activeAccount.mode);
-      }
-
       const directAliases = buildEditTxAliases(tx);
-      const prevDirectTxsById = capturePreEditTxsMap(currentDirectTxsSnap, directAliases);
-      const directWalletDelta = updatedWalletCash - prevWalletCashBeforeDirectEdit;
 
-      transactionsRef.current = updatedTxs;
-      setTransactions(updatedTxs);
-      settingsRef.current = updatedSettings;
-      setSettings(updatedSettings);
-      storageService.saveTransactions(updatedTxs, activeAccount.id, activeAccount.mode);
-      storageService.saveSettings(updatedSettings, activeAccount.id, activeAccount.mode);
-      storageService.saveWalletCash(updatedWalletCash, activeAccount.id, activeAccount.mode);
+      const computeProjectedDirectWalletCash = () => {
+        const latestSettings = settingsRef.current;
+        const latestWalletCurr = latestSettings.walletCurrency || 'USD';
+        const latestCash =
+          typeof currentWalletCashRef.current === 'number'
+            ? currentWalletCashRef.current
+            : (latestSettings.currentWalletCash ?? 0);
+        const rawNextCash = latestCash - oldCashDelta + newCashDelta;
+        return ['LBP', 'JPY', 'IRR', 'IQD'].includes(latestWalletCurr)
+          ? Math.round(rawNextCash)
+          : Math.round(rawNextCash * 100) / 100;
+      };
+
+      const commitDirectEditState = (serverOpts?: { walletCash?: number; transaction?: Transaction }) => {
+        const latestTxs = transactionsRef.current || transactions;
+        const latestContacts = contactsRef.current || contacts;
+        const latestSettings = settingsRef.current;
+        const latestCash =
+          typeof currentWalletCashRef.current === 'number'
+            ? currentWalletCashRef.current
+            : (latestSettings.currentWalletCash ?? 0);
+        const computedWalletCash = computeProjectedDirectWalletCash();
+        const finalWalletCash =
+          typeof serverOpts?.walletCash === 'number'
+            ? resolveAuthoritativeDirectCash(serverOpts.walletCash, computedWalletCash).serverCash
+            : computedWalletCash;
+        const updatedSettings = { ...latestSettings, currentWalletCash: finalWalletCash };
+
+        let updatedTxs = latestTxs.map((t) => {
+          if (t.id === tx.id) {
+            const prevAmt = t.originalAmount !== undefined ? Number(t.originalAmount) : Math.abs(Number(t.signedAmount || 0));
+            const prevCurr = (t.originalCurrency || latestSettings.currency || 'USD') as CurrencyCode;
+            const prevNote = t.note;
+            const prevDueDate = t.dueDate;
+            const prevReasons = Array.isArray(t.reasons) ? [...t.reasons] : (t.category ? [t.category] : undefined);
+            const nextRemaining = nextDueDate
+              ? Math.max(0, roundCurrencyAmount(newAmt - actualRepaid, targetCurrency))
+              : t.remainingAmount;
+            const nextSettled = nextDueDate
+              ? (nextRemaining !== undefined && nextRemaining <= 0)
+              : (Boolean(t.settled) || !isRequestCashflow);
+
+            const hasAnyChange =
+              Math.abs(newAmt - prevAmt) > 0.0001 ||
+              targetCurrency !== prevCurr ||
+              (nextNote || '') !== (prevNote || '') ||
+              (nextDueDate || '') !== (prevDueDate || '') ||
+              JSON.stringify(updatedReasons || []) !== JSON.stringify(prevReasons || []) ||
+              nextFlowType !== t.flowType;
+
+            const modHist = Array.isArray(t.amountModificationHistory) ? [...t.amountModificationHistory] : [];
+            let nextDirectEditTimestamps = Array.isArray(t.directEditTimestamps) ? [...t.directEditTimestamps] : undefined;
+            if (hasAnyChange) {
+              modHist.push({
+                modId: directModId,
+                modifiedBy: authUser?.username || activeAccount.name,
+                modifiedByRole: 'OWNER',
+                previousAmount: prevAmt,
+                newAmount: newAmt,
+                deltaAmount: Math.round((newAmt - prevAmt) * 100) / 100,
+                currency: targetCurrency,
+                previousCurrency: prevCurr,
+                previousNote: prevNote,
+                newNote: nextNote,
+                previousDueDate: prevDueDate,
+                newDueDate: nextDueDate,
+                previousReasons: prevReasons,
+                newReasons: updatedReasons,
+                editKind: isRequestCashflow ? 'PENDING_REQUEST_EDIT' : 'DIRECT_EDIT',
+                modifiedAt: directNowIso,
+                status: 'APPLIED_DIRECTLY',
+              });
+              if (!isRequestCashflow) {
+                const det = nextDirectEditTimestamps ? [...nextDirectEditTimestamps] : [];
+                let stampIso = directNowIso;
+                if (det.includes(stampIso)) {
+                  stampIso = new Date(new Date(directNowIso).getTime() + det.length + 1).toISOString();
+                }
+                det.push(stampIso);
+                nextDirectEditTimestamps = det;
+              }
+            }
+
+            return {
+              ...t,
+              contactName: isRequestCashflow ? t.contactName : nextContactName,
+              flowType: nextFlowType,
+              isDirectCashflow: !isRequestCashflow,
+              isRequestCashflow: isRequestCashflow,
+              requestCashflowKind: isRequestCashflow ? nextFlowType : t.requestCashflowKind,
+              status: isRequestCashflow ? t.status : t.status,
+              isImmutable: isRequestCashflow ? nextSettled : false,
+              originalAmount: newAmt,
+              remainingAmount: nextRemaining,
+              settled: nextSettled,
+              signedAmount: nextSignedAmount,
+              originalCurrency: targetCurrency,
+              ...(t.settlementRateType === 'FIXED_AT_CREATION'
+                ? { fixedRateFromUSD: getTxEffectiveRateFromUSD(t, targetCurrency) }
+                : {}),
+              note: nextNote,
+              dueDate: nextDueDate,
+              reasons: updatedReasons,
+              category: nextCategory,
+              amountModificationHistory: modHist.length > 0 ? modHist : t.amountModificationHistory,
+              ...(nextDirectEditTimestamps ? { directEditTimestamps: nextDirectEditTimestamps } : {}),
+              updatedAt: directNowIso,
+            };
+          }
+          return t;
+        });
+
+        const srvDirectTx = serverOpts?.transaction;
+        if (srvDirectTx?.id) {
+          const srvAliases = new Set(expandClientTxAliases(srvDirectTx.id));
+          updatedTxs = deduplicateLedgerTransactions(
+            updatedTxs.map((ct) => {
+              if (!srvAliases.has(ct.id)) return ct;
+              const rec = reconcilePendingAmountModification(ct, srvDirectTx);
+              return {
+                ...ct,
+                ...srvDirectTx,
+                signedAmount: ct.signedAmount,
+                amountModificationHistory: rec.amountModificationHistory,
+              };
+            })
+          );
+        }
+
+        let nextContacts = latestContacts;
+        if (!isRequestCashflow && tx.contactId && nextContactName && nextContactName !== tx.contactName) {
+          nextContacts = latestContacts.map((c) => (c.id === tx.contactId ? { ...c, name: nextContactName } : c));
+          contactsRef.current = nextContacts;
+          setContacts(nextContacts);
+          storageService.saveContacts(nextContacts, activeAccount.id, activeAccount.mode);
+        }
+
+        currentWalletCashRef.current = finalWalletCash;
+        if (finalWalletCash !== latestCash || isCashMoved) {
+          lastLocalWalletCashMutationRef.current = Date.now();
+          mutationCooldownUntilRef.current = Date.now() + 4000;
+        }
+        transactionsRef.current = updatedTxs;
+        setTransactions(updatedTxs);
+        settingsRef.current = updatedSettings;
+        setSettings(updatedSettings);
+        storageService.saveTransactions(updatedTxs, activeAccount.id, activeAccount.mode);
+        storageService.saveSettings(updatedSettings, activeAccount.id, activeAccount.mode);
+        storageService.saveWalletCash(finalWalletCash, activeAccount.id, activeAccount.mode);
+        if (authUser && activeAccount.mode === 'ONLINE') {
+          apiService.updateSessionUser({ walletCash: finalWalletCash });
+          saveRegisteredUser({ ...authUser, walletCash: finalWalletCash });
+        }
+        syncCurrentLedger(nextContacts, updatedTxs, finalWalletCash, updatedSettings);
+      };
 
       if (authUser && activeAccount.mode === 'ONLINE') {
-        apiService.updateSessionUser({ walletCash: updatedWalletCash });
-        saveRegisteredUser({ ...authUser, walletCash: updatedWalletCash });
-
         const mutEpoch = activeAccountEpochRef.current;
         markEditTxAliasesInFlight(directAliases);
         addInFlightTxAliases(directAliases);
@@ -9733,151 +9657,82 @@ export default function App() {
 
         const queuedDirectEditPromise = new Promise<void>((resolveDirectEdit) => {
           const runQueuedDirectEdit = async () => {
-            if (mutEpoch !== activeAccountEpochRef.current) return;
+            if (mutEpoch !== activeAccountEpochRef.current) {
+              directEditOk = true;
+              return;
+            }
             try {
-              const outcome = await runTrackedMutation(
-                executeOptimisticMutationWithRollback({
-                  mutate: () =>
-                    apiService.editDirectTransaction({
-                      userId: authUser.id,
-                      accountId: activeAccount.id,
-                      username: authUser.username,
-                      transactionId: tx.id,
-                      mode: activeAccount.mode,
-                      modId: directModId,
-                      modifiedAt: directNowIso,
-                      updates: {
-                        contactName: isRequestCashflow ? tx.contactName : nextContactName,
-                        flowType: nextFlowType,
-                        originalAmount: newAmt,
-                        signedAmount: nextSignedAmount,
-                        originalCurrency: targetCurrency,
-                        note: nextNote || '',
-                        dueDate: nextDueDate,
-                        reasons: updatedReasons,
-                        category: nextCategory,
-                      },
-                      walletCash: updatedWalletCash,
-                    }),
-                  onForceLogout: (err) => {
-                    directEditErr = err;
-                    forcedLogoutHandlerRef.current(err);
+              const projectedWalletCash = computeProjectedDirectWalletCash();
+              const res = await runTrackedMutation(
+                apiService.editDirectTransaction({
+                  userId: authUser.id,
+                  accountId: activeAccount.id,
+                  username: authUser.username,
+                  transactionId: tx.id,
+                  mode: activeAccount.mode,
+                  modId: directModId,
+                  modifiedAt: directNowIso,
+                  updates: {
+                    contactName: isRequestCashflow ? tx.contactName : nextContactName,
+                    flowType: nextFlowType,
+                    originalAmount: newAmt,
+                    signedAmount: nextSignedAmount,
+                    originalCurrency: targetCurrency,
+                    note: nextNote || '',
+                    dueDate: nextDueDate,
+                    reasons: updatedReasons,
+                    category: nextCategory,
                   },
-                  onRollback: (err) => {
-                    if (mutEpoch !== activeAccountEpochRef.current) return;
-                    directEditErr = formatServerOrOfflineError(
-                      err,
-                      '⚠️ تعذر حفظ تعديل المعاملة في السيرفر، تم التراجع عن التغيير المحلي',
-                      '⚠️ Server rejected direct edit; local changes reverted'
-                    );
-                    executeSurgicalEditRollback({
-                      txAliases: directAliases,
-                      prevTxsById: prevDirectTxsById,
-                      walletCashDeltaApplied: directWalletDelta,
-                      errMsg: directEditErr,
-                      fallbackErrMsg: isArabic
-                        ? '⚠️ تعذر حفظ تعديل المعاملة في السيرفر، تم التراجع عن التغيير المحلي'
-                        : '⚠️ Server rejected direct edit; local changes reverted',
-                    });
-                  },
-                  onCommit: (resWalletCash, res) => {
-                    if (mutEpoch !== activeAccountEpochRef.current) return;
-                    directEditOk = true;
-                    const isLastEditInQueue = getTotalPendingTxQueueCount() <= 1;
-                    editQueueAnyCommittedRef.current = true;
-                    if (typeof resWalletCash === 'number') {
-                      editQueueLastServerCashRef.current = resWalletCash;
-                    }
-                    let serverCash =
-                      typeof currentWalletCashRef.current === 'number'
-                        ? currentWalletCashRef.current
-                        : updatedWalletCash;
-                    let syncedSettings = settingsRef.current;
-                    if (typeof resWalletCash === 'number' && isLastEditInQueue) {
-                      const resolved = resolveAuthoritativeDirectCash(resWalletCash, serverCash);
-                      serverCash = resolved.serverCash;
-                      syncedSettings = { ...settingsRef.current, currentWalletCash: serverCash };
-                      if (resolved.differsFromOptimistic) {
-                        currentWalletCashRef.current = serverCash;
-                        lastLocalWalletCashMutationRef.current = Date.now();
-                        settingsRef.current = syncedSettings;
-                        setSettings(syncedSettings);
-                        storageService.saveSettings(syncedSettings, activeAccount.id, activeAccount.mode);
-                        storageService.saveWalletCash(serverCash, activeAccount.id, activeAccount.mode);
-                        apiService.updateSessionUser({ walletCash: serverCash });
-                        saveRegisteredUser({ ...authUser, walletCash: serverCash });
-                      }
-                    }
-                    let committedDirectTxs = transactionsRef.current || updatedTxs;
-                    const srvDirectTx = (res as any)?.transaction as Transaction | undefined;
-                    if (srvDirectTx?.id) {
-                      const srvAliases = new Set(expandClientTxAliases(srvDirectTx.id));
-                      committedDirectTxs = deduplicateLedgerTransactions(
-                        committedDirectTxs.map((ct) => {
-                          if (!srvAliases.has(ct.id)) return ct;
-                          const rec = reconcilePendingAmountModification(ct, srvDirectTx);
-                          return {
-                            ...ct,
-                            ...srvDirectTx,
-                            signedAmount: ct.signedAmount,
-                            amountModificationHistory: rec.amountModificationHistory,
-                          };
-                        })
-                      );
-                      transactionsRef.current = committedDirectTxs;
-                      setTransactions(committedDirectTxs);
-                      storageService.saveTransactions(committedDirectTxs, activeAccount.id, activeAccount.mode);
-                    }
-                    if (isLastEditInQueue) {
-                      editQueueLastSyncedRef.current = true;
-                      syncCurrentLedger(
-                        contactsRef.current || nextContacts,
-                        committedDirectTxs,
-                        serverCash,
-                        syncedSettings
-                      );
-                      broadcastRealtimeSync();
-                    }
-                  },
+                  walletCash: projectedWalletCash,
                 })
               );
-              if (outcome.kind !== 'COMMIT') {
+              if (mutEpoch !== activeAccountEpochRef.current) {
+                directEditOk = true;
+                return;
+              }
+              if (res && (res.accountDeleted || res.sessionRevoked)) {
                 directEditOk = false;
+                directEditErr = res.error;
+                forcedLogoutHandlerRef.current(res.error);
+                return;
               }
-            } catch (err: any) {
-              directEditOk = false;
-              if (!directEditErr) {
+              if (!res || !res.success) {
+                directEditOk = false;
                 directEditErr = formatServerOrOfflineError(
-                  err,
-                  '⚠️ تعذر حفظ تعديل المعاملة في السيرفر، تم التراجع عن التغيير المحلي',
-                  '⚠️ Server rejected direct edit; local changes reverted'
+                  res,
+                  '⚠️ تعذر حفظ تعديل المعاملة في السيرفر',
+                  '⚠️ Server rejected direct edit'
                 );
+                showToast(directEditErr);
+                return;
               }
+              directEditOk = true;
+              const srvWalletCash =
+                typeof res.walletCash === 'number' && !isNaN(res.walletCash) && getTotalPendingTxQueueCount() <= 1
+                  ? res.walletCash
+                  : undefined;
+              commitDirectEditState({
+                walletCash: srvWalletCash,
+                transaction: (res as any)?.transaction as Transaction | undefined,
+              });
+              broadcastRealtimeSync();
+            } catch (err: any) {
+              if (mutEpoch !== activeAccountEpochRef.current) {
+                directEditOk = true;
+                return;
+              }
+              directEditOk = false;
+              directEditErr = formatServerOrOfflineError(
+                err,
+                '⚠️ تعذر حفظ تعديل المعاملة في السيرفر',
+                '⚠️ Server rejected direct edit'
+              );
+              showToast(directEditErr);
             } finally {
               unmarkEditTxAliasesInFlight(directAliases);
               removeInFlightTxAliases(directAliases);
               pendingEditCountRef.current = Math.max(0, pendingEditCountRef.current - 1);
               if (pendingEditCountRef.current === 0 && mutEpoch === activeAccountEpochRef.current) {
-                if (getTotalPendingTxQueueCount() === 0 && editQueueAnyCommittedRef.current && !editQueueLastSyncedRef.current) {
-                  let drainCash = currentWalletCashRef.current;
-                  let drainSettings = settingsRef.current;
-                  if (
-                    typeof editQueueLastServerCashRef.current === 'number' &&
-                    inFlightEditTxIdsRef.current.size === 0
-                  ) {
-                    drainCash = editQueueLastServerCashRef.current;
-                    currentWalletCashRef.current = drainCash;
-                    drainSettings = { ...settingsRef.current, currentWalletCash: drainCash };
-                    settingsRef.current = drainSettings;
-                    setSettings(drainSettings);
-                    storageService.saveSettings(drainSettings, activeAccount.id, activeAccount.mode);
-                    storageService.saveWalletCash(drainCash, activeAccount.id, activeAccount.mode);
-                    apiService.updateSessionUser({ walletCash: drainCash });
-                    saveRegisteredUser({ ...authUser, walletCash: drainCash });
-                  }
-                  syncCurrentLedger(contactsRef.current, transactionsRef.current, drainCash, drainSettings);
-                  broadcastRealtimeSync();
-                }
                 editQueueAnyCommittedRef.current = false;
                 editQueueLastSyncedRef.current = false;
                 editQueueLastServerCashRef.current = undefined;
@@ -9892,10 +9747,9 @@ export default function App() {
         await queuedDirectEditPromise;
         return directEditOk ? { ok: true } : { ok: false, error: directEditErr };
       } else {
-        syncCurrentLedger(nextContacts, updatedTxs, updatedWalletCash, updatedSettings);
+        commitDirectEditState();
+        return { ok: true };
       }
-
-      return { ok: true };
     }
 
     // CASE 2: CONFIRMED DEBT MODIFICATION (Smart Asymmetric Bilateral Rules)
@@ -9995,181 +9849,215 @@ export default function App() {
           }
         }
 
-        const prevTxsSnap = transactionsRef.current || transactions;
-        const prevContactsSnap = contactsRef.current || contacts;
-        const prevSettingsSnap = settingsRef.current || settings;
-
-        const walletCurr = prevSettingsSnap.walletCurrency || 'USD';
-        const currentCash = typeof currentWalletCashRef.current === 'number'
-          ? currentWalletCashRef.current
-          : (prevSettingsSnap.currentWalletCash ?? 0);
-        const deltaCashInWallet = convertForTransaction(tx, Math.abs(deltaAmt), txCurr, walletCurr);
-
-        let rawNextCash = currentCash;
+        const walletCurrCheck = settingsRef.current.walletCurrency || 'USD';
+        const currentCashCheck =
+          typeof currentWalletCashRef.current === 'number'
+            ? currentWalletCashRef.current
+            : (settingsRef.current.currentWalletCash ?? 0);
+        const deltaCashInWallet = convertForTransaction(tx, Math.abs(deltaAmt), txCurr, walletCurrCheck);
 
         if (isSinglePartyDirect) {
           if (isCreditor) {
-            // YOU_PAID_THEM: Lending money to contact ("دين لك")
-            if (deltaAmt > 0.001) {
-              // Increasing lent debt: extra cash leaves wallet!
-              if (currentCash < deltaCashInWallet - 0.001) {
-                const formattedCurrent = formatRawInCurrency(currentCash, walletCurr, isArabic);
-                const formattedRequired = formatRawInCurrency(deltaCashInWallet, walletCurr, isArabic);
-                const err = isArabic
-                  ? `⛔ لا يمكنك زيادة مبلغ الدين الذي أقرضته لأن رصيد محفظتك الحالي (${formattedCurrent}) غير كافٍ لتغطية الزيادة المطلوبة (${formattedRequired}). يرجى إضافة عوائد للمحفظة أولاً.`
-                  : `⛔ Cannot increase the lent debt amount because your current wallet balance (${formattedCurrent}) is insufficient to cover the required increase (${formattedRequired}). Please add income to your wallet first.`;
-                showToast(err);
-                return { ok: false, error: err };
-              }
-              rawNextCash = currentCash - deltaCashInWallet;
-            } else if (deltaAmt < -0.001) {
-              // Decreasing lent debt (correction): refund excess cash back to wallet
-              rawNextCash = currentCash + deltaCashInWallet;
+            if (deltaAmt > 0.001 && currentCashCheck < deltaCashInWallet - 0.001) {
+              const formattedCurrent = formatRawInCurrency(currentCashCheck, walletCurrCheck, isArabic);
+              const formattedRequired = formatRawInCurrency(deltaCashInWallet, walletCurrCheck, isArabic);
+              const err = isArabic
+                ? `⛔ لا يمكنك زيادة مبلغ الدين الذي أقرضته لأن رصيد محفظتك الحالي (${formattedCurrent}) غير كافٍ لتغطية الزيادة المطلوبة (${formattedRequired}). يرجى إضافة عوائد للمحفظة أولاً.`
+                : `⛔ Cannot increase the lent debt amount because your current wallet balance (${formattedCurrent}) is insufficient to cover the required increase (${formattedRequired}). Please add income to your wallet first.`;
+              showToast(err);
+              return { ok: false, error: err };
             }
           } else {
-            // THEY_PAID_YOU: Debt you owe to contact ("دين عليك")
-            if (deltaAmt > 0.001) {
-              // Increasing debt on you: you borrowed more money, cash enters wallet!
-              rawNextCash = currentCash + deltaCashInWallet;
-            } else if (deltaAmt < -0.001) {
-              // Decreasing debt on you: reducing borrowed money means cash leaves wallet!
-              if (currentCash < deltaCashInWallet - 0.001) {
-                const formattedCurrent = formatRawInCurrency(currentCash, walletCurr, isArabic);
-                const formattedDiff = formatRawInCurrency(deltaCashInWallet, walletCurr, isArabic);
-                const formattedDeficit = formatRawInCurrency(Math.abs(currentCash - deltaCashInWallet), walletCurr, isArabic);
-                const err = isArabic
-                  ? `⛔ لا يمكن تخفيض مبلغ الدين عليك بهذا المقدار لأن رصيد المحفظة المتبقي (${formattedCurrent}) غير كافٍ لخصم الفارق (${formattedDiff}) وسيؤدي لعجز نقدي قدره (${formattedDeficit}).`
-                  : `⛔ Cannot decrease the debt on you by this amount because your remaining wallet balance (${formattedCurrent}) is insufficient to deduct the difference (${formattedDiff}) and will lead to a cash deficit of (${formattedDeficit}).`;
-                showToast(err);
-                return { ok: false, error: err };
-              }
-              rawNextCash = currentCash - deltaCashInWallet;
+            if (deltaAmt < -0.001 && currentCashCheck < deltaCashInWallet - 0.001) {
+              const formattedCurrent = formatRawInCurrency(currentCashCheck, walletCurrCheck, isArabic);
+              const formattedDiff = formatRawInCurrency(deltaCashInWallet, walletCurrCheck, isArabic);
+              const formattedDeficit = formatRawInCurrency(Math.abs(currentCashCheck - deltaCashInWallet), walletCurrCheck, isArabic);
+              const err = isArabic
+                ? `⛔ لا يمكنك تخفيض مبلغ الدين عليك بهذا المقدار لأن رصيد المحفظة المتبقي (${formattedCurrent}) غير كافٍ لخصم الفارق (${formattedDiff}) وسيؤدي لعجز نقدي قدره (${formattedDeficit}).`
+                : `⛔ Cannot decrease the debt on you by this amount because your remaining wallet balance (${formattedCurrent}) is insufficient to deduct the difference (${formattedDiff}) and will lead to a cash deficit of (${formattedDeficit}).`;
+              showToast(err);
+              return { ok: false, error: err };
             }
           }
         }
 
-        const updatedWalletCash = ['LBP', 'JPY', 'IRR', 'IQD'].includes(walletCurr)
-          ? Math.round(rawNextCash)
-          : Math.round(rawNextCash * 100) / 100;
-        const updatedSettings = { ...prevSettingsSnap, currentWalletCash: updatedWalletCash };
-        currentWalletCashRef.current = updatedWalletCash;
-        lastLocalWalletCashMutationRef.current = Date.now();
-        mutationCooldownUntilRef.current = Date.now() + 4000;
-
-        // Accurate remaining amount calculation strictly based on actual recorded repayments (never fake partial settlement)
         const nextTotalOrig = normalizedNew;
         const nextRemaining = Math.max(0, roundCurrencyAmount(normalizedNew - actualRepaid, txCurr));
         const nextTotalBaseUsd = convertForTransaction(tx, nextTotalOrig, txCurr, 'USD');
-
         const updatedReasons =
           Array.isArray(updates.newReasons) && updates.newReasons.length > 0
             ? updates.newReasons
             : tx.reasons;
-
         const case2ModId = `mod_debt_${Date.now()}_${generateSecureIdSuffix(6)}`;
-        const updatedTxs = prevTxsSnap.map((t) => {
-          if (isSettlementTransaction(t) || !isSameDebt(t, tx)) return t;
-          const prevNote = t.note;
-          const prevDueDate = t.dueDate;
-          const prevReasons = Array.isArray(t.reasons) ? [...t.reasons] : (t.category ? [t.category] : undefined);
-          const nextNoteVal = updates.newNote !== undefined ? (updates.newNote.trim() || undefined) : t.note;
-          const nextDueVal = updates.newDueDate !== undefined ? updates.newDueDate : t.dueDate;
-          const metaChanged =
-            (nextNoteVal || '') !== (prevNote || '') ||
-            (nextDueVal || '') !== (prevDueDate || '') ||
-            JSON.stringify(updatedReasons || []) !== JSON.stringify(prevReasons || []);
-
-          const modHist = Array.isArray(t.amountModificationHistory) ? [...t.amountModificationHistory] : [];
-          if (!metadataOnly || metaChanged) {
-            modHist.push({
-              modId: case2ModId,
-              modifiedBy: authUser?.username || activeAccount.name,
-              modifiedByRole: isSinglePartyDirect ? 'OWNER' : (isCreditor ? 'CREDITOR' : 'DEBTOR'),
-              previousAmount: currentEffective,
-              newAmount: normalizedNew,
-              deltaAmount: deltaAmt,
-              currency: txCurr,
-              previousCurrency: (t.originalCurrency || txCurr) as CurrencyCode,
-              previousNote: prevNote,
-              newNote: nextNoteVal,
-              previousDueDate: prevDueDate,
-              newDueDate: nextDueVal,
-              previousReasons: prevReasons,
-              newReasons: updatedReasons,
-              editKind: isSinglePartyDirect ? 'DIRECT_EDIT' : (metadataOnly ? 'METADATA' : 'AMOUNT'),
-              modifiedAt: nowIso,
-              reason: updates.newNote ? updates.newNote.trim() || undefined : undefined,
-              status: 'APPLIED_DIRECTLY',
-            });
-          }
-          const nextDirectEditTimestamps = (() => {
-            if (!(isSinglePartyDirect && (!metadataOnly || metaChanged))) return t.directEditTimestamps;
-            const det = Array.isArray(t.directEditTimestamps) ? [...t.directEditTimestamps] : [];
-            let stampIso = nowIso;
-            if (det.includes(stampIso)) {
-              stampIso = new Date(new Date(nowIso).getTime() + det.length + 1).toISOString();
-            }
-            det.push(stampIso);
-            return det;
-          })();
-          const nextNegTimestamps =
-            !isSinglePartyDirect && !metadataOnly
-              ? [
-                  ...(Array.isArray(t.negotiationTimestamps) ? t.negotiationTimestamps : []),
-                  nowIso,
-                ]
-              : t.negotiationTimestamps;
-          const nextNegCount =
-            !isSinglePartyDirect && !metadataOnly
-              ? getNegotiationCountInLast24Hours({
-                  ...t,
-                  negotiationTimestamps: nextNegTimestamps,
-                  amountModificationHistory: modHist,
-                })
-              : t.negotiationCount;
-          const nextT: Transaction = {
-            ...t,
-            originalAmount: nextTotalOrig,
-            remainingAmount: nextRemaining,
-            settled: nextRemaining <= 0,
-            settledAt: nextRemaining <= 0 ? (t.settledAt || nowIso) : t.settledAt,
-            signedAmount: isCreditor ? -Math.abs(nextTotalBaseUsd) : Math.abs(nextTotalBaseUsd),
-            note: nextNoteVal,
-            dueDate: nextDueVal,
-            reasons: updatedReasons,
-            category: updatedReasons && updatedReasons.length > 0 ? updatedReasons[0] : t.category,
-            amountModificationHistory: modHist,
-            ...(nextDirectEditTimestamps ? { directEditTimestamps: nextDirectEditTimestamps } : {}),
-            ...(nextNegTimestamps ? { negotiationTimestamps: nextNegTimestamps } : {}),
-            ...(nextNegCount !== undefined ? { negotiationCount: nextNegCount } : {}),
-            updatedAt: nowIso,
-          };
-          delete nextT.pendingAmountModification;
-          return nextT;
-        });
-
         const case2AAliases = buildEditTxAliases(tx);
-        const prevCase2ATxsById = capturePreEditTxsMap(prevTxsSnap, case2AAliases);
-        const case2AWalletDelta = updatedWalletCash - currentCash;
 
-        // Recalculate contact net debt balances with 100% precision from active confirmed debts
-        const updatedContacts = recalculateContactBalances(prevContactsSnap, updatedTxs);
-        contactsRef.current = updatedContacts;
-        setContacts(updatedContacts);
-        storageService.saveContacts(updatedContacts, activeAccount.id, activeAccount.mode);
+        const commitCase2AState = (serverOpts?: {
+          walletCash?: number;
+          transaction?: Transaction;
+          serverWalletApplied?: boolean;
+          deletedNotificationIds?: string[];
+        }) => {
+          const latestTxs = transactionsRef.current || transactions;
+          const latestContacts = contactsRef.current || contacts;
+          const latestSettings = settingsRef.current;
+          const latestWalletCurr = latestSettings.walletCurrency || 'USD';
+          const latestCash =
+            typeof currentWalletCashRef.current === 'number'
+              ? currentWalletCashRef.current
+              : (latestSettings.currentWalletCash ?? 0);
+          let rawNextCash = latestCash;
+          if (isSinglePartyDirect) {
+            if (isCreditor) {
+              if (deltaAmt > 0.001) rawNextCash = latestCash - deltaCashInWallet;
+              else if (deltaAmt < -0.001) rawNextCash = latestCash + deltaCashInWallet;
+            } else {
+              if (deltaAmt > 0.001) rawNextCash = latestCash + deltaCashInWallet;
+              else if (deltaAmt < -0.001) rawNextCash = latestCash - deltaCashInWallet;
+            }
+          }
+          const computedWalletCash = ['LBP', 'JPY', 'IRR', 'IQD'].includes(latestWalletCurr)
+            ? Math.round(rawNextCash)
+            : Math.round(rawNextCash * 100) / 100;
+          const finalCase2WalletCash =
+            typeof serverOpts?.walletCash === 'number'
+              ? resolveAuthoritativeDirectCash(serverOpts.walletCash, computedWalletCash).serverCash
+              : computedWalletCash;
+          const updatedSettings = { ...latestSettings, currentWalletCash: finalCase2WalletCash };
 
-        transactionsRef.current = updatedTxs;
-        setTransactions(updatedTxs);
-        settingsRef.current = updatedSettings;
-        setSettings(updatedSettings);
-        storageService.saveTransactions(updatedTxs, activeAccount.id, activeAccount.mode);
-        storageService.saveSettings(updatedSettings, activeAccount.id, activeAccount.mode);
-        storageService.saveWalletCash(updatedWalletCash, activeAccount.id, activeAccount.mode);
+          let updatedTxs = latestTxs.map((t) => {
+            if (isSettlementTransaction(t) || !isSameDebt(t, tx)) return t;
+            const prevNote = t.note;
+            const prevDueDate = t.dueDate;
+            const prevReasons = Array.isArray(t.reasons) ? [...t.reasons] : (t.category ? [t.category] : undefined);
+            const nextNoteVal = updates.newNote !== undefined ? (updates.newNote.trim() || undefined) : t.note;
+            const nextDueVal = updates.newDueDate !== undefined ? updates.newDueDate : t.dueDate;
+            const metaChanged =
+              (nextNoteVal || '') !== (prevNote || '') ||
+              (nextDueVal || '') !== (prevDueDate || '') ||
+              JSON.stringify(updatedReasons || []) !== JSON.stringify(prevReasons || []);
+
+            const modHist = Array.isArray(t.amountModificationHistory) ? [...t.amountModificationHistory] : [];
+            if (!metadataOnly || metaChanged) {
+              modHist.push({
+                modId: case2ModId,
+                modifiedBy: authUser?.username || activeAccount.name,
+                modifiedByRole: isSinglePartyDirect ? 'OWNER' : (isCreditor ? 'CREDITOR' : 'DEBTOR'),
+                previousAmount: currentEffective,
+                newAmount: normalizedNew,
+                deltaAmount: deltaAmt,
+                currency: txCurr,
+                previousCurrency: (t.originalCurrency || txCurr) as CurrencyCode,
+                previousNote: prevNote,
+                newNote: nextNoteVal,
+                previousDueDate: prevDueDate,
+                newDueDate: nextDueVal,
+                previousReasons: prevReasons,
+                newReasons: updatedReasons,
+                editKind: isSinglePartyDirect ? 'DIRECT_EDIT' : (metadataOnly ? 'METADATA' : 'AMOUNT'),
+                modifiedAt: nowIso,
+                reason: updates.newNote ? updates.newNote.trim() || undefined : undefined,
+                status: 'APPLIED_DIRECTLY',
+              });
+            }
+            const nextDirectEditTimestamps = (() => {
+              if (!(isSinglePartyDirect && (!metadataOnly || metaChanged))) return t.directEditTimestamps;
+              const det = Array.isArray(t.directEditTimestamps) ? [...t.directEditTimestamps] : [];
+              let stampIso = nowIso;
+              if (det.includes(stampIso)) {
+                stampIso = new Date(new Date(nowIso).getTime() + det.length + 1).toISOString();
+              }
+              det.push(stampIso);
+              return det;
+            })();
+            const nextNegTimestamps =
+              !isSinglePartyDirect && !metadataOnly
+                ? [
+                    ...(Array.isArray(t.negotiationTimestamps) ? t.negotiationTimestamps : []),
+                    nowIso,
+                  ]
+                : t.negotiationTimestamps;
+            const nextNegCount =
+              !isSinglePartyDirect && !metadataOnly
+                ? getNegotiationCountInLast24Hours({
+                    ...t,
+                    negotiationTimestamps: nextNegTimestamps,
+                    amountModificationHistory: modHist,
+                  })
+                : t.negotiationCount;
+            const nextT: Transaction = {
+              ...t,
+              originalAmount: nextTotalOrig,
+              remainingAmount: nextRemaining,
+              settled: nextRemaining <= 0,
+              settledAt: nextRemaining <= 0 ? (t.settledAt || nowIso) : t.settledAt,
+              signedAmount: isCreditor ? -Math.abs(nextTotalBaseUsd) : Math.abs(nextTotalBaseUsd),
+              note: nextNoteVal,
+              dueDate: nextDueVal,
+              reasons: updatedReasons,
+              category: updatedReasons && updatedReasons.length > 0 ? updatedReasons[0] : t.category,
+              amountModificationHistory: modHist,
+              ...(nextDirectEditTimestamps ? { directEditTimestamps: nextDirectEditTimestamps } : {}),
+              ...(nextNegTimestamps ? { negotiationTimestamps: nextNegTimestamps } : {}),
+              ...(nextNegCount !== undefined ? { negotiationCount: nextNegCount } : {}),
+              updatedAt: nowIso,
+            };
+            delete nextT.pendingAmountModification;
+            return nextT;
+          });
+
+          const srvModTx = serverOpts?.transaction;
+          if (srvModTx?.id) {
+            updatedTxs = deduplicateLedgerTransactions(
+              updatedTxs.map((ut) => {
+                if (isSettlementTransaction(ut) || !isSameDebt(ut, tx)) return ut;
+                const rec = reconcilePendingAmountModification(ut, srvModTx);
+                return {
+                  ...ut,
+                  ...srvModTx,
+                  signedAmount: ut.signedAmount,
+                  amountModificationHistory: rec.amountModificationHistory,
+                  ...(isSinglePartyDirect && serverOpts?.serverWalletApplied ? { serverWalletApplied: true } : {}),
+                };
+              })
+            );
+          } else if (isSinglePartyDirect && serverOpts?.serverWalletApplied) {
+            updatedTxs = updatedTxs.map((ut) =>
+              !isSettlementTransaction(ut) && isSameDebt(ut, tx)
+                ? { ...ut, serverWalletApplied: true }
+                : ut
+            );
+          }
+
+          if (Array.isArray(serverOpts?.deletedNotificationIds) && serverOpts.deletedNotificationIds.length > 0) {
+            notificationService.mergeServerNotifications([], activeAccount.id, serverOpts.deletedNotificationIds);
+          }
+
+          const updatedContacts = recalculateContactBalances(latestContacts, updatedTxs);
+          contactsRef.current = updatedContacts;
+          setContacts(updatedContacts);
+          storageService.saveContacts(updatedContacts, activeAccount.id, activeAccount.mode);
+
+          currentWalletCashRef.current = finalCase2WalletCash;
+          if (finalCase2WalletCash !== latestCash || isSinglePartyDirect) {
+            lastLocalWalletCashMutationRef.current = Date.now();
+            mutationCooldownUntilRef.current = Date.now() + 4000;
+          }
+          transactionsRef.current = updatedTxs;
+          setTransactions(updatedTxs);
+          settingsRef.current = updatedSettings;
+          setSettings(updatedSettings);
+          storageService.saveTransactions(updatedTxs, activeAccount.id, activeAccount.mode);
+          storageService.saveSettings(updatedSettings, activeAccount.id, activeAccount.mode);
+          storageService.saveWalletCash(finalCase2WalletCash, activeAccount.id, activeAccount.mode);
+
+          if (activeAccount.mode === 'ONLINE' && authUser) {
+            apiService.updateSessionUser({ walletCash: finalCase2WalletCash });
+            saveRegisteredUser({ ...authUser, walletCash: finalCase2WalletCash });
+          }
+          syncCurrentLedger(updatedContacts, updatedTxs, finalCase2WalletCash, updatedSettings);
+        };
 
         if (activeAccount.mode === 'ONLINE' && authUser) {
-          apiService.updateSessionUser({ walletCash: updatedWalletCash });
-          saveRegisteredUser({ ...authUser, walletCash: updatedWalletCash });
-
           const myCleanCaseA = (authUser.username || '').toLowerCase();
           const counterparty = (!isSinglePartyDirect && (tx.targetUsername || tx.senderUsername))
             ? (tx.senderUsername && tx.senderUsername.toLowerCase() !== myCleanCaseA
@@ -10186,148 +10074,79 @@ export default function App() {
 
           await new Promise<void>((resolveCase2A) => {
             const runQueuedCase2A = async () => {
-              if (mutEpoch !== activeAccountEpochRef.current) return;
+              if (mutEpoch !== activeAccountEpochRef.current) {
+                case2ACommitted = true;
+                return;
+              }
               try {
-                const outcome = await runTrackedMutation(
-                  executeOptimisticMutationWithRollback({
-                    mutate: () =>
-                      apiService.modifyConfirmedDebt({
-                        transactionId: tx.id,
-                        accountId: activeAccount.id,
-                        actorUsername: authUser.username,
-                        ...(counterparty ? { counterpartyUsername: counterparty } : {}),
-                        actionType: 'PROPOSE_OR_APPLY',
-                        newAmount: normalizedNew,
-                        currency: txCurr,
-                        newNote: updates.newNote,
-                        newReasons: updates.newReasons,
-                        newDueDate: updates.newDueDate,
-                        reason: updates.newNote,
-                        modId: case2ModId,
-                        modifiedAt: nowIso,
-                      }),
-                    requireAppliedImmediately: true,
-                    onForceLogout: (err) => {
-                      case2AErr = err;
-                      forcedLogoutHandlerRef.current(err);
-                    },
-                    onRollback: (err) => {
-                      if (mutEpoch !== activeAccountEpochRef.current) return;
-                      case2AErr = formatServerOrOfflineError(
-                        err,
-                        '⚠️ تعذر حفظ تعديل الدين في السيرفر، تم التراجع عن التحديث المحلي',
-                        '⚠️ Server rejected debt edit; local changes reverted'
-                      );
-                      executeSurgicalEditRollback({
-                        txAliases: case2AAliases,
-                        prevTxsById: prevCase2ATxsById,
-                        walletCashDeltaApplied: case2AWalletDelta,
-                        errMsg: err,
-                        fallbackErrMsg: case2AErr,
-                      });
-                    },
-                    onCommit: (resWalletCash, res) => {
-                      if (mutEpoch !== activeAccountEpochRef.current) return;
-                      case2ACommitted = true;
-                      const isLastEditInQueue = getTotalPendingTxQueueCount() <= 1;
-                      editQueueAnyCommittedRef.current = true;
-                      if (typeof resWalletCash === 'number') {
-                        editQueueLastServerCashRef.current = resWalletCash;
-                      }
-                      let finalCase2WalletCash =
-                        typeof currentWalletCashRef.current === 'number'
-                          ? currentWalletCashRef.current
-                          : updatedWalletCash;
-                      let finalCase2Settings = settingsRef.current;
-                      let finalCase2Txs = transactionsRef.current || updatedTxs;
-                      if (typeof resWalletCash === 'number' && isLastEditInQueue) {
-                        finalCase2WalletCash = resWalletCash;
-                        currentWalletCashRef.current = resWalletCash;
-                        lastLocalWalletCashMutationRef.current = Date.now();
-                        finalCase2Settings = { ...settingsRef.current, currentWalletCash: resWalletCash };
-                        settingsRef.current = finalCase2Settings;
-                        setSettings(finalCase2Settings);
-                        storageService.saveSettings(finalCase2Settings, activeAccount.id, activeAccount.mode);
-                        storageService.saveWalletCash(resWalletCash, activeAccount.id, activeAccount.mode);
-                        apiService.updateSessionUser({ walletCash: resWalletCash });
-                        saveRegisteredUser({ ...authUser, walletCash: resWalletCash });
-                      }
-                      const srvModTx = (res as any)?.transaction as Transaction | undefined;
-                      if (srvModTx?.id) {
-                        finalCase2Txs = deduplicateLedgerTransactions(
-                          finalCase2Txs.map((ut) => {
-                            if (isSettlementTransaction(ut) || !isSameDebt(ut, tx)) return ut;
-                            const rec = reconcilePendingAmountModification(ut, srvModTx);
-                            return {
-                              ...ut,
-                              ...srvModTx,
-                              signedAmount: ut.signedAmount,
-                              amountModificationHistory: rec.amountModificationHistory,
-                              ...(isSinglePartyDirect && (res as any).serverWalletApplied ? { serverWalletApplied: true } : {}),
-                            };
-                          })
-                        );
-                        transactionsRef.current = finalCase2Txs;
-                        setTransactions(finalCase2Txs);
-                        storageService.saveTransactions(finalCase2Txs, activeAccount.id, activeAccount.mode);
-                      } else if (isSinglePartyDirect && (res as any).serverWalletApplied) {
-                        finalCase2Txs = finalCase2Txs.map((ut) =>
-                          !isSettlementTransaction(ut) && isSameDebt(ut, tx)
-                            ? { ...ut, serverWalletApplied: true }
-                            : ut
-                        );
-                        transactionsRef.current = finalCase2Txs;
-                        setTransactions(finalCase2Txs);
-                        storageService.saveTransactions(finalCase2Txs, activeAccount.id, activeAccount.mode);
-                      }
-                      if (Array.isArray((res as any)?.deletedNotificationIds) && (res as any).deletedNotificationIds.length > 0) {
-                        notificationService.mergeServerNotifications([], activeAccount.id, (res as any).deletedNotificationIds);
-                      }
-                      if (isLastEditInQueue) {
-                        editQueueLastSyncedRef.current = true;
-                        syncCurrentLedger(contactsRef.current || updatedContacts, finalCase2Txs, finalCase2WalletCash, finalCase2Settings);
-                        broadcastRealtimeSync();
-                      }
-                    },
+                const res = await runTrackedMutation(
+                  apiService.modifyConfirmedDebt({
+                    transactionId: tx.id,
+                    accountId: activeAccount.id,
+                    actorUsername: authUser.username,
+                    ...(counterparty ? { counterpartyUsername: counterparty } : {}),
+                    actionType: 'PROPOSE_OR_APPLY',
+                    newAmount: normalizedNew,
+                    currency: txCurr,
+                    newNote: updates.newNote,
+                    newReasons: updates.newReasons,
+                    newDueDate: updates.newDueDate,
+                    reason: updates.newNote,
+                    modId: case2ModId,
+                    modifiedAt: nowIso,
                   })
                 );
-                if (outcome.kind !== 'COMMIT') {
+                if (mutEpoch !== activeAccountEpochRef.current) {
+                  case2ACommitted = true;
+                  return;
+                }
+                if (res && (res.accountDeleted || res.sessionRevoked)) {
                   case2ACommitted = false;
+                  case2AErr = res.error;
+                  forcedLogoutHandlerRef.current(res.error);
+                  return;
                 }
-              } catch (err: any) {
-                case2ACommitted = false;
-                if (!case2AErr) {
+                if (!res || !res.success || res.requiresApproval || res.appliedImmediately === false) {
+                  case2ACommitted = false;
                   case2AErr = formatServerOrOfflineError(
-                    err,
-                    '⚠️ تعذر حفظ تعديل الدين في السيرفر، تم التراجع عن التحديث المحلي',
-                    '⚠️ Server rejected debt edit; local changes reverted'
+                    res,
+                    '⚠️ تعذر حفظ تعديل الدين في السيرفر',
+                    '⚠️ Server rejected debt edit'
                   );
+                  showToast(case2AErr);
+                  return;
                 }
+                case2ACommitted = true;
+                const srvWalletCash =
+                  typeof res.walletCash === 'number' && !isNaN(res.walletCash) && getTotalPendingTxQueueCount() <= 1
+                    ? res.walletCash
+                    : undefined;
+                commitCase2AState({
+                  walletCash: srvWalletCash,
+                  transaction: (res as any)?.transaction as Transaction | undefined,
+                  serverWalletApplied: Boolean((res as any)?.serverWalletApplied),
+                  deletedNotificationIds: Array.isArray((res as any)?.deletedNotificationIds)
+                    ? ((res as any).deletedNotificationIds as string[])
+                    : undefined,
+                });
+                broadcastRealtimeSync();
+              } catch (err: any) {
+                if (mutEpoch !== activeAccountEpochRef.current) {
+                  case2ACommitted = true;
+                  return;
+                }
+                case2ACommitted = false;
+                case2AErr = formatServerOrOfflineError(
+                  err,
+                  '⚠️ تعذر حفظ تعديل الدين في السيرفر',
+                  '⚠️ Server rejected debt edit'
+                );
+                showToast(case2AErr);
               } finally {
                 unmarkEditTxAliasesInFlight(case2AAliases);
                 removeInFlightTxAliases(case2AAliases);
                 pendingEditCountRef.current = Math.max(0, pendingEditCountRef.current - 1);
                 if (pendingEditCountRef.current === 0 && mutEpoch === activeAccountEpochRef.current) {
-                  if (getTotalPendingTxQueueCount() === 0 && editQueueAnyCommittedRef.current && !editQueueLastSyncedRef.current) {
-                    let drainCash = currentWalletCashRef.current;
-                    let drainSettings = settingsRef.current;
-                    if (
-                      typeof editQueueLastServerCashRef.current === 'number' &&
-                      inFlightEditTxIdsRef.current.size === 0
-                    ) {
-                      drainCash = editQueueLastServerCashRef.current;
-                      currentWalletCashRef.current = drainCash;
-                      drainSettings = { ...settingsRef.current, currentWalletCash: drainCash };
-                      settingsRef.current = drainSettings;
-                      setSettings(drainSettings);
-                      storageService.saveSettings(drainSettings, activeAccount.id, activeAccount.mode);
-                      storageService.saveWalletCash(drainCash, activeAccount.id, activeAccount.mode);
-                      apiService.updateSessionUser({ walletCash: drainCash });
-                      saveRegisteredUser({ ...authUser, walletCash: drainCash });
-                    }
-                    syncCurrentLedger(contactsRef.current, transactionsRef.current, drainCash, drainSettings);
-                    broadcastRealtimeSync();
-                  }
                   editQueueAnyCommittedRef.current = false;
                   editQueueLastSyncedRef.current = false;
                   editQueueLastServerCashRef.current = undefined;
@@ -10343,7 +10162,7 @@ export default function App() {
             return { ok: false, error: case2AErr };
           }
         } else {
-          syncCurrentLedger(updatedContacts, updatedTxs, updatedWalletCash, updatedSettings);
+          commitCase2AState();
         }
 
         showToast(
@@ -10421,30 +10240,49 @@ export default function App() {
         requestedAt: nowIso,
       };
 
-      const prevTxsCaseB = transactionsRef.current || transactions;
       const case2BAliases = buildEditTxAliases(tx);
-      const prevCase2BTxsById = capturePreEditTxsMap(prevTxsCaseB, case2BAliases);
-      const updatedNegTimestampsCaseB = [...(Array.isArray(tx.negotiationTimestamps) ? tx.negotiationTimestamps : []), nowIso];
-      const newRoundsCaseB = getNegotiationCountInLast24Hours({
-        ...tx,
-        negotiationTimestamps: updatedNegTimestampsCaseB,
-        pendingAmountModification: pendingModObj,
-      });
-      const updatedTxs = prevTxsCaseB.map((t) => {
-        if (isSettlementTransaction(t) || !isSameDebt(t, tx)) return t;
-        const perCopyNegTs = [...(Array.isArray(t.negotiationTimestamps) ? t.negotiationTimestamps : [])];
-        if (!perCopyNegTs.includes(nowIso)) perCopyNegTs.push(nowIso);
-        return {
-          ...t,
-          negotiationTimestamps: perCopyNegTs,
-          negotiationCount: Math.max(newRoundsCaseB, getNegotiationCountInLast24Hours({ ...t, negotiationTimestamps: perCopyNegTs, pendingAmountModification: pendingModObj })),
-          pendingAmountModification: pendingModObj,
-          updatedAt: nowIso,
-        };
-      });
-      transactionsRef.current = updatedTxs;
-      setTransactions(updatedTxs);
-      storageService.saveTransactions(updatedTxs, activeAccount.id, activeAccount.mode);
+      const commitCase2BState = (opts?: {
+        authTx?: Transaction;
+        serverPendingMod?: any;
+        deletedNotificationIds?: string[];
+        shouldSync?: boolean;
+      }) => {
+        const latestTxsCaseB = transactionsRef.current || transactions;
+        const effectivePendingMod = opts?.serverPendingMod || pendingModObj;
+        const updatedNegTimestampsCaseB = [...(Array.isArray(tx.negotiationTimestamps) ? tx.negotiationTimestamps : []), nowIso];
+        const newRoundsCaseB = getNegotiationCountInLast24Hours({
+          ...tx,
+          negotiationTimestamps: updatedNegTimestampsCaseB,
+          pendingAmountModification: effectivePendingMod,
+        });
+        const finalTxsCaseB = latestTxsCaseB.map((t) => {
+          if (isSettlementTransaction(t) || !isSameDebt(t, tx)) return t;
+          const perCopyNegTs = [...(Array.isArray(t.negotiationTimestamps) ? t.negotiationTimestamps : [])];
+          if (!perCopyNegTs.includes(nowIso)) perCopyNegTs.push(nowIso);
+          if (opts?.authTx) {
+            return { ...t, ...opts.authTx, signedAmount: t.signedAmount };
+          }
+          return {
+            ...t,
+            negotiationTimestamps: perCopyNegTs,
+            negotiationCount: Math.max(
+              newRoundsCaseB,
+              getNegotiationCountInLast24Hours({ ...t, negotiationTimestamps: perCopyNegTs, pendingAmountModification: effectivePendingMod })
+            ),
+            pendingAmountModification: effectivePendingMod,
+            updatedAt: nowIso,
+          };
+        });
+        transactionsRef.current = finalTxsCaseB;
+        setTransactions(finalTxsCaseB);
+        storageService.saveTransactions(finalTxsCaseB, activeAccount.id, activeAccount.mode);
+        if (Array.isArray(opts?.deletedNotificationIds) && opts.deletedNotificationIds.length > 0) {
+          notificationService.mergeServerNotifications([], activeAccount.id, opts.deletedNotificationIds);
+        }
+        if (opts?.shouldSync !== false) {
+          syncCurrentLedger(contactsRef.current, finalTxsCaseB);
+        }
+      };
 
       if (authUser) {
         const myClean = authUser.username.toLowerCase();
@@ -10492,40 +10330,23 @@ export default function App() {
               if (!res || res.success === false) {
                 case2BErr = formatServerOrOfflineError(
                   res,
-                  '⚠️ تعذر إرسال طلب تعديل مبلغ الدين للسيرفر، تم التراجع عن التحديث المحلي',
-                  '⚠️ Failed to send debt modification request; local changes reverted'
+                  '⚠️ تعذر إرسال طلب تعديل مبلغ الدين للسيرفر',
+                  '⚠️ Failed to send debt modification request to server'
                 );
-                executeSurgicalEditRollback({
-                  txAliases: case2BAliases,
-                  prevTxsById: prevCase2BTxsById,
-                  walletCashDeltaApplied: 0,
-                  errMsg: res?.error || case2BErr,
-                  fallbackErrMsg: case2BErr,
-                });
+                showToast(translateServerMessage(res?.error || '', settingsRef.current.language) || case2BErr);
                 return;
               }
               case2BOk = true;
               const isLastEditInQueue = getTotalPendingTxQueueCount() <= 1;
               editQueueAnyCommittedRef.current = true;
-              const authTx = (res as any)?.transaction as Transaction | undefined;
-              const serverPendingMod = (res as any)?.pendingAmountModification || pendingModObj;
-              const latestTxsCaseB = transactionsRef.current || updatedTxs;
-              const finalTxsCaseB = latestTxsCaseB.map((t) => {
-                if (isSettlementTransaction(t) || !isSameDebt(t, tx)) return t;
-                if (authTx) {
-                  return { ...t, ...authTx, signedAmount: t.signedAmount };
-                }
-                return { ...t, pendingAmountModification: serverPendingMod };
+              commitCase2BState({
+                authTx: (res as any)?.transaction as Transaction | undefined,
+                serverPendingMod: (res as any)?.pendingAmountModification || pendingModObj,
+                deletedNotificationIds: (res as any)?.deletedNotificationIds,
+                shouldSync: isLastEditInQueue,
               });
-              transactionsRef.current = finalTxsCaseB;
-              setTransactions(finalTxsCaseB);
-              storageService.saveTransactions(finalTxsCaseB, activeAccount.id, activeAccount.mode);
-              if (Array.isArray((res as any)?.deletedNotificationIds) && (res as any).deletedNotificationIds.length > 0) {
-                notificationService.mergeServerNotifications([], activeAccount.id, (res as any).deletedNotificationIds);
-              }
               if (isLastEditInQueue) {
                 editQueueLastSyncedRef.current = true;
-                syncCurrentLedger(contactsRef.current, finalTxsCaseB);
                 broadcastRealtimeSync();
               }
               if (res.success && res.message) {
@@ -10537,16 +10358,10 @@ export default function App() {
               if (mutEpoch !== activeAccountEpochRef.current) return;
               case2BErr = formatServerOrOfflineError(
                 err,
-                '⚠️ تعذر إرسال طلب تعديل مبلغ الدين للسيرفر، تم التراجع عن التحديث المحلي',
-                '⚠️ Failed to send debt modification request; local changes reverted'
+                '⚠️ تعذر إرسال طلب تعديل مبلغ الدين للسيرفر',
+                '⚠️ Failed to send debt modification request to server'
               );
-              executeSurgicalEditRollback({
-                txAliases: case2BAliases,
-                prevTxsById: prevCase2BTxsById,
-                walletCashDeltaApplied: 0,
-                errMsg: case2BErr,
-                fallbackErrMsg: case2BErr,
-              });
+              showToast(case2BErr);
             } finally {
               unmarkEditTxAliasesInFlight(case2BAliases);
               removeInFlightTxAliases(case2BAliases);
@@ -10578,7 +10393,7 @@ export default function App() {
           return { ok: true };
         }
       } else {
-        syncCurrentLedger(contactsRef.current, updatedTxs);
+        commitCase2BState({ shouldSync: true });
       }
 
       showToast(
@@ -10603,8 +10418,6 @@ export default function App() {
       return { ok: false, error: pendLimErr };
     }
 
-    const prevTxsPendingSnap = transactionsRef.current || transactions;
-    const prevContactsPendingSnap = contactsRef.current || contacts;
     const prevSettingsPendingSnap = settingsRef.current || settings;
     const editPendingIso = new Date().toISOString();
     const pendingTargetCurr = (updates.newCurrency || tx.originalCurrency || prevSettingsPendingSnap.currency || 'USD') as CurrencyCode;
@@ -10622,8 +10435,6 @@ export default function App() {
     const currentCashPending = typeof currentWalletCashRef.current === 'number'
       ? currentWalletCashRef.current
       : (prevSettingsPendingSnap.currentWalletCash ?? 0);
-    let nextWalletCashPending = currentCashPending;
-    let walletCashChangedPending = false;
 
     if ((tx.signedAmount || 0) < 0) {
       const pendingWalletCheck = evaluateEditAmountWalletSufficiency(
@@ -10644,150 +10455,190 @@ export default function App() {
         showToast(walletErr);
         return { ok: false, error: walletErr };
       }
-      nextWalletCashPending = ['LBP', 'JPY', 'IRR', 'IQD'].includes(walletCurrPending)
-        ? Math.round(pendingWalletCheck.projectedWalletCash)
-        : Math.round(pendingWalletCheck.projectedWalletCash * 100) / 100;
-      walletCashChangedPending = Math.abs(nextWalletCashPending - currentCashPending) > 0.0001;
     }
 
-    let replacedOne = false;
     const pendingModId = `mod_pend_${Date.now()}_${generateSecureIdSuffix(6)}`;
-    const updatedTxs: Transaction[] = [];
-
-    for (const t of prevTxsPendingSnap) {
-      const isTarget =
-        t.id === tx.id ||
-        (tx.originalTxId && (t.id === tx.originalTxId || t.originalTxId === tx.originalTxId)) ||
-        (t.originalTxId && (t.originalTxId === tx.id || t.originalTxId === tx.originalTxId));
-
-      if (isTarget) {
-        if (!replacedOne) {
-          const isNegative = (t.signedAmount || 0) < 0;
-          const prevAmt = t.originalAmount !== undefined ? Number(t.originalAmount) : Math.abs(t.signedAmount || 0);
-          const prevCurr = (t.originalCurrency || prevSettingsPendingSnap.currency || 'USD') as CurrencyCode;
-          const prevNote = t.note;
-          const prevDueDate = t.dueDate;
-          const prevReasons = Array.isArray(t.reasons) ? [...t.reasons] : (t.category ? [t.category] : undefined);
-          const targetCurrency = (updates.newCurrency || t.originalCurrency || prevSettingsPendingSnap.currency || 'USD') as CurrencyCode;
-          const newAmt = updates.newAmount !== undefined ? updates.newAmount : (t.originalAmount || Math.abs(t.signedAmount));
-          const baseUsd = convertForTransaction(t, newAmt, targetCurrency, 'USD');
-          const updatedReasons =
-            Array.isArray(updates.newReasons) && updates.newReasons.length > 0
-              ? updates.newReasons
-              : t.reasons;
-          const nextNoteVal = updates.newNote !== undefined ? (updates.newNote.trim() || undefined) : t.note;
-          const nextDueVal = updates.newDueDate !== undefined ? updates.newDueDate : t.dueDate;
-
-          const hasAnyChange =
-            Math.abs(newAmt - prevAmt) > 0.0001 ||
-            targetCurrency !== prevCurr ||
-            (nextNoteVal || '') !== (prevNote || '') ||
-            (nextDueVal || '') !== (prevDueDate || '') ||
-            JSON.stringify(updatedReasons || []) !== JSON.stringify(prevReasons || []);
-
-          const isOnlinePendingEdit = activeAccount.mode === 'ONLINE' && Boolean(authUser);
-          const modHist = Array.isArray(t.amountModificationHistory) ? [...t.amountModificationHistory] : [];
-          let nextPendingEditTimestamps = Array.isArray(t.pendingEditTimestamps) ? [...t.pendingEditTimestamps] : [];
-          if (hasAnyChange && !isOnlinePendingEdit) {
-            modHist.push({
-              modId: pendingModId,
-              modifiedBy: authUser?.username || activeAccount.name,
-              modifiedByRole: isNegative ? 'CREDITOR' : 'DEBTOR',
-              previousAmount: prevAmt,
-              newAmount: newAmt,
-              deltaAmount: Math.round((newAmt - prevAmt) * 100) / 100,
-              currency: targetCurrency,
-              previousCurrency: prevCurr,
-              previousNote: prevNote,
-              newNote: nextNoteVal,
-              previousDueDate: prevDueDate,
-              newDueDate: nextDueVal,
-              previousReasons: prevReasons,
-              newReasons: updatedReasons,
-              editKind: 'PENDING_REQUEST_EDIT',
-              modifiedAt: editPendingIso,
-              status: 'APPLIED_DIRECTLY',
-            });
-            if (!nextPendingEditTimestamps.includes(editPendingIso)) {
-              nextPendingEditTimestamps.push(editPendingIso);
-            }
-          }
-
-          updatedTxs.push({
-            ...t,
-            originalAmount: newAmt,
-            signedAmount: isNegative ? -Math.abs(baseUsd) : Math.abs(baseUsd),
-            originalCurrency: targetCurrency,
-            ...(t.settlementRateType === 'FIXED_AT_CREATION'
-              ? { fixedRateFromUSD: getTxEffectiveRateFromUSD(t, targetCurrency) }
-              : {}),
-            note: nextNoteVal,
-            dueDate: nextDueVal,
-            reasons: updatedReasons,
-            category: updatedReasons && updatedReasons.length > 0 ? updatedReasons[0] : t.category,
-            remainingAmount: t.remainingAmount !== undefined ? newAmt : undefined,
-            amountModificationHistory: modHist.length > 0 ? modHist : t.amountModificationHistory,
-            ...(nextPendingEditTimestamps.length > 0 ? { pendingEditTimestamps: nextPendingEditTimestamps } : {}),
-            updatedAt: editPendingIso,
-          });
-          replacedOne = true;
-        }
-      } else {
-        updatedTxs.push(t);
-      }
-    }
-
     const pendingEditAliases = buildEditTxAliases(tx);
-    const prevPendingTxsById = capturePreEditTxsMap(prevTxsPendingSnap, pendingEditAliases);
-    const pendingWalletDelta = walletCashChangedPending ? (nextWalletCashPending - currentCashPending) : 0;
 
-    const dedupedUpdatedTxs = deduplicateLedgerTransactions(updatedTxs);
-    const updatedContacts = recalculateContactBalances(prevContactsPendingSnap, dedupedUpdatedTxs);
-    contactsRef.current = updatedContacts;
-    setContacts(updatedContacts);
-    storageService.saveContacts(updatedContacts, activeAccount.id, activeAccount.mode);
+    const commitPendingEditState = (serverOpts?: {
+      walletCash?: number;
+      transaction?: Transaction;
+      syncNow?: boolean;
+      applyWalletCashUpdate?: boolean;
+    }) => {
+      const latestTxsSnap = transactionsRef.current || transactions;
+      const latestContactsSnap = contactsRef.current || contacts;
+      const latestSettingsSnap = settingsRef.current || settings;
+      const latestWalletCurr = latestSettingsSnap.walletCurrency || 'USD';
+      const latestCash =
+        typeof currentWalletCashRef.current === 'number'
+          ? currentWalletCashRef.current
+          : (latestSettingsSnap.currentWalletCash ?? 0);
 
-    transactionsRef.current = dedupedUpdatedTxs;
-    setTransactions(dedupedUpdatedTxs);
-    storageService.saveTransactions(dedupedUpdatedTxs, activeAccount.id, activeAccount.mode);
+      const isOnlinePendingEdit = activeAccount.mode === 'ONLINE' && Boolean(authUser);
+      let nextWalletCash = latestCash;
+      let walletChanged = false;
 
-    let effectiveSettingsForSync = prevSettingsPendingSnap;
-    if (walletCashChangedPending) {
-      effectiveSettingsForSync = { ...prevSettingsPendingSnap, currentWalletCash: nextWalletCashPending };
-      currentWalletCashRef.current = nextWalletCashPending;
-      lastLocalWalletCashMutationRef.current = Date.now();
-      settingsRef.current = effectiveSettingsForSync;
-      setSettings(effectiveSettingsForSync);
-      storageService.saveSettings(effectiveSettingsForSync, activeAccount.id, activeAccount.mode);
-      storageService.saveWalletCash(nextWalletCashPending, activeAccount.id, activeAccount.mode);
-      if (activeAccount.mode === 'ONLINE' && authUser) {
-        apiService.updateSessionUser({ walletCash: nextWalletCashPending });
-        saveRegisteredUser({ ...authUser, walletCash: nextWalletCashPending });
+      if (typeof serverOpts?.walletCash === 'number') {
+        if (serverOpts.applyWalletCashUpdate !== false) {
+          nextWalletCash = serverOpts.walletCash;
+          walletChanged = Math.abs(nextWalletCash - latestCash) > 0.0001;
+        }
+      } else if ((tx.signedAmount || 0) < 0) {
+        const refTx =
+          latestTxsSnap.find(
+            (t) =>
+              t.id === tx.id ||
+              (tx.originalTxId && (t.id === tx.originalTxId || t.originalTxId === tx.originalTxId)) ||
+              (t.originalTxId && (t.originalTxId === tx.id || t.originalTxId === tx.originalTxId))
+          ) || tx;
+        const walletCheck = evaluateEditAmountWalletSufficiency(
+          refTx,
+          pendingNewAmt,
+          pendingTargetCurr,
+          latestCash,
+          latestWalletCurr
+        );
+        nextWalletCash = ['LBP', 'JPY', 'IRR', 'IQD'].includes(latestWalletCurr)
+          ? Math.round(walletCheck.projectedWalletCash)
+          : Math.round(walletCheck.projectedWalletCash * 100) / 100;
+        walletChanged = Math.abs(nextWalletCash - latestCash) > 0.0001;
       }
-    }
+
+      let replacedOne = false;
+      const updatedTxs: Transaction[] = [];
+      for (const t of latestTxsSnap) {
+        const isTarget =
+          t.id === tx.id ||
+          (tx.originalTxId && (t.id === tx.originalTxId || t.originalTxId === tx.originalTxId)) ||
+          (t.originalTxId && (t.originalTxId === tx.id || t.originalTxId === tx.originalTxId));
+
+        if (isTarget) {
+          if (!replacedOne) {
+            const isNegative = (t.signedAmount || 0) < 0;
+            const prevAmt = t.originalAmount !== undefined ? Number(t.originalAmount) : Math.abs(t.signedAmount || 0);
+            const prevCurr = (t.originalCurrency || latestSettingsSnap.currency || 'USD') as CurrencyCode;
+            const prevNote = t.note;
+            const prevDueDate = t.dueDate;
+            const prevReasons = Array.isArray(t.reasons) ? [...t.reasons] : (t.category ? [t.category] : undefined);
+            const targetCurrency = (updates.newCurrency || t.originalCurrency || latestSettingsSnap.currency || 'USD') as CurrencyCode;
+            const newAmt = updates.newAmount !== undefined ? updates.newAmount : (t.originalAmount || Math.abs(t.signedAmount));
+            const baseUsd = convertForTransaction(t, newAmt, targetCurrency, 'USD');
+            const updatedReasons =
+              Array.isArray(updates.newReasons) && updates.newReasons.length > 0
+                ? updates.newReasons
+                : t.reasons;
+            const nextNoteVal = updates.newNote !== undefined ? (updates.newNote.trim() || undefined) : t.note;
+            const nextDueVal = updates.newDueDate !== undefined ? updates.newDueDate : t.dueDate;
+
+            const hasAnyChange =
+              Math.abs(newAmt - prevAmt) > 0.0001 ||
+              targetCurrency !== prevCurr ||
+              (nextNoteVal || '') !== (prevNote || '') ||
+              (nextDueVal || '') !== (prevDueDate || '') ||
+              JSON.stringify(updatedReasons || []) !== JSON.stringify(prevReasons || []);
+
+            const modHist = Array.isArray(t.amountModificationHistory) ? [...t.amountModificationHistory] : [];
+            const nextPendingEditTimestamps = Array.isArray(t.pendingEditTimestamps) ? [...t.pendingEditTimestamps] : [];
+            if (hasAnyChange && !isOnlinePendingEdit) {
+              modHist.push({
+                modId: pendingModId,
+                modifiedBy: authUser?.username || activeAccount.name,
+                modifiedByRole: isNegative ? 'CREDITOR' : 'DEBTOR',
+                previousAmount: prevAmt,
+                newAmount: newAmt,
+                deltaAmount: Math.round((newAmt - prevAmt) * 100) / 100,
+                currency: targetCurrency,
+                previousCurrency: prevCurr,
+                previousNote: prevNote,
+                newNote: nextNoteVal,
+                previousDueDate: prevDueDate,
+                newDueDate: nextDueVal,
+                previousReasons: prevReasons,
+                newReasons: updatedReasons,
+                editKind: 'PENDING_REQUEST_EDIT',
+                modifiedAt: editPendingIso,
+                status: 'APPLIED_DIRECTLY',
+              });
+              if (!nextPendingEditTimestamps.includes(editPendingIso)) {
+                nextPendingEditTimestamps.push(editPendingIso);
+              }
+            }
+
+            updatedTxs.push({
+              ...t,
+              originalAmount: newAmt,
+              signedAmount: isNegative ? -Math.abs(baseUsd) : Math.abs(baseUsd),
+              originalCurrency: targetCurrency,
+              ...(t.settlementRateType === 'FIXED_AT_CREATION'
+                ? { fixedRateFromUSD: getTxEffectiveRateFromUSD(t, targetCurrency) }
+                : {}),
+              note: nextNoteVal,
+              dueDate: nextDueVal,
+              reasons: updatedReasons,
+              category: updatedReasons && updatedReasons.length > 0 ? updatedReasons[0] : t.category,
+              remainingAmount: t.remainingAmount !== undefined ? newAmt : undefined,
+              amountModificationHistory: modHist.length > 0 ? modHist : t.amountModificationHistory,
+              ...(nextPendingEditTimestamps.length > 0 ? { pendingEditTimestamps: nextPendingEditTimestamps } : {}),
+              updatedAt: editPendingIso,
+            });
+            replacedOne = true;
+          }
+        } else {
+          updatedTxs.push(t);
+        }
+      }
+
+      let mappedTxs = updatedTxs;
+      const srvPendTx = serverOpts?.transaction;
+      if (srvPendTx?.id) {
+        const pendAliases = new Set(expandClientTxAliases(srvPendTx.id));
+        mappedTxs = updatedTxs.map((t) =>
+          pendAliases.has(t.id) ? { ...t, ...srvPendTx, signedAmount: t.signedAmount } : t
+        );
+      }
+
+      const committedPendTxs = deduplicateLedgerTransactions(mappedTxs);
+      const committedPendContacts = recalculateContactBalances(latestContactsSnap, committedPendTxs);
+      contactsRef.current = committedPendContacts;
+      setContacts(committedPendContacts);
+      storageService.saveContacts(committedPendContacts, activeAccount.id, activeAccount.mode);
+
+      transactionsRef.current = committedPendTxs;
+      setTransactions(committedPendTxs);
+      storageService.saveTransactions(committedPendTxs, activeAccount.id, activeAccount.mode);
+
+      let effectiveSettingsForSync = latestSettingsSnap;
+      if (walletChanged) {
+        effectiveSettingsForSync = { ...latestSettingsSnap, currentWalletCash: nextWalletCash };
+        currentWalletCashRef.current = nextWalletCash;
+        lastLocalWalletCashMutationRef.current = Date.now();
+        settingsRef.current = effectiveSettingsForSync;
+        setSettings(effectiveSettingsForSync);
+        storageService.saveSettings(effectiveSettingsForSync, activeAccount.id, activeAccount.mode);
+        storageService.saveWalletCash(nextWalletCash, activeAccount.id, activeAccount.mode);
+        if (isOnlinePendingEdit && authUser) {
+          apiService.updateSessionUser({ walletCash: nextWalletCash });
+          saveRegisteredUser({ ...authUser, walletCash: nextWalletCash });
+        }
+      }
+
+      if (isOnlinePendingEdit) {
+        mutationCooldownUntilRef.current = Date.now() + 6000;
+      }
+
+      if (serverOpts?.syncNow !== false) {
+        syncCurrentLedger(committedPendContacts, committedPendTxs, nextWalletCash, effectiveSettingsForSync);
+      }
+    };
 
     if (activeAccount.mode === 'ONLINE' && authUser) {
-      // Set extended mutation cooldown so background polling doesn't overwrite the edit with stale server data
-      mutationCooldownUntilRef.current = Date.now() + 6000;
       const mutEpoch = activeAccountEpochRef.current;
       markEditTxAliasesInFlight(pendingEditAliases);
       addInFlightTxAliases(pendingEditAliases);
       pendingEditCountRef.current += 1;
       let pendingEditOk = false;
       let pendingEditErr: string | undefined;
-
-      const rollbackPendingEdit = (errMsg?: string) => {
-        if (mutEpoch !== activeAccountEpochRef.current) return;
-        executeSurgicalEditRollback({
-          txAliases: pendingEditAliases,
-          prevTxsById: prevPendingTxsById,
-          walletCashDeltaApplied: pendingWalletDelta,
-          errMsg,
-          fallbackErrMsg: isArabic
-            ? '⚠️ تعذر تعديل المعاملة المعلقة في السيرفر، تم التراجع'
-            : '⚠️ Server rejected pending edit; local changes reverted',
-        });
-      };
 
       const queuedPendingEditPromise = new Promise<void>((resolvePendingEdit) => {
         const runQueuedPendingEdit = async () => {
@@ -10818,44 +10669,16 @@ export default function App() {
               pendingEditOk = true;
               const isLastEditInQueue = getTotalPendingTxQueueCount() <= 1;
               editQueueAnyCommittedRef.current = true;
-              if (typeof (res as any).walletCash === 'number') {
-                editQueueLastServerCashRef.current = (res as any).walletCash;
+              const serverCashVal = typeof (res as any).walletCash === 'number' ? (res as any).walletCash : undefined;
+              if (serverCashVal !== undefined) {
+                editQueueLastServerCashRef.current = serverCashVal;
               }
-              let serverSyncedCash =
-                typeof currentWalletCashRef.current === 'number'
-                  ? currentWalletCashRef.current
-                  : nextWalletCashPending;
-              let serverSyncedSettings = settingsRef.current;
-              if (typeof (res as any).walletCash === 'number' && isLastEditInQueue) {
-                serverSyncedCash = (res as any).walletCash;
-                currentWalletCashRef.current = serverSyncedCash;
-                lastLocalWalletCashMutationRef.current = Date.now();
-                serverSyncedSettings = { ...settingsRef.current, currentWalletCash: serverSyncedCash };
-                settingsRef.current = serverSyncedSettings;
-                setSettings(serverSyncedSettings);
-                storageService.saveSettings(serverSyncedSettings, activeAccount.id, activeAccount.mode);
-                storageService.saveWalletCash(serverSyncedCash, activeAccount.id, activeAccount.mode);
-                apiService.updateSessionUser({ walletCash: serverSyncedCash });
-                saveRegisteredUser({ ...authUser, walletCash: serverSyncedCash });
-              }
-              let committedPendTxs = transactionsRef.current || dedupedUpdatedTxs;
-              let committedPendContacts = contactsRef.current || updatedContacts;
-              const srvPendTx = (res as any)?.transaction as Transaction | undefined;
-              if (srvPendTx?.id) {
-                const pendAliases = new Set(expandClientTxAliases(srvPendTx.id));
-                const mappedPendTxs = committedPendTxs.map((t) =>
-                  pendAliases.has(t.id) ? { ...t, ...srvPendTx, signedAmount: t.signedAmount } : t
-                );
-                transactionsRef.current = mappedPendTxs;
-                committedPendTxs = deduplicateLedgerTransactions(mappedPendTxs);
-                committedPendContacts = recalculateContactBalances(committedPendContacts, committedPendTxs);
-                transactionsRef.current = committedPendTxs;
-                contactsRef.current = committedPendContacts;
-                setTransactions(committedPendTxs);
-                setContacts(committedPendContacts);
-                storageService.saveTransactions(committedPendTxs, activeAccount.id, activeAccount.mode);
-                storageService.saveContacts(committedPendContacts, activeAccount.id, activeAccount.mode);
-              }
+              commitPendingEditState({
+                walletCash: serverCashVal,
+                transaction: (res as any)?.transaction as Transaction | undefined,
+                syncNow: isLastEditInQueue,
+                applyWalletCashUpdate: isLastEditInQueue,
+              });
               if (res.message) {
                 showToast(translateServerMessage(res.message, settingsRef.current.language));
               } else {
@@ -10863,24 +10686,24 @@ export default function App() {
               }
               if (isLastEditInQueue) {
                 editQueueLastSyncedRef.current = true;
-                syncCurrentLedger(committedPendContacts, committedPendTxs, serverSyncedCash, serverSyncedSettings);
                 broadcastRealtimeSync();
               }
             } else {
               pendingEditErr = formatServerOrOfflineError(
                 res,
-                '⚠️ تعذر تعديل المعاملة المعلقة في السيرفر، تم التراجع',
-                '⚠️ Server rejected pending edit; local changes reverted'
+                '⚠️ تعذر تعديل المعاملة المعلقة في السيرفر',
+                '⚠️ Server rejected pending edit'
               );
-              rollbackPendingEdit(res?.error || pendingEditErr);
+              showToast(translateServerMessage(res?.error || '', settingsRef.current.language) || pendingEditErr);
             }
           } catch (err: any) {
+            if (mutEpoch !== activeAccountEpochRef.current) return;
             pendingEditErr = formatServerOrOfflineError(
               err,
-              '⚠️ تعذر تعديل المعاملة المعلقة في السيرفر، تم التراجع',
-              '⚠️ Server rejected pending edit; local changes reverted'
+              '⚠️ تعذر تعديل المعاملة المعلقة في السيرفر',
+              '⚠️ Server rejected pending edit'
             );
-            rollbackPendingEdit(pendingEditErr);
+            showToast(pendingEditErr);
           } finally {
             unmarkEditTxAliasesInFlight(pendingEditAliases);
             removeInFlightTxAliases(pendingEditAliases);
@@ -10920,7 +10743,7 @@ export default function App() {
       await queuedPendingEditPromise;
       return pendingEditOk ? { ok: true } : { ok: false, error: pendingEditErr };
     } else {
-      syncCurrentLedger(updatedContacts, dedupedUpdatedTxs, nextWalletCashPending, effectiveSettingsForSync);
+      commitPendingEditState({ syncNow: true });
       showToast(settingsRef.current.language === 'ar' ? 'تم تعديل المعاملة المعلقة بنجاح ✓' : 'Pending transaction updated successfully ✓');
       return { ok: true };
     }

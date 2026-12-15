@@ -85,7 +85,6 @@ export const TRANSLATIONS = {
     deleteConfirmTitle: 'تأكيد حذف المعاملة',
     deleteConfirmMessage: 'هل أنت متأكد من رغبتك في حذف هذه المعاملة؟ لا يؤثر ذلك على الأرصدة أو الكاش.',
     confirmDelete: 'نعم، احذف المعاملة',
-    cancel: 'إلغاء',
     close: 'إغلاق',
 
     // Contacts & Inline Details
@@ -187,7 +186,6 @@ export const TRANSLATIONS = {
     deleteConfirmTitle: 'Confirm Transaction Deletion',
     deleteConfirmMessage: 'Are you sure you want to delete this transaction? This does not affect balances or cash.',
     confirmDelete: 'Yes, Delete Transaction',
-    cancel: 'Cancel',
     close: 'Close',
 
     // Contacts & Inline Details
