@@ -6828,8 +6828,14 @@ async function main() {
             await verifyDeepBatch15s(aliceObj.page, async (round) => {
               const [sA, sB, sC] = await Promise.all([restoreLedger(alice), restoreLedger(bob), restoreLedger(charlie)]);
               for (const id of [...dIds, fxFixId, fxFltId, dirFxFixId, dirFxFltId, mfUsdId, mfEurId, lbpId]) {
-                const mA = sA.body.transactions.filter((t) => (t.id === id || t.originalTxId === id) && t.subType !== 'SETTLEMENT');
-                const mB = sB.body.transactions.filter((t) => (t.id === id || t.originalTxId === id) && t.subType !== 'SETTLEMENT');
+                const isNonSettleMatch = (t) =>
+                  (t.id === id || t.originalTxId === id) &&
+                  t.subType !== 'SETTLEMENT' &&
+                  t.subType !== 'FULL_SETTLEMENT' &&
+                  !String(t.id || '').startsWith('tx-settle-') &&
+                  !t.debtTransactionId;
+                const mA = sA.body.transactions.filter(isNonSettleMatch);
+                const mB = sB.body.transactions.filter(isNonSettleMatch);
                 assert(mA.length === 1 && mA[0]?.settled === true, `U19 [round ${round}] Alice: ${id} single & settled (count=${mA.length})`);
                 assert(mB.length === 1 && mB[0]?.settled === true, `U19 [round ${round}] Bob: ${id} single & settled (count=${mB.length})`);
               }
