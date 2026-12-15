@@ -12,6 +12,7 @@ import {
   Calendar,
   AlertTriangle,
   Plus,
+  Loader2,
 } from 'lucide-react';
 import { Contact, Transaction, CurrencyCode, FlowType, AppSyncMode } from '../types';
 import {
@@ -348,6 +349,22 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
     setIsSubmitting(false);
     setDuplicateWarning(null);
   }, [isOpen, initialContactName, initialContactId, initialIsFriend, initialSign, contacts, currencyCode, activeSyncMode, effectiveNetworkOnline]);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    const handleModalEscape = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !showTxTypeDropdown) {
+        if (isSubmitting) {
+          e.preventDefault();
+          e.stopPropagation();
+          return;
+        }
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', handleModalEscape);
+    return () => window.removeEventListener('keydown', handleModalEscape);
+  }, [isOpen, isSubmitting, showTxTypeDropdown, onClose]);
 
   useEffect(() => {
     if (!isOpen || effectiveNetworkOnline) return;
@@ -925,82 +942,89 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
     lastSubmitTimeRef.current = Date.now();
 
     let addResult: boolean | void = true;
-    if (isRequestCashflow) {
-      addResult = await onAddTransaction(
-        {
-          contactId,
-          contactName: `@${finalTargetUser}`,
-          targetUsername: finalTargetUser,
-          signedAmount: signedAmountUSD,
-          originalAmount: parsedAmountVal,
-          originalCurrency: txCurrency,
-          category: finalCategory,
-          reasons: computedReasons,
-          settlementRateType: debtDueDate ? settlementRateType : undefined,
-          dueDate: debtDueDate ? new Date(debtDueDate).toISOString() : undefined,
-          settled: false,
-          remainingAmount: debtDueDate ? parsedAmountVal : undefined,
-          note: note.trim() || undefined,
-          date: new Date().toISOString(),
-          flowType: currentFlowType,
-          isDirectCashflow: false,
-          isRequestCashflow: true,
-          requestCashflowKind: amountSign === '+' ? 'INCOME' : 'EXPENSE',
-          mode: 'ONLINE',
-          status: 'PENDING_APPROVAL',
-          isImmutable: false,
-        },
-        undefined
-      );
-    } else {
-      addResult = await onAddTransaction(
-        {
-          contactId,
-          contactName: displayContactName,
-          targetUsername: finalTargetUser,
-          signedAmount: signedAmountUSD,
-          originalAmount: parsedAmountVal,
-          originalCurrency: txCurrency,
-          category: finalCategory,
-          reasons: computedReasons,
-          settlementRateType: (entryMode === 'DEBT' || Boolean(debtDueDate)) ? settlementRateType : undefined,
-          dueDate: debtDueDate ? new Date(debtDueDate).toISOString() : undefined,
-          settled: isDirectCashflow && !debtDueDate ? true : false,
-          remainingAmount: debtDueDate ? parsedAmountVal : undefined,
-          note: note.trim() || undefined,
-          date: new Date().toISOString(),
-          flowType: currentFlowType,
-          isDirectCashflow: isDirectCashflow,
-          isDirectDebt: isDirectDebt,
-          isRequestCashflow: false,
-          mode: activeSyncMode,
-          status: isDirectDebt ? 'CONFIRMED' : (activeSyncMode === 'ONLINE' && !isDirect ? 'PENDING_APPROVAL' : 'CONFIRMED'),
-          isImmutable: false,
-        },
-        isDirect ? (newContactName || (entryMode === 'DIRECT' && activeSyncMode === 'ONLINE' && onlineCashflowType === 'LOCAL' && name.trim() ? name.trim() : (isDirectDebt && name.trim() ? name.trim() : undefined))) : undefined
-      );
-    }
-
-    if (addResult === false) {
-      lastSubmitTimeRef.current = 0;
-      setIsSubmitting(false);
-      return;
-    }
-
-    // Reset anti-spam failed attempts on successful peer request submission
-    if (isPeerRequest) {
-      CooldownStorage.resetFailedUsernameAttempts(identifierKey);
-      setAntiSpamVersion((v) => v + 1);
-    }
-
-    // Point 10: Clear draft on successful submit
-    const draftKey = `fairshare_draft_${activeSyncMode || 'GLOBAL'}`;
     try {
-      localStorage.removeItem(draftKey);
-    } catch {}
+      if (isRequestCashflow) {
+        addResult = await onAddTransaction(
+          {
+            contactId,
+            contactName: `@${finalTargetUser}`,
+            targetUsername: finalTargetUser,
+            signedAmount: signedAmountUSD,
+            originalAmount: parsedAmountVal,
+            originalCurrency: txCurrency,
+            category: finalCategory,
+            reasons: computedReasons,
+            settlementRateType: debtDueDate ? settlementRateType : undefined,
+            dueDate: debtDueDate ? new Date(debtDueDate).toISOString() : undefined,
+            settled: false,
+            remainingAmount: debtDueDate ? parsedAmountVal : undefined,
+            note: note.trim() || undefined,
+            date: new Date().toISOString(),
+            flowType: currentFlowType,
+            isDirectCashflow: false,
+            isRequestCashflow: true,
+            requestCashflowKind: amountSign === '+' ? 'INCOME' : 'EXPENSE',
+            mode: 'ONLINE',
+            status: 'PENDING_APPROVAL',
+            isImmutable: false,
+          },
+          undefined
+        );
+      } else {
+        addResult = await onAddTransaction(
+          {
+            contactId,
+            contactName: displayContactName,
+            targetUsername: finalTargetUser,
+            signedAmount: signedAmountUSD,
+            originalAmount: parsedAmountVal,
+            originalCurrency: txCurrency,
+            category: finalCategory,
+            reasons: computedReasons,
+            settlementRateType: (entryMode === 'DEBT' || Boolean(debtDueDate)) ? settlementRateType : undefined,
+            dueDate: debtDueDate ? new Date(debtDueDate).toISOString() : undefined,
+            settled: isDirectCashflow && !debtDueDate ? true : false,
+            remainingAmount: debtDueDate ? parsedAmountVal : undefined,
+            note: note.trim() || undefined,
+            date: new Date().toISOString(),
+            flowType: currentFlowType,
+            isDirectCashflow: isDirectCashflow,
+            isDirectDebt: isDirectDebt,
+            isRequestCashflow: false,
+            mode: activeSyncMode,
+            status: isDirectDebt ? 'CONFIRMED' : (activeSyncMode === 'ONLINE' && !isDirect ? 'PENDING_APPROVAL' : 'CONFIRMED'),
+            isImmutable: false,
+          },
+          isDirect ? (newContactName || (entryMode === 'DIRECT' && activeSyncMode === 'ONLINE' && onlineCashflowType === 'LOCAL' && name.trim() ? name.trim() : (isDirectDebt && name.trim() ? name.trim() : undefined))) : undefined
+        );
+      }
 
-    onClose();
-    setIsSubmitting(false);
+      if (addResult === false) {
+        lastSubmitTimeRef.current = 0;
+        return;
+      }
+
+      // Reset anti-spam failed attempts on successful peer request submission
+      if (isPeerRequest) {
+        CooldownStorage.resetFailedUsernameAttempts(identifierKey);
+        setAntiSpamVersion((v) => v + 1);
+      }
+
+      // Point 10: Clear draft on successful submit
+      const draftKey = `fairshare_draft_${activeSyncMode || 'GLOBAL'}`;
+      try {
+        localStorage.removeItem(draftKey);
+      } catch {}
+
+      onClose();
+    } catch (err: any) {
+      lastSubmitTimeRef.current = 0;
+      setDuplicateWarning(
+        err?.message || (isArabic ? 'تعذر تسجيل المعاملة، يرجى المحاولة مجدداً' : 'Failed to record transaction, please try again')
+      );
+    } finally {
+      setIsSubmitting(false);
+    }
   };
 
   if (!isOpen) return null;
@@ -1013,10 +1037,19 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
       (entryMode === 'DIRECT' && onlineCashflowType === 'REQUEST'));
 
   return (
-    <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center p-0 sm:p-4 bg-slate-950/70 backdrop-blur-sm transition-all duration-200">
+    <div
+      className="fixed inset-0 z-50 flex items-end sm:items-center justify-center p-0 sm:p-4 bg-slate-950/70 backdrop-blur-sm transition-all duration-200"
+      onClick={(e) => {
+        if (e.target === e.currentTarget && isSubmitting) {
+          e.preventDefault();
+          e.stopPropagation();
+        }
+      }}
+    >
       <div
         className="w-full max-w-lg md:max-w-xl bg-white dark:bg-[#12151D] border border-slate-200/90 dark:border-zinc-800 rounded-t-3xl sm:rounded-3xl shadow-2xl overflow-hidden flex flex-col max-h-[92vh] animate-in slide-in-from-bottom duration-250 text-slate-900 dark:text-zinc-100"
         role="dialog"
+        aria-modal="true"
       >
         <div className="w-12 h-1.5 bg-slate-300 dark:bg-zinc-700 rounded-full mx-auto mt-3 mb-1 sm:hidden" />
 
@@ -1035,8 +1068,13 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
             </div>
           </div>
           <button
-            onClick={onClose}
-            className="p-2 text-slate-400 dark:text-zinc-400 hover:text-slate-700 dark:hover:text-white rounded-full hover:bg-slate-100 dark:hover:bg-zinc-800 transition-colors"
+            type="button"
+            disabled={isSubmitting}
+            aria-label={isArabic ? 'إغلاق' : 'Close'}
+            onClick={() => {
+              if (!isSubmitting) onClose();
+            }}
+            className="p-2 text-slate-400 dark:text-zinc-400 hover:text-slate-700 dark:hover:text-white rounded-full hover:bg-slate-100 dark:hover:bg-zinc-800 transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
           >
             <X className="w-5 h-5" />
           </button>
@@ -2021,7 +2059,11 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
                   : 'bg-rose-500 hover:bg-rose-400 text-white shadow-md active:scale-[0.99]'
               }`}
             >
-              <Check className="w-4 h-4 stroke-[3]" />
+              {isSubmitting ? (
+                <Loader2 className="w-4 h-4 animate-spin stroke-[2.5]" />
+              ) : (
+                <Check className="w-4 h-4 stroke-[3]" />
+              )}
               <span>
                 {isSubmitting
                   ? (isArabic ? 'جاري التحقق وتسجيل المعاملة...' : 'Verifying and recording transaction...')

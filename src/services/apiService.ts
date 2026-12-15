@@ -259,6 +259,36 @@ function isAbortTimeoutError(err: unknown): boolean {
   return Boolean(err && typeof err === 'object' && ((err as any).name === 'AbortError' || String((err as any).message || '').toLowerCase().includes('abort')));
 }
 
+function getTimeoutErrorMessage(): string {
+  return getActiveAppLanguage() !== 'en'
+    ? 'انتهت مهلة انتظار رد السيرفر، يرجى المحاولة مرة أخرى.'
+    : 'Request timed out waiting for server response, please try again.';
+}
+
+function buildInteractiveCatchFailure(
+  err: unknown,
+  fallbackAr: string,
+  fallbackEn: string
+): {
+  success: false;
+  offline?: boolean;
+  timeout?: boolean;
+  retryable: boolean;
+  error: string;
+  message: string;
+} {
+  if (isAbortTimeoutError(err)) {
+    const msg = getTimeoutErrorMessage();
+    return { success: false, timeout: true, retryable: true, error: msg, message: msg };
+  }
+  if (isOfflineNetworkFastFail()) {
+    const msg = getOfflineFastFailMessage();
+    return { success: false, offline: true, retryable: false, error: msg, message: msg };
+  }
+  const msg = getPoliteApiErrorMessage(503, '', fallbackAr, fallbackEn);
+  return { success: false, retryable: true, error: msg, message: msg };
+}
+
 function isTransientHttpOrPayloadError(status: number, data: any, isNonJson: boolean): boolean {
   if (status === 429 || (status >= 400 && status < 500)) {
     return false;
@@ -279,6 +309,11 @@ function getPoliteApiErrorMessage(
   fallbackEn: string
 ): string {
   const isAr = getActiveAppLanguage() !== 'en';
+  if (status === 429) {
+    return isAr
+      ? 'تم تجاوز حد الطلبات مؤقتاً، يرجى الانتظار لحظات ثم المحاولة مجدداً.'
+      : 'Too many requests right now, please wait a moment and try again.';
+  }
   const msg = typeof rawErr === 'string' ? rawErr.trim() : '';
   const lower = msg.toLowerCase();
   const looksInternalOrRaw =
@@ -2799,7 +2834,22 @@ export const apiService = {
     stepUpRequired?: boolean;
     accountDeleted?: boolean;
     sessionRevoked?: boolean;
+    offline?: boolean;
+    timeout?: boolean;
+    rateLimitExceeded?: boolean;
+    statusCode?: number;
+    retryable?: boolean;
   }> {
+    if (isOfflineNetworkFastFail()) {
+      const offlineMsg = getOfflineFastFailMessage();
+      return {
+        success: false,
+        offline: true,
+        retryable: false,
+        error: offlineMsg,
+        message: offlineMsg,
+      };
+    }
     // 1. Pre-flight payload limit check
     const sizeCheck = this.checkPayloadSize(params);
     if (!sizeCheck.valid) {
@@ -2855,7 +2905,7 @@ export const apiService = {
             error: data?.error ? safeString(data.error) : undefined,
           };
         }
-        if (!res.ok) {
+        if (!res.ok || isNonJson) {
           const isTransient = isTransientHttpOrPayloadError(res.status, data, isNonJson);
           if (isTransient && attempt + 1 < maxAttempts) {
             attempt++;
@@ -2872,19 +2922,28 @@ export const apiService = {
           return {
             ...data,
             success: false,
+            statusCode: res.status,
             retryable: isTransient,
+            rateLimitExceeded: Boolean(data?.rateLimitExceeded || res.status === 429),
             error: politeErr,
             message: politeErr,
           };
         }
         return data;
-      } catch {
+      } catch (err) {
+        if (isAbortTimeoutError(err) || isOfflineNetworkFastFail()) {
+          return buildInteractiveCatchFailure(
+            err,
+            'تعذر إرسال إشعار المعاملة أونلاين',
+            'Unable to send online transaction'
+          );
+        }
         attempt++;
         if (attempt >= maxAttempts) {
           const msg = getActiveAppLanguage() !== 'en'
             ? 'تعذر إرسال إشعار المعاملة أونلاين بعد عدة محاولات بسبب انقطاع الاتصال'
             : 'Unable to send online transaction after several attempts due to connection drop';
-          return { success: false, error: msg, message: msg };
+          return { success: false, retryable: true, error: msg, message: msg };
         }
         await new Promise((r) => setTimeout(r, delayMs));
         delayMs *= 2;
@@ -3151,9 +3210,12 @@ export const apiService = {
     conflict?: boolean;
     retryable?: boolean;
     rateLimitExceeded?: boolean;
+    offline?: boolean;
+    timeout?: boolean;
   }> {
     if (isOfflineNetworkFastFail()) {
-      return { success: false, offline: true, retryable: false, error: getOfflineFastFailMessage() } as any;
+      const offlineMsg = getOfflineFastFailMessage();
+      return { success: false, offline: true, retryable: false, error: offlineMsg, message: offlineMsg };
     }
     const effEditPendKey = params.idempotencyKey || params.modId || `ep_${params.transactionId}_${Date.now()}_${getSecureRandomHex(4)}`;
     try {
@@ -3177,7 +3239,8 @@ export const apiService = {
       let isNonJson = false;
       try {
         ({ res, data, isNonJson } = await executeEditPend(activeStepUpTok));
-      } catch {
+      } catch (err) {
+        if (isAbortTimeoutError(err) || isOfflineNetworkFastFail()) throw err;
         await new Promise((r) => setTimeout(r, 320));
         ({ res, data, isNonJson } = await executeEditPend(activeStepUpTok));
       }
@@ -3202,6 +3265,7 @@ export const apiService = {
         };
       }
       if (!res.ok || isNonJson) {
+        const politeErr = getPoliteApiErrorMessage(res.status, data?.error || data?.message, 'تعذر تعديل المعاملة المعلقة', 'Unable to edit pending transaction');
         return {
           ...data,
           success: false,
@@ -3209,12 +3273,13 @@ export const apiService = {
           conflict: Boolean(res.status === 409 || data?.conflict),
           retryable: isTransientHttpOrPayloadError(res.status, data, isNonJson),
           rateLimitExceeded: Boolean(data?.rateLimitExceeded || res.status === 429),
-          error: getPoliteApiErrorMessage(res.status, data?.error || data?.message, 'تعذر تعديل المعاملة المعلقة', 'Unable to edit pending transaction'),
+          error: politeErr,
+          message: politeErr,
         };
       }
       return data;
-    } catch {
-      return { success: false, retryable: true, error: getPoliteApiErrorMessage(503, '', 'تعذر تعديل المعاملة المعلقة', 'Unable to edit pending transaction') };
+    } catch (err) {
+      return buildInteractiveCatchFailure(err, 'تعذر تعديل المعاملة المعلقة', 'Unable to edit pending transaction');
     }
   },
 
@@ -3230,6 +3295,7 @@ export const apiService = {
     mode?: string;
     stepUpToken?: string;
     idempotencyKey?: string;
+    expectedTxVersion?: number;
   }): Promise<{
     success: boolean;
     deletedCount?: number;
@@ -3244,13 +3310,23 @@ export const apiService = {
     conflict?: boolean;
     retryable?: boolean;
     rateLimitExceeded?: boolean;
+    offline?: boolean;
+    timeout?: boolean;
   }> {
-    const idempKey = params.idempotencyKey || `del_${params.transactionId}`;
+    if (isOfflineNetworkFastFail()) {
+      const offlineMsg = getOfflineFastFailMessage();
+      return { success: false, offline: true, retryable: false, error: offlineMsg, message: offlineMsg };
+    }
+    const idempKey = params.idempotencyKey || `del_${params.transactionId}_${Date.now()}_${getSecureRandomHex(4)}`;
     try {
       const sendReq = async (stepUpToken?: string) => {
         const extraHeaders: Record<string, string> = { 'x-idempotency-key': idempKey };
         if (stepUpToken) extraHeaders['x-step-up-token'] = stepUpToken;
-        const bodyStr = JSON.stringify(stepUpToken ? { ...params, stepUpToken } : params);
+        const bodyStr = JSON.stringify({
+          ...params,
+          idempotencyKey: idempKey,
+          ...(stepUpToken ? { stepUpToken } : {}),
+        });
         const res = await fetchWithInteractiveTimeout('/api/transactions/delete-direct', {
           method: 'POST',
           headers: getAuthHeadersSnapshot(extraHeaders),
@@ -3264,7 +3340,8 @@ export const apiService = {
       let current: { res: Response; status: number; data: any; isNonJson: boolean };
       try {
         current = await sendReq(activeStepUpTok);
-      } catch {
+      } catch (err) {
+        if (isAbortTimeoutError(err) || isOfflineNetworkFastFail()) throw err;
         await new Promise((r) => setTimeout(r, 320));
         current = await sendReq(activeStepUpTok);
       }
@@ -3288,6 +3365,7 @@ export const apiService = {
         };
       }
       if (!current.res.ok || current.isNonJson) {
+        const politeErr = getPoliteApiErrorMessage(current.status, current.data?.error || current.data?.message, 'تعذر حذف المعاملة من السيرفر', 'Unable to delete transaction from server');
         return {
           ...current.data,
           success: false,
@@ -3295,12 +3373,13 @@ export const apiService = {
           conflict: Boolean(current.status === 409 || current.data?.conflict),
           retryable: isTransientHttpOrPayloadError(current.status, current.data, current.isNonJson),
           rateLimitExceeded: Boolean(current.data?.rateLimitExceeded || current.status === 429),
-          error: getPoliteApiErrorMessage(current.status, current.data?.error || current.data?.message, 'تعذر حذف المعاملة من السيرفر', 'Unable to delete transaction from server'),
+          error: politeErr,
+          message: politeErr,
         };
       }
       return current.data;
-    } catch {
-      return { success: false, retryable: true, error: getPoliteApiErrorMessage(503, '', 'تعذر حذف المعاملة من السيرفر', 'Unable to delete transaction from server') };
+    } catch (err) {
+      return buildInteractiveCatchFailure(err, 'تعذر حذف المعاملة من السيرفر', 'Unable to delete transaction from server');
     }
   },
 
@@ -3328,6 +3407,8 @@ export const apiService = {
     modId?: string;
     modifiedAt?: string;
     stepUpToken?: string;
+    idempotencyKey?: string;
+    expectedTxVersion?: number;
   }): Promise<{
     success: boolean;
     updatedCount?: number;
@@ -3342,11 +3423,25 @@ export const apiService = {
     conflict?: boolean;
     retryable?: boolean;
     rateLimitExceeded?: boolean;
+    offline?: boolean;
+    timeout?: boolean;
   }> {
+    if (isOfflineNetworkFastFail()) {
+      const offlineMsg = getOfflineFastFailMessage();
+      return { success: false, offline: true, retryable: false, error: offlineMsg, message: offlineMsg };
+    }
+    const effEditDirKey = params.idempotencyKey || params.modId || `ed_${params.transactionId}_${Date.now()}_${getSecureRandomHex(4)}`;
     try {
       const sendReq = async (tok?: string) => {
-        const bodyStr = JSON.stringify(tok ? { ...params, stepUpToken: tok } : params);
-        const extraHeaders = tok ? { 'x-step-up-token': tok } : undefined;
+        const bodyStr = JSON.stringify({
+          ...params,
+          idempotencyKey: effEditDirKey,
+          ...(tok ? { stepUpToken: tok } : {}),
+        });
+        const extraHeaders: Record<string, string> = {
+          'x-idempotency-key': effEditDirKey,
+          ...(tok ? { 'x-step-up-token': tok } : {}),
+        };
         const res = await fetchWithInteractiveTimeout('/api/transactions/edit-direct', {
           method: 'POST',
           headers: getAuthHeadersSnapshot(extraHeaders),
@@ -3362,7 +3457,8 @@ export const apiService = {
       let isNonJson = false;
       try {
         ({ res, data, isNonJson } = await sendReq(activeStepUpTok));
-      } catch {
+      } catch (err) {
+        if (isAbortTimeoutError(err) || isOfflineNetworkFastFail()) throw err;
         await new Promise((r) => setTimeout(r, 320));
         ({ res, data, isNonJson } = await sendReq(activeStepUpTok));
       }
@@ -3387,6 +3483,7 @@ export const apiService = {
         };
       }
       if (!res.ok || isNonJson) {
+        const politeErr = getPoliteApiErrorMessage(res.status, data?.error || data?.message, 'تعذر تعديل المعاملة على السيرفر', 'Unable to edit transaction on server');
         return {
           ...data,
           success: false,
@@ -3394,12 +3491,13 @@ export const apiService = {
           conflict: Boolean(res.status === 409 || data?.conflict),
           retryable: isTransientHttpOrPayloadError(res.status, data, isNonJson),
           rateLimitExceeded: Boolean(data?.rateLimitExceeded || res.status === 429),
-          error: getPoliteApiErrorMessage(res.status, data?.error || data?.message, 'تعذر تعديل المعاملة على السيرفر', 'Unable to edit transaction on server'),
+          error: politeErr,
+          message: politeErr,
         };
       }
       return data;
-    } catch {
-      return { success: false, retryable: true, error: getPoliteApiErrorMessage(503, '', 'تعذر تعديل المعاملة على السيرفر', 'Unable to edit transaction on server') };
+    } catch (err) {
+      return buildInteractiveCatchFailure(err, 'تعذر تعديل المعاملة على السيرفر', 'Unable to edit transaction on server');
     }
   },
 
@@ -3424,6 +3522,8 @@ export const apiService = {
     requireApproval?: boolean;
     fromNegotiation?: boolean;
     stepUpToken?: string;
+    idempotencyKey?: string;
+    expectedTxVersion?: number;
   }): Promise<{
     success: boolean;
     appliedImmediately?: boolean;
@@ -3447,11 +3547,25 @@ export const apiService = {
     conflict?: boolean;
     retryable?: boolean;
     rateLimitExceeded?: boolean;
+    offline?: boolean;
+    timeout?: boolean;
   }> {
+    if (isOfflineNetworkFastFail()) {
+      const offlineMsg = getOfflineFastFailMessage();
+      return { success: false, offline: true, retryable: false, error: offlineMsg, message: offlineMsg };
+    }
+    const effModDebtKey = params.idempotencyKey || params.modId || `md_${params.actionType}_${params.transactionId}_${Date.now()}_${getSecureRandomHex(4)}`;
     try {
       const sendReq = async (tok?: string) => {
-        const bodyStr = JSON.stringify(tok ? { ...params, stepUpToken: tok } : params);
-        const extraHeaders = tok ? { 'x-step-up-token': tok } : undefined;
+        const bodyStr = JSON.stringify({
+          ...params,
+          idempotencyKey: effModDebtKey,
+          ...(tok ? { stepUpToken: tok } : {}),
+        });
+        const extraHeaders: Record<string, string> = {
+          'x-idempotency-key': effModDebtKey,
+          ...(tok ? { 'x-step-up-token': tok } : {}),
+        };
         const res = await fetchWithInteractiveTimeout('/api/transactions/modify-debt', {
           method: 'POST',
           headers: getAuthHeadersSnapshot(extraHeaders),
@@ -3467,7 +3581,8 @@ export const apiService = {
       let isNonJson = false;
       try {
         ({ res, data, isNonJson } = await sendReq(activeStepUpTok));
-      } catch {
+      } catch (err) {
+        if (isAbortTimeoutError(err) || isOfflineNetworkFastFail()) throw err;
         await new Promise((r) => setTimeout(r, 320));
         ({ res, data, isNonJson } = await sendReq(activeStepUpTok));
       }
@@ -3479,7 +3594,7 @@ export const apiService = {
           ({ res, data, isNonJson } = await sendReq(activeStepUpTok));
         }
       }
-      if (!res.ok && isTransientHttpOrPayloadError(res.status, data, isNonJson)) {
+      if ((!res.ok || isNonJson) && isTransientHttpOrPayloadError(res.status, data, isNonJson)) {
         await new Promise((r) => setTimeout(r, 320));
         ({ res, data, isNonJson } = await sendReq(activeStepUpTok));
       }
@@ -3491,7 +3606,7 @@ export const apiService = {
           error: data?.error ? safeString(data.error) : undefined,
         };
       }
-      if (!res.ok) {
+      if (!res.ok || isNonJson) {
         const politeErr = getPoliteApiErrorMessage(res.status, data?.error || data?.message, 'تعذر إرسال تعديل مبلغ الدين للسيرفر', 'Unable to submit debt modification');
         return {
           ...data,
@@ -3501,11 +3616,12 @@ export const apiService = {
           retryable: isTransientHttpOrPayloadError(res.status, data, isNonJson),
           rateLimitExceeded: Boolean(data?.rateLimitExceeded || res.status === 429),
           error: politeErr,
+          message: politeErr,
         };
       }
       return data;
-    } catch {
-      return { success: false, retryable: true, error: getPoliteApiErrorMessage(503, '', 'تعذر إرسال تعديل مبلغ الدين للسيرفر', 'Unable to submit debt modification') };
+    } catch (err) {
+      return buildInteractiveCatchFailure(err, 'تعذر إرسال تعديل مبلغ الدين للسيرفر', 'Unable to submit debt modification');
     }
   },
 
@@ -3525,6 +3641,8 @@ export const apiService = {
     actorUsername?: string;
     counterpartyUsername?: string;
     clientRepaymentId?: string;
+    idempotencyKey?: string;
+    expectedTxVersion?: number;
     waiverTransaction?: Transaction;
     stepUpToken?: string;
   }): Promise<{
@@ -3544,12 +3662,19 @@ export const apiService = {
     statusCode?: number;
     conflict?: boolean;
     retryable?: boolean;
+    rateLimitExceeded?: boolean;
+    offline?: boolean;
+    timeout?: boolean;
     stepUpRequired?: boolean;
     accountDeleted?: boolean;
     sessionRevoked?: boolean;
   }> {
-    const effClientRepaymentId = params.clientRepaymentId || `rep_${Date.now()}_${getSecureRandomHex(4)}`;
-    const payloadBase = { ...params, clientRepaymentId: effClientRepaymentId };
+    if (isOfflineNetworkFastFail()) {
+      const offlineMsg = getOfflineFastFailMessage();
+      return { success: false, offline: true, retryable: false, error: offlineMsg, message: offlineMsg };
+    }
+    const effClientRepaymentId = params.clientRepaymentId || params.idempotencyKey || `rep_${Date.now()}_${getSecureRandomHex(4)}`;
+    const payloadBase = { ...params, clientRepaymentId: effClientRepaymentId, idempotencyKey: effClientRepaymentId };
     try {
       const sendReq = async (tok?: string) => {
         const bodyStr = JSON.stringify(tok ? { ...payloadBase, stepUpToken: tok } : payloadBase);
@@ -3572,7 +3697,8 @@ export const apiService = {
       let isNonJson = false;
       try {
         ({ res, data, isNonJson } = await sendReq(activeTok));
-      } catch {
+      } catch (err) {
+        if (isAbortTimeoutError(err) || isOfflineNetworkFastFail()) throw err;
         await new Promise((r) => setTimeout(r, 320));
         ({ res, data, isNonJson } = await sendReq(activeTok));
       }
@@ -3584,7 +3710,7 @@ export const apiService = {
           ({ res, data, isNonJson } = await sendReq(activeTok));
         }
       }
-      if (!res.ok && isTransientHttpOrPayloadError(res.status, data, isNonJson)) {
+      if ((!res.ok || isNonJson) && isTransientHttpOrPayloadError(res.status, data, isNonJson)) {
         await new Promise((r) => setTimeout(r, 320));
         ({ res, data, isNonJson } = await sendReq(activeTok));
       }
@@ -3596,7 +3722,7 @@ export const apiService = {
           error: data?.error ? safeString(data.error) : undefined,
         };
       }
-      if (!res.ok) {
+      if (!res.ok || isNonJson) {
         const politeErr = getPoliteApiErrorMessage(res.status, data?.error || data?.message, 'تعذر معالجة سداد الدين', 'Unable to process debt repayment');
         return {
           ...data,
@@ -3604,12 +3730,14 @@ export const apiService = {
           statusCode: res.status,
           conflict: Boolean(res.status === 409 || data?.conflict),
           retryable: isTransientHttpOrPayloadError(res.status, data, isNonJson),
+          rateLimitExceeded: Boolean(data?.rateLimitExceeded || res.status === 429),
           error: politeErr,
+          message: politeErr,
         };
       }
       return data;
-    } catch {
-      return { success: false, retryable: true, error: getPoliteApiErrorMessage(503, '', 'تعذر معالجة سداد الدين', 'Unable to process debt repayment') };
+    } catch (err) {
+      return buildInteractiveCatchFailure(err, 'تعذر معالجة سداد الدين', 'Unable to process debt repayment');
     }
   },
 
@@ -3624,6 +3752,7 @@ export const apiService = {
     localContact?: Contact;
     mode?: AppSyncMode;
     stepUpToken?: string;
+    idempotencyKey?: string;
   }): Promise<{
     success: boolean;
     idempotent?: boolean;
@@ -3640,15 +3769,30 @@ export const apiService = {
     networkError?: boolean;
     statusCode?: number;
     retryable?: boolean;
+    rateLimitExceeded?: boolean;
+    offline?: boolean;
+    timeout?: boolean;
     error?: string;
     stepUpRequired?: boolean;
     accountDeleted?: boolean;
     sessionRevoked?: boolean;
   }> {
+    if (isOfflineNetworkFastFail()) {
+      const offlineMsg = getOfflineFastFailMessage();
+      return { success: false, networkError: true, offline: true, retryable: false, error: offlineMsg };
+    }
+    const effCreateDirKey = params.idempotencyKey || (params.transaction as any)?.idempotencyKey || `cd_${params.transaction?.id || Date.now()}_${getSecureRandomHex(4)}`;
     try {
       const sendReq = async (tok?: string) => {
-        const bodyStr = JSON.stringify(tok ? { ...params, stepUpToken: tok } : params);
-        const extraHeaders = tok ? { 'x-step-up-token': tok } : undefined;
+        const bodyStr = JSON.stringify({
+          ...params,
+          idempotencyKey: effCreateDirKey,
+          ...(tok ? { stepUpToken: tok } : {}),
+        });
+        const extraHeaders: Record<string, string> = {
+          'x-idempotency-key': effCreateDirKey,
+          ...(tok ? { 'x-step-up-token': tok } : {}),
+        };
         const res = await fetchWithInteractiveTimeout('/api/transactions/create-direct', {
           method: 'POST',
           headers: getAuthHeadersSnapshot(extraHeaders),
@@ -3664,7 +3808,8 @@ export const apiService = {
       let isNonJson = false;
       try {
         ({ res, data, isNonJson } = await sendReq(activeTok));
-      } catch {
+      } catch (err) {
+        if (isAbortTimeoutError(err) || isOfflineNetworkFastFail()) throw err;
         await new Promise((r) => setTimeout(r, 320));
         ({ res, data, isNonJson } = await sendReq(activeTok));
       }
@@ -3676,7 +3821,7 @@ export const apiService = {
           ({ res, data, isNonJson } = await sendReq(activeTok));
         }
       }
-      if (!res.ok && isTransientHttpOrPayloadError(res.status, data, isNonJson)) {
+      if ((!res.ok || isNonJson) && isTransientHttpOrPayloadError(res.status, data, isNonJson)) {
         await new Promise((r) => setTimeout(r, 320));
         ({ res, data, isNonJson } = await sendReq(activeTok));
       }
@@ -3688,13 +3833,14 @@ export const apiService = {
           error: data?.error ? safeString(data.error) : undefined,
         };
       }
-      if (!res.ok) {
+      if (!res.ok || isNonJson) {
         const politeErr = getPoliteApiErrorMessage(res.status, data?.error || data?.message, 'تعذر حفظ المعاملة المباشرة على السيرفر', 'Unable to save direct transaction');
         return {
           ...(data || {}),
           success: false,
           statusCode: res.status,
           retryable: isTransientHttpOrPayloadError(res.status, data, isNonJson),
+          rateLimitExceeded: Boolean(data?.rateLimitExceeded || res.status === 429),
           error: politeErr,
         };
       }
@@ -3702,8 +3848,11 @@ export const apiService = {
         ...(data || {}),
         success: Boolean(res.ok && data?.success),
       };
-    } catch {
-      return { success: false, networkError: true, retryable: true, error: getPoliteApiErrorMessage(503, '', 'تعذر حفظ المعاملة المباشرة على السيرفر', 'Unable to save direct transaction') };
+    } catch (err) {
+      return {
+        ...buildInteractiveCatchFailure(err, 'تعذر حفظ المعاملة المباشرة على السيرفر', 'Unable to save direct transaction'),
+        networkError: !isAbortTimeoutError(err),
+      };
     }
   },
 
@@ -3748,6 +3897,8 @@ export const apiService = {
     rateLimitExceeded?: boolean;
     retryAfter?: number;
     networkError?: boolean;
+    offline?: boolean;
+    timeout?: boolean;
     accountDeleted?: boolean;
     sessionRevoked?: boolean;
     error?: string;
@@ -3762,18 +3913,20 @@ export const apiService = {
         rejectedCount: 0,
       };
     }
-    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    if (isOfflineNetworkFastFail()) {
       return {
         success: false,
         networkError: true,
-        error: 'لا يوجد اتصال بالإنترنت، تعذر مزامنة المعاملات المباشرة المعلقة',
+        offline: true,
+        retryable: false,
+        error: getOfflineFastFailMessage(),
       };
     }
     try {
       const sendBatchReq = async (tok?: string) => {
         const bodyStr = JSON.stringify(tok ? { ...params, stepUpToken: tok } : params);
         const extraHeaders = tok ? { 'x-step-up-token': tok } : undefined;
-        const res = await fetch('/api/transactions/sync-direct-batch', {
+        const res = await fetchWithInteractiveTimeout('/api/transactions/sync-direct-batch', {
           method: 'POST',
           headers: getAuthHeadersSnapshot(extraHeaders),
           credentials: 'include',
@@ -3789,7 +3942,8 @@ export const apiService = {
       let isNonJson = false;
       try {
         ({ res, data, isNonJson } = await sendBatchReq(activeTok));
-      } catch {
+      } catch (err) {
+        if (isAbortTimeoutError(err) || isOfflineNetworkFastFail()) throw err;
         await new Promise((r) => setTimeout(r, 320));
         ({ res, data, isNonJson } = await sendBatchReq(activeTok));
       }
@@ -3801,7 +3955,7 @@ export const apiService = {
           ({ res, data, isNonJson } = await sendBatchReq(activeTok));
         }
       }
-      if (!res.ok && isTransientHttpOrPayloadError(res.status, data, isNonJson)) {
+      if ((!res.ok || isNonJson) && isTransientHttpOrPayloadError(res.status, data, isNonJson)) {
         await new Promise((r) => setTimeout(r, 320));
         ({ res, data, isNonJson } = await sendBatchReq(activeTok));
       }
@@ -3814,7 +3968,7 @@ export const apiService = {
           error: data?.error ? safeString(data.error) : undefined,
         };
       }
-      if (!res.ok) {
+      if (!res.ok || isNonJson) {
         const politeErr = getPoliteApiErrorMessage(res.status, data?.error || data?.message, 'تعذر الوصول للسيرفر لمزامنة المعاملات المباشرة', 'Unable to sync direct transactions batch');
         return {
           ...(data || {}),
@@ -3831,12 +3985,10 @@ export const apiService = {
         statusCode: res.status,
         ...(res.status === 429 ? { rateLimitExceeded: true } : {}),
       };
-    } catch {
+    } catch (err) {
       return {
-        success: false,
-        networkError: true,
-        retryable: true,
-        error: getPoliteApiErrorMessage(503, '', 'تعذر الوصول للسيرفر لمزامنة المعاملات المباشرة', 'Unable to sync direct transactions batch'),
+        ...buildInteractiveCatchFailure(err, 'تعذر الوصول للسيرفر لمزامنة المعاملات المباشرة', 'Unable to sync direct transactions batch'),
+        networkError: !isAbortTimeoutError(err),
       };
     }
   },
@@ -3854,6 +4006,8 @@ export const apiService = {
     paymentCurrency?: string;
     exchangeRate?: number;
     clientRepaymentId?: string;
+    idempotencyKey?: string;
+    expectedTxVersion?: number;
     note?: string;
     settlements?: Array<{
       transactionId: string;
@@ -3877,11 +4031,18 @@ export const apiService = {
     statusCode?: number;
     conflict?: boolean;
     retryable?: boolean;
+    rateLimitExceeded?: boolean;
+    offline?: boolean;
+    timeout?: boolean;
     error?: string;
     stepUpRequired?: boolean;
     accountDeleted?: boolean;
     sessionRevoked?: boolean;
   }> {
+    if (isOfflineNetworkFastFail()) {
+      const offlineMsg = getOfflineFastFailMessage();
+      return { success: false, networkError: true, offline: true, retryable: false, error: offlineMsg };
+    }
     const batchFallbackId = `rep_dir_${Date.now()}_${getSecureRandomHex(4)}`;
     const normalizedSettlements = Array.isArray(params.settlements)
       ? params.settlements.map((it, idx) => ({
@@ -3889,10 +4050,11 @@ export const apiService = {
           clientRepaymentId: it.clientRepaymentId || `${batchFallbackId}_${idx}`,
         }))
       : undefined;
-    const effTopRepId = params.clientRepaymentId || (!normalizedSettlements ? batchFallbackId : undefined);
-    const idempHeader = effTopRepId || normalizedSettlements?.[0]?.clientRepaymentId || batchFallbackId;
+    const effTopRepId = params.clientRepaymentId || params.idempotencyKey || (!normalizedSettlements ? batchFallbackId : undefined);
+    const idempHeader = params.idempotencyKey || effTopRepId || normalizedSettlements?.[0]?.clientRepaymentId || batchFallbackId;
     const payloadBase = {
       ...params,
+      idempotencyKey: idempHeader,
       ...(effTopRepId ? { clientRepaymentId: effTopRepId } : {}),
       ...(normalizedSettlements ? { settlements: normalizedSettlements } : {}),
     };
@@ -3918,7 +4080,8 @@ export const apiService = {
       let isNonJson = false;
       try {
         ({ res, data, isNonJson } = await sendReq(activeTok));
-      } catch {
+      } catch (err) {
+        if (isAbortTimeoutError(err) || isOfflineNetworkFastFail()) throw err;
         await new Promise((r) => setTimeout(r, 320));
         ({ res, data, isNonJson } = await sendReq(activeTok));
       }
@@ -3930,7 +4093,7 @@ export const apiService = {
           ({ res, data, isNonJson } = await sendReq(activeTok));
         }
       }
-      if (!res.ok && isTransientHttpOrPayloadError(res.status, data, isNonJson)) {
+      if ((!res.ok || isNonJson) && isTransientHttpOrPayloadError(res.status, data, isNonJson)) {
         await new Promise((r) => setTimeout(r, 320));
         ({ res, data, isNonJson } = await sendReq(activeTok));
       }
@@ -3942,7 +4105,7 @@ export const apiService = {
           error: data?.error ? safeString(data.error) : undefined,
         };
       }
-      if (!res.ok) {
+      if (!res.ok || isNonJson) {
         const politeErr = getPoliteApiErrorMessage(res.status, data?.error || data?.message, 'تعذر تسوية المعاملة المباشرة على السيرفر', 'Unable to settle direct transaction');
         return {
           ...(data || {}),
@@ -3950,6 +4113,7 @@ export const apiService = {
           statusCode: res.status,
           conflict: Boolean(res.status === 409 || data?.conflict),
           retryable: isTransientHttpOrPayloadError(res.status, data, isNonJson),
+          rateLimitExceeded: Boolean(data?.rateLimitExceeded || res.status === 429),
           error: politeErr,
         };
       }
@@ -3957,8 +4121,11 @@ export const apiService = {
         ...(data || {}),
         success: Boolean(res.ok && data?.success),
       };
-    } catch {
-      return { success: false, networkError: true, retryable: true, error: getPoliteApiErrorMessage(503, '', 'تعذر تسوية المعاملة المباشرة على السيرفر', 'Unable to settle direct transaction') };
+    } catch (err) {
+      return {
+        ...buildInteractiveCatchFailure(err, 'تعذر تسوية المعاملة المباشرة على السيرفر', 'Unable to settle direct transaction'),
+        networkError: !isAbortTimeoutError(err),
+      };
     }
   },
 
@@ -4197,12 +4364,18 @@ export const apiService = {
     reason?: string;
     counterpartyUsername?: string;
     extId?: string;
+    idempotencyKey?: string;
+    expectedTxVersion?: number;
     extendedAt?: string;
     requestedAt?: string;
     stepUpToken?: string;
-  }): Promise<{ success: boolean; message?: string; error?: string; statusCode?: number; conflict?: boolean; retryable?: boolean; transaction?: Transaction; deletedNotificationIds?: string[]; stepUpRequired?: boolean; accountDeleted?: boolean; sessionRevoked?: boolean }> {
-    const effExtId = params.extId || `ext_${Date.now()}_${getSecureRandomHex(4)}`;
-    const payloadBase = { ...params, extId: effExtId };
+  }): Promise<{ success: boolean; message?: string; error?: string; statusCode?: number; conflict?: boolean; retryable?: boolean; rateLimitExceeded?: boolean; offline?: boolean; timeout?: boolean; transaction?: Transaction; deletedNotificationIds?: string[]; stepUpRequired?: boolean; accountDeleted?: boolean; sessionRevoked?: boolean }> {
+    if (isOfflineNetworkFastFail()) {
+      const offlineMsg = getOfflineFastFailMessage();
+      return { success: false, offline: true, retryable: false, error: offlineMsg, message: offlineMsg };
+    }
+    const effExtId = params.extId || params.idempotencyKey || `ext_${Date.now()}_${getSecureRandomHex(4)}`;
+    const payloadBase = { ...params, extId: effExtId, idempotencyKey: effExtId };
     try {
       const executeExtend = async (tok?: string) => {
         const bodyStr = JSON.stringify(tok ? { ...payloadBase, stepUpToken: tok } : payloadBase);
@@ -4225,7 +4398,8 @@ export const apiService = {
       let isNonJson = false;
       try {
         ({ res, data, isNonJson } = await executeExtend(activeTok));
-      } catch {
+      } catch (err) {
+        if (isAbortTimeoutError(err) || isOfflineNetworkFastFail()) throw err;
         await new Promise((r) => setTimeout(r, 320));
         ({ res, data, isNonJson } = await executeExtend(activeTok));
       }
@@ -4237,7 +4411,7 @@ export const apiService = {
           ({ res, data, isNonJson } = await executeExtend(activeTok));
         }
       }
-      if (!res.ok && isTransientHttpOrPayloadError(res.status, data, isNonJson)) {
+      if ((!res.ok || isNonJson) && isTransientHttpOrPayloadError(res.status, data, isNonJson)) {
         await new Promise((r) => setTimeout(r, 320));
         ({ res, data, isNonJson } = await executeExtend(activeTok));
       }
@@ -4249,7 +4423,7 @@ export const apiService = {
           error: data?.error ? safeString(data.error) : undefined,
         };
       }
-      if (!res.ok) {
+      if (!res.ok || isNonJson) {
         const politeErr = getPoliteApiErrorMessage(res.status, data?.error || data?.message, 'تعذر تمديد الأجل', 'Unable to extend due date');
         return {
           ...data,
@@ -4257,12 +4431,14 @@ export const apiService = {
           statusCode: res.status,
           conflict: Boolean(res.status === 409 || data?.conflict),
           retryable: isTransientHttpOrPayloadError(res.status, data, isNonJson),
+          rateLimitExceeded: Boolean(data?.rateLimitExceeded || res.status === 429),
           error: politeErr,
+          message: politeErr,
         };
       }
       return data;
-    } catch {
-      return { success: false, retryable: true, error: getPoliteApiErrorMessage(503, '', 'تعذر تمديد الأجل', 'Unable to extend due date') };
+    } catch (err) {
+      return buildInteractiveCatchFailure(err, 'تعذر تمديد الأجل', 'Unable to extend due date');
     }
   },
 
@@ -4277,12 +4453,19 @@ export const apiService = {
     amount: number;
     currency: string;
     customMessage?: string;
-  }): Promise<{ success: boolean; message?: string; error?: string; emailSent?: boolean; statusCode?: number; retryable?: boolean; accountDeleted?: boolean; sessionRevoked?: boolean }> {
-    const bodyStr = JSON.stringify(params);
+    idempotencyKey?: string;
+    expectedTxVersion?: number;
+  }): Promise<{ success: boolean; message?: string; error?: string; emailSent?: boolean; statusCode?: number; conflict?: boolean; retryable?: boolean; rateLimitExceeded?: boolean; offline?: boolean; timeout?: boolean; accountDeleted?: boolean; sessionRevoked?: boolean }> {
+    if (isOfflineNetworkFastFail()) {
+      const offlineMsg = getOfflineFastFailMessage();
+      return { success: false, offline: true, retryable: false, error: offlineMsg, message: offlineMsg };
+    }
+    const effRemKey = params.idempotencyKey || `rem_${params.transactionId}_${Date.now()}_${getSecureRandomHex(4)}`;
+    const bodyStr = JSON.stringify({ ...params, idempotencyKey: effRemKey });
     const execReminder = async () => {
       const res = await fetchWithInteractiveTimeout('/api/transactions/send-debt-reminder', {
         method: 'POST',
-        headers: getAuthHeadersSnapshot(),
+        headers: getAuthHeadersSnapshot({ 'x-idempotency-key': effRemKey }),
         credentials: 'include',
         body: bodyStr,
       });
@@ -4295,11 +4478,12 @@ export const apiService = {
       let isNonJson = false;
       try {
         ({ res, data, isNonJson } = await execReminder());
-      } catch {
+      } catch (err) {
+        if (isAbortTimeoutError(err) || isOfflineNetworkFastFail()) throw err;
         await new Promise((r) => setTimeout(r, 320));
         ({ res, data, isNonJson } = await execReminder());
       }
-      if (!res.ok && isTransientHttpOrPayloadError(res.status, data, isNonJson)) {
+      if ((!res.ok || isNonJson) && isTransientHttpOrPayloadError(res.status, data, isNonJson)) {
         await new Promise((r) => setTimeout(r, 320));
         ({ res, data, isNonJson } = await execReminder());
       }
@@ -4318,15 +4502,16 @@ export const apiService = {
           ...data,
           success: false,
           statusCode: res.status,
+          conflict: Boolean(res.status === 409 || data?.conflict),
           retryable: isTransientHttpOrPayloadError(res.status, data, isNonJson),
+          rateLimitExceeded: Boolean(data?.rateLimitExceeded || res.status === 429),
           error: politeErr,
           message: politeErr,
         };
       }
       return data;
-    } catch {
-      const msg = getPoliteApiErrorMessage(503, '', 'تعذر إرسال التنبيه عبر السيرفر', 'Unable to send reminder via server');
-      return { success: false, statusCode: 503, retryable: true, error: msg, message: msg };
+    } catch (err) {
+      return buildInteractiveCatchFailure(err, 'تعذر إرسال التنبيه عبر السيرفر', 'Unable to send reminder via server');
     }
   },
 
@@ -4352,12 +4537,19 @@ export const apiService = {
     statusCode?: number;
     conflict?: boolean;
     retryable?: boolean;
+    rateLimitExceeded?: boolean;
+    offline?: boolean;
+    timeout?: boolean;
     stepUpRequired?: boolean;
     accountDeleted?: boolean;
     sessionRevoked?: boolean;
   }> {
+    if (isOfflineNetworkFastFail()) {
+      const offlineMsg = getOfflineFastFailMessage();
+      return { success: false, offline: true, retryable: false, error: offlineMsg, message: offlineMsg };
+    }
     const effMultiId = params.clientMultiSettleId || params.idempotencyKey || `multi_${Date.now()}_${getSecureRandomHex(4)}`;
-    const payloadBase = { ...params, clientMultiSettleId: effMultiId };
+    const payloadBase = { ...params, clientMultiSettleId: effMultiId, idempotencyKey: effMultiId };
     try {
       const sendReq = async (stepUpToken?: string) => {
         const bodyStr = JSON.stringify(stepUpToken ? { ...payloadBase, stepUpToken } : payloadBase);
@@ -4378,7 +4570,8 @@ export const apiService = {
       let current: { res: Response; status: number; data: any; isNonJson: boolean };
       try {
         current = await sendReq(activeTok);
-      } catch {
+      } catch (err) {
+        if (isAbortTimeoutError(err) || isOfflineNetworkFastFail()) throw err;
         await new Promise((r) => setTimeout(r, 320));
         current = await sendReq(activeTok);
       }
@@ -4390,7 +4583,7 @@ export const apiService = {
           current = await sendReq(activeTok);
         }
       }
-      if (!current.res.ok && isTransientHttpOrPayloadError(current.status, current.data, current.isNonJson)) {
+      if ((!current.res.ok || current.isNonJson) && isTransientHttpOrPayloadError(current.status, current.data, current.isNonJson)) {
         await new Promise((r) => setTimeout(r, 320));
         current = await sendReq(activeTok);
       }
@@ -4402,7 +4595,7 @@ export const apiService = {
           error: current.data?.error ? safeString(current.data.error) : undefined,
         };
       }
-      if (!current.res.ok) {
+      if (!current.res.ok || current.isNonJson) {
         const politeErr = getPoliteApiErrorMessage(current.status, current.data?.error || current.data?.message, 'تعذر معالجة السداد المتعدد', 'Unable to process multi-debt settlement');
         return {
           ...current.data,
@@ -4410,12 +4603,14 @@ export const apiService = {
           statusCode: current.status,
           conflict: Boolean(current.status === 409 || current.data?.conflict),
           retryable: isTransientHttpOrPayloadError(current.status, current.data, current.isNonJson),
+          rateLimitExceeded: Boolean(current.data?.rateLimitExceeded || current.status === 429),
           error: politeErr,
+          message: politeErr,
         };
       }
       return current.data;
-    } catch {
-      return { success: false, retryable: true, error: getPoliteApiErrorMessage(503, '', 'تعذر معالجة السداد المتعدد', 'Unable to process multi-debt settlement') };
+    } catch (err) {
+      return buildInteractiveCatchFailure(err, 'تعذر معالجة السداد المتعدد', 'Unable to process multi-debt settlement');
     }
   },
 
@@ -4448,12 +4643,19 @@ export const apiService = {
     statusCode?: number;
     conflict?: boolean;
     retryable?: boolean;
+    rateLimitExceeded?: boolean;
+    offline?: boolean;
+    timeout?: boolean;
     stepUpRequired?: boolean;
     accountDeleted?: boolean;
     sessionRevoked?: boolean;
   }> {
+    if (isOfflineNetworkFastFail()) {
+      const offlineMsg = getOfflineFastFailMessage();
+      return { success: false, offline: true, retryable: false, error: offlineMsg, message: offlineMsg };
+    }
     const effNetId = params.clientNettingId || params.idempotencyKey || `net_${Date.now()}_${getSecureRandomHex(4)}`;
-    const payloadBase = { ...params, clientNettingId: effNetId };
+    const payloadBase = { ...params, clientNettingId: effNetId, idempotencyKey: effNetId };
     try {
       const sendReq = async (stepUpToken?: string) => {
         const bodyStr = JSON.stringify(stepUpToken ? { ...payloadBase, stepUpToken } : payloadBase);
@@ -4474,7 +4676,8 @@ export const apiService = {
       let current: { res: Response; status: number; data: any; isNonJson: boolean };
       try {
         current = await sendReq(activeTok);
-      } catch {
+      } catch (err) {
+        if (isAbortTimeoutError(err) || isOfflineNetworkFastFail()) throw err;
         await new Promise((r) => setTimeout(r, 320));
         current = await sendReq(activeTok);
       }
@@ -4486,7 +4689,7 @@ export const apiService = {
           current = await sendReq(activeTok);
         }
       }
-      if (!current.res.ok && isTransientHttpOrPayloadError(current.status, current.data, current.isNonJson)) {
+      if ((!current.res.ok || current.isNonJson) && isTransientHttpOrPayloadError(current.status, current.data, current.isNonJson)) {
         await new Promise((r) => setTimeout(r, 320));
         current = await sendReq(activeTok);
       }
@@ -4498,7 +4701,7 @@ export const apiService = {
           error: current.data?.error ? safeString(current.data.error) : undefined,
         };
       }
-      if (!current.res.ok) {
+      if (!current.res.ok || current.isNonJson) {
         const politeErr = getPoliteApiErrorMessage(current.status, current.data?.error || current.data?.message, 'تعذر إجراء المقاصة التلقائية', 'Unable to perform bilateral netting');
         return {
           ...current.data,
@@ -4506,12 +4709,14 @@ export const apiService = {
           statusCode: current.status,
           conflict: Boolean(current.status === 409 || current.data?.conflict),
           retryable: isTransientHttpOrPayloadError(current.status, current.data, current.isNonJson),
+          rateLimitExceeded: Boolean(current.data?.rateLimitExceeded || current.status === 429),
           error: politeErr,
+          message: politeErr,
         };
       }
       return current.data;
-    } catch {
-      return { success: false, retryable: true, error: getPoliteApiErrorMessage(503, '', 'تعذر إجراء المقاصة التلقائية', 'Unable to perform bilateral netting') };
+    } catch (err) {
+      return buildInteractiveCatchFailure(err, 'تعذر إجراء المقاصة التلقائية', 'Unable to perform bilateral netting');
     }
   },
 
@@ -4904,8 +5109,16 @@ export const apiService = {
     isBanned?: boolean;
     bannedRemainingMinutes?: number;
     retryable?: boolean;
+    rateLimitExceeded?: boolean;
+    offline?: boolean;
+    timeout?: boolean;
+    statusCode?: number;
     request?: any;
   }> {
+    if (isOfflineNetworkFastFail()) {
+      const offlineMsg = getOfflineFastFailMessage();
+      return { success: false, offline: true, retryable: false, error: offlineMsg, message: offlineMsg };
+    }
     const resolvedLang = params.lang || getActiveAppLanguage();
     const doSend = async () => {
       const bodyStr = JSON.stringify({ ...params, lang: resolvedLang });
@@ -4919,36 +5132,44 @@ export const apiService = {
       return { res, data, isNonJson };
     };
     try {
-      let { res, data, isNonJson } = await doSend();
+      let res: Response;
+      let data: any;
+      let isNonJson = false;
+      try {
+        ({ res, data, isNonJson } = await doSend());
+      } catch (err) {
+        if (isAbortTimeoutError(err) || isOfflineNetworkFastFail()) throw err;
+        await new Promise((r) => setTimeout(r, 320));
+        ({ res, data, isNonJson } = await doSend());
+      }
       if ((!res.ok || isNonJson) && isTransientHttpOrPayloadError(res.status, data, isNonJson)) {
         await new Promise((r) => setTimeout(r, 320));
         ({ res, data, isNonJson } = await doSend());
       }
       if (!res.ok || isNonJson) {
+        const politeErr = getPoliteApiErrorMessage(
+          res.status,
+          data?.error || data?.message,
+          'تعذر إرسال طلب الصداقة حالياً، يرجى المحاولة بعد لحظات.',
+          'Unable to send friend request right now, please try again shortly.'
+        );
         return {
           ...(data || {}),
           success: false,
+          statusCode: res.status,
           retryable: isTransientHttpOrPayloadError(res.status, data, isNonJson),
-          error: getPoliteApiErrorMessage(
-            res.status,
-            data?.error || data?.message,
-            'تعذر إرسال طلب الصداقة حالياً، يرجى المحاولة بعد لحظات.',
-            'Unable to send friend request right now, please try again shortly.'
-          ),
+          rateLimitExceeded: Boolean(data?.rateLimitExceeded || res.status === 429),
+          error: politeErr,
+          message: politeErr,
         };
       }
       return data;
-    } catch {
-      return {
-        success: false,
-        retryable: true,
-        error: getPoliteApiErrorMessage(
-          503,
-          '',
-          'تعذر إرسال طلب الصداقة حالياً، يرجى المحاولة بعد لحظات.',
-          'Unable to send friend request right now, please try again shortly.'
-        ),
-      };
+    } catch (err) {
+      return buildInteractiveCatchFailure(
+        err,
+        'تعذر إرسال طلب الصداقة حالياً، يرجى المحاولة بعد لحظات.',
+        'Unable to send friend request right now, please try again shortly.'
+      );
     }
   },
 
@@ -5061,8 +5282,16 @@ export const apiService = {
     message?: string;
     friendContact?: any;
     retryable?: boolean;
+    rateLimitExceeded?: boolean;
+    offline?: boolean;
+    timeout?: boolean;
+    statusCode?: number;
     error?: string;
   }> {
+    if (isOfflineNetworkFastFail()) {
+      const offlineMsg = getOfflineFastFailMessage();
+      return { success: false, offline: true, retryable: false, error: offlineMsg, message: offlineMsg };
+    }
     const resolvedLang = params.lang || getActiveAppLanguage();
     const doRespond = async () => {
       const bodyStr = JSON.stringify({ ...params, lang: resolvedLang });
@@ -5076,36 +5305,44 @@ export const apiService = {
       return { res, data, isNonJson };
     };
     try {
-      let { res, data, isNonJson } = await doRespond();
+      let res: Response;
+      let data: any;
+      let isNonJson = false;
+      try {
+        ({ res, data, isNonJson } = await doRespond());
+      } catch (err) {
+        if (isAbortTimeoutError(err) || isOfflineNetworkFastFail()) throw err;
+        await new Promise((r) => setTimeout(r, 320));
+        ({ res, data, isNonJson } = await doRespond());
+      }
       if ((!res.ok || isNonJson) && isTransientHttpOrPayloadError(res.status, data, isNonJson)) {
         await new Promise((r) => setTimeout(r, 320));
         ({ res, data, isNonJson } = await doRespond());
       }
       if (!res.ok || isNonJson) {
+        const politeErr = getPoliteApiErrorMessage(
+          res.status,
+          data?.error || data?.message,
+          'تعذر الرد على طلب الصداقة حالياً، يرجى المحاولة بعد لحظات.',
+          'Unable to respond to friend request right now, please try again shortly.'
+        );
         return {
           ...(data || {}),
           success: false,
+          statusCode: res.status,
           retryable: isTransientHttpOrPayloadError(res.status, data, isNonJson),
-          error: getPoliteApiErrorMessage(
-            res.status,
-            data?.error || data?.message,
-            'تعذر الرد على طلب الصداقة حالياً، يرجى المحاولة بعد لحظات.',
-            'Unable to respond to friend request right now, please try again shortly.'
-          ),
+          rateLimitExceeded: Boolean(data?.rateLimitExceeded || res.status === 429),
+          error: politeErr,
+          message: politeErr,
         };
       }
       return data;
-    } catch {
-      return {
-        success: false,
-        retryable: true,
-        error: getPoliteApiErrorMessage(
-          503,
-          '',
-          'تعذر الرد على طلب الصداقة حالياً، يرجى المحاولة بعد لحظات.',
-          'Unable to respond to friend request right now, please try again shortly.'
-        ),
-      };
+    } catch (err) {
+      return buildInteractiveCatchFailure(
+        err,
+        'تعذر الرد على طلب الصداقة حالياً، يرجى المحاولة بعد لحظات.',
+        'Unable to respond to friend request right now, please try again shortly.'
+      );
     }
   },
 
@@ -5355,9 +5592,17 @@ export const apiService = {
     sessionRevoked?: boolean;
     stepUpRequired?: boolean;
     retryable?: boolean;
+    rateLimitExceeded?: boolean;
+    offline?: boolean;
+    timeout?: boolean;
+    statusCode?: number;
     message?: string;
     error?: string;
   }> {
+    if (isOfflineNetworkFastFail()) {
+      const offlineMsg = getOfflineFastFailMessage();
+      return { success: false, offline: true, retryable: false, error: offlineMsg, message: offlineMsg };
+    }
     try {
       const sendReq = async (tok?: string) => {
         const bodyStr = JSON.stringify(tok ? { ...params, stepUpToken: tok } : params);
@@ -5372,12 +5617,18 @@ export const apiService = {
         return { res, data, isNonJson };
       };
       const sendWithOneRetry = async (tok?: string) => {
-        const first = await sendReq(tok);
-        if ((!first.res.ok || first.isNonJson) && isTransientHttpOrPayloadError(first.res.status, first.data, first.isNonJson)) {
+        try {
+          const first = await sendReq(tok);
+          if ((!first.res.ok || first.isNonJson) && isTransientHttpOrPayloadError(first.res.status, first.data, first.isNonJson)) {
+            await new Promise((r) => setTimeout(r, 320));
+            return await sendReq(tok);
+          }
+          return first;
+        } catch (err) {
+          if (isAbortTimeoutError(err) || isOfflineNetworkFastFail()) throw err;
           await new Promise((r) => setTimeout(r, 320));
           return await sendReq(tok);
         }
-        return first;
       };
       let effectiveTok = params.stepUpToken;
       let { res, data, isNonJson } = await sendWithOneRetry(effectiveTok);
@@ -5398,30 +5649,29 @@ export const apiService = {
         };
       }
       if (!res.ok || isNonJson) {
+        const politeErr = getPoliteApiErrorMessage(
+          res.status,
+          data?.error || data?.message,
+          'تعذر إلغاء الصداقة حالياً، يرجى المحاولة بعد لحظات.',
+          'Unable to remove friend right now, please try again shortly.'
+        );
         return {
           ...(data || {}),
           success: false,
+          statusCode: res.status,
           retryable: isTransientHttpOrPayloadError(res.status, data, isNonJson),
-          error: getPoliteApiErrorMessage(
-            res.status,
-            data?.error || data?.message,
-            'تعذر إلغاء الصداقة حالياً، يرجى المحاولة بعد لحظات.',
-            'Unable to remove friend right now, please try again shortly.'
-          ),
+          rateLimitExceeded: Boolean(data?.rateLimitExceeded || res.status === 429),
+          error: politeErr,
+          message: politeErr,
         };
       }
       return data;
-    } catch {
-      return {
-        success: false,
-        retryable: true,
-        error: getPoliteApiErrorMessage(
-          503,
-          '',
-          'تعذر إلغاء الصداقة حالياً، يرجى المحاولة بعد لحظات.',
-          'Unable to remove friend right now, please try again shortly.'
-        ),
-      };
+    } catch (err) {
+      return buildInteractiveCatchFailure(
+        err,
+        'تعذر إلغاء الصداقة حالياً، يرجى المحاولة بعد لحظات.',
+        'Unable to remove friend right now, please try again shortly.'
+      );
     }
   },
 

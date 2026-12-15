@@ -8,6 +8,7 @@ import {
   User,
   FileText,
   X,
+  Loader2,
 } from 'lucide-react';
 import { Transaction, CurrencyCode } from '../types';
 import { formatTransactionInCurrency, convertForTransaction, formatRawInCurrency } from '../utils/currencyRates';
@@ -24,7 +25,15 @@ interface VerificationConfirmModalProps {
   onClose: () => void;
   transaction: Transaction | null;
   actionType: 'CONFIRM' | 'REJECT';
-  onExecute: (transactionId: string, actionType: 'CONFIRM' | 'REJECT', reason?: string) => void;
+  onExecute: (
+    transactionId: string,
+    actionType: 'CONFIRM' | 'REJECT',
+    reason?: string
+  ) =>
+    | Promise<{ ok: boolean; error?: string; conflict?: boolean } | boolean | void>
+    | { ok: boolean; error?: string; conflict?: boolean }
+    | boolean
+    | void;
   currencyCode: CurrencyCode;
   lang: Language;
   currentWalletCash?: number;
@@ -44,14 +53,34 @@ export const VerificationConfirmModal: React.FC<VerificationConfirmModalProps> =
 }) => {
   const [rejectReason, setRejectReason] = useState('');
   const [isDoubleConfirmed, setIsDoubleConfirmed] = useState(false);
+  const [isSubmitting, setIsSubmitting] = useState(false);
+  const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const isArabic = lang === 'ar';
 
   useEffect(() => {
     if (isOpen) {
       setRejectReason('');
       setIsDoubleConfirmed(false);
+      setIsSubmitting(false);
+      setErrorMessage(null);
     }
   }, [isOpen, transaction?.id, actionType]);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        if (isSubmitting) {
+          e.preventDefault();
+          e.stopPropagation();
+          return;
+        }
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [isOpen, isSubmitting, onClose]);
 
   if (!isOpen || !transaction) return null;
 
@@ -111,15 +140,54 @@ export const VerificationConfirmModal: React.FC<VerificationConfirmModalProps> =
       : isArabic ? `رفض طلب الإقراض ${termSuffixAr}` : `Reject Borrowing Request (${termSuffixEn})`;
   };
 
-  const handleFinalSubmit = () => {
-    if (isConfirm && isInsufficientFunds) return;
-    onExecute(transaction.id, actionType, rejectReason);
+  const handleSafeClose = () => {
+    if (isSubmitting) return;
     onClose();
   };
 
+  const handleFinalSubmit = async () => {
+    if (isSubmitting || !isDoubleConfirmed || (isConfirm && isInsufficientFunds)) return;
+    setIsSubmitting(true);
+    setErrorMessage(null);
+    try {
+      const res = await onExecute(transaction.id, actionType, rejectReason);
+      if (res === false) {
+        setErrorMessage(isArabic ? 'تعذر تنفيذ الطلب، يرجى المحاولة مجدداً' : 'Request failed, please try again');
+        return;
+      }
+      if (res && typeof res === 'object') {
+        if (res.conflict) {
+          onClose();
+          return;
+        }
+        if (!res.ok) {
+          setErrorMessage(res.error || (isArabic ? 'تعذر تنفيذ الطلب، يرجى المحاولة مجدداً' : 'Request failed, please try again'));
+          return;
+        }
+      }
+      onClose();
+    } catch (err: any) {
+      setErrorMessage(err?.message || (isArabic ? 'حدث خطأ أثناء الاتصال بالسيرفر' : 'Failed to reach server'));
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
+
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/70 backdrop-blur-sm animate-in fade-in duration-200">
-      <div className="w-full max-w-sm rounded-3xl bg-white dark:bg-[#121622] border border-slate-200 dark:border-slate-800 shadow-2xl overflow-hidden flex flex-col max-h-[92vh]">
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/70 backdrop-blur-sm animate-in fade-in duration-200"
+      onClick={(e) => {
+        if (e.target === e.currentTarget && isSubmitting) {
+          e.preventDefault();
+          e.stopPropagation();
+        }
+      }}
+    >
+      <div
+        className="w-full max-w-sm rounded-3xl bg-white dark:bg-[#121622] border border-slate-200 dark:border-slate-800 shadow-2xl overflow-hidden flex flex-col max-h-[92vh]"
+        role="dialog"
+        aria-modal="true"
+      >
         {/* Header */}
         <div className="p-4 sm:p-5 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between">
           <div className="flex items-center gap-2.5">
@@ -143,8 +211,11 @@ export const VerificationConfirmModal: React.FC<VerificationConfirmModalProps> =
             </div>
           </div>
           <button
-            onClick={onClose}
-            className="p-1.5 rounded-lg text-slate-400 hover:text-slate-600 dark:hover:text-slate-200"
+            type="button"
+            disabled={isSubmitting}
+            onClick={handleSafeClose}
+            aria-label={isArabic ? 'إغلاق' : 'Close'}
+            className="p-1.5 rounded-lg text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 disabled:opacity-40 disabled:cursor-not-allowed"
           >
             <X className="w-4 h-4" />
           </button>
@@ -216,10 +287,11 @@ export const VerificationConfirmModal: React.FC<VerificationConfirmModalProps> =
               </label>
               <input
                 type="text"
+                disabled={isSubmitting}
                 value={rejectReason}
                 onChange={(e) => setRejectReason(e.target.value)}
                 placeholder={isArabic ? 'مثال: المبلغ غير دقيق أو تم السداد مسبقاً' : 'e.g. Inaccurate amount or already settled'}
-                className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-[#161B28] border border-slate-200 dark:border-slate-800 text-xs focus:outline-none focus:border-rose-500 text-slate-900 dark:text-white"
+                className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-[#161B28] border border-slate-200 dark:border-slate-800 text-xs focus:outline-none focus:border-rose-500 text-slate-900 dark:text-white disabled:opacity-60"
               />
             </div>
           )}
@@ -239,13 +311,21 @@ export const VerificationConfirmModal: React.FC<VerificationConfirmModalProps> =
             </div>
           )}
 
+          {errorMessage && (
+            <div className="p-3 rounded-2xl bg-rose-500/10 border border-rose-500/30 text-rose-700 dark:text-rose-300 text-xs font-semibold flex items-start gap-2">
+              <AlertTriangle className="w-4 h-4 text-rose-500 flex-shrink-0 mt-0.5" />
+              <span>{errorMessage}</span>
+            </div>
+          )}
+
           {/* Double Confirmation Checkbox (Explicit safety check requested by user) */}
-          <label className="flex items-start gap-2.5 p-3 rounded-2xl bg-slate-100/80 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-800 cursor-pointer select-none">
+          <label className={`flex items-start gap-2.5 p-3 rounded-2xl bg-slate-100/80 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-800 select-none ${isSubmitting ? 'opacity-60 cursor-not-allowed' : 'cursor-pointer'}`}>
             <input
               type="checkbox"
+              disabled={isSubmitting}
               checked={isDoubleConfirmed}
               onChange={(e) => setIsDoubleConfirmed(e.target.checked)}
-              className="mt-0.5 rounded text-emerald-600 focus:ring-emerald-500 cursor-pointer w-4 h-4"
+              className="mt-0.5 rounded text-emerald-600 focus:ring-emerald-500 cursor-pointer w-4 h-4 disabled:cursor-not-allowed"
             />
             <span className="text-xs text-slate-700 dark:text-slate-300 font-medium leading-snug">
               {isConfirm
@@ -263,17 +343,30 @@ export const VerificationConfirmModal: React.FC<VerificationConfirmModalProps> =
         <div className="p-4 sm:p-5 border-t border-slate-100 dark:border-slate-800 grid grid-cols-2 gap-2">
           <button
             type="button"
-            disabled={!isDoubleConfirmed || (isConfirm && isInsufficientFunds)}
+            disabled={isSubmitting || !isDoubleConfirmed || (isConfirm && isInsufficientFunds)}
             onClick={handleFinalSubmit}
             className={`w-full py-3 px-3 rounded-2xl font-bold text-xs flex items-center justify-center gap-1.5 shadow-md transition-all active:scale-[0.98] whitespace-nowrap ${
-              !isDoubleConfirmed || (isConfirm && isInsufficientFunds)
+              isSubmitting || !isDoubleConfirmed || (isConfirm && isInsufficientFunds)
                 ? 'bg-slate-200 dark:bg-slate-800 text-slate-400 cursor-not-allowed'
                 : isConfirm
                 ? 'bg-emerald-600 hover:bg-emerald-500 text-white cursor-pointer shadow-emerald-600/25'
                 : 'bg-rose-600 hover:bg-rose-500 text-white cursor-pointer shadow-rose-600/25'
             }`}
           >
-            {isConfirm ? (
+            {isSubmitting ? (
+              <>
+                <Loader2 className="w-4 h-4 flex-shrink-0 animate-spin" />
+                <span>
+                  {isConfirm
+                    ? isArabic
+                      ? 'جاري التحقق والموافقة...'
+                      : 'Verifying & approving...'
+                    : isArabic
+                    ? 'جاري التحقق والرفض...'
+                    : 'Verifying & rejecting...'}
+                </span>
+              </>
+            ) : isConfirm ? (
               <>
                 <CheckCircle2 className="w-4 h-4 flex-shrink-0" />
                 <span>{isArabic ? 'الموافقة على الطلب' : 'Approve Request'}</span>
@@ -288,8 +381,9 @@ export const VerificationConfirmModal: React.FC<VerificationConfirmModalProps> =
 
           <button
             type="button"
-            onClick={onClose}
-            className="w-full py-3 px-3 rounded-2xl bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700 font-semibold text-xs flex items-center justify-center transition-colors cursor-pointer whitespace-nowrap"
+            disabled={isSubmitting}
+            onClick={handleSafeClose}
+            className="w-full py-3 px-3 rounded-2xl bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700 font-semibold text-xs flex items-center justify-center transition-colors cursor-pointer whitespace-nowrap disabled:opacity-50 disabled:cursor-not-allowed"
           >
             {isArabic ? 'إغلاق' : 'Close'}
           </button>

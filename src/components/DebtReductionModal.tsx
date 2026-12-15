@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { HeartHandshake, CheckCircle2, X, AlertCircle } from 'lucide-react';
+import { HeartHandshake, CheckCircle2, X, AlertCircle, Loader2 } from 'lucide-react';
 import { Transaction, CurrencyCode } from '../types';
 import { formatRawInCurrency, convertForTransaction, roundCurrencyAmount, isZeroDecimalCurrency } from '../utils/currencyRates';
 import { Language, TRANSLATIONS } from '../utils/translations';
@@ -17,7 +17,7 @@ interface DebtReductionModalProps {
     action: 'FULL_WAIVER' | 'PARTIAL_REDUCTION',
     reductionAmount?: number,
     reason?: string
-  ) => void;
+  ) => Promise<{ ok: boolean; error?: string } | boolean | void> | { ok: boolean; error?: string } | boolean | void;
 }
 
 export const DebtReductionModal: React.FC<DebtReductionModalProps> = ({
@@ -52,6 +52,22 @@ export const DebtReductionModal: React.FC<DebtReductionModalProps> = ({
     }
   }, [isOpen, transaction]);
 
+  useEffect(() => {
+    if (!isOpen) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        if (isSubmitting) {
+          e.preventDefault();
+          e.stopPropagation();
+          return;
+        }
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [isOpen, isSubmitting, onClose]);
+
   if (!isOpen || !transaction) return null;
 
   const isWaiveLimitReached = isWaiverLimitReachedInLast24Hours(transaction);
@@ -64,7 +80,7 @@ export const DebtReductionModal: React.FC<DebtReductionModalProps> = ({
     ? 0
     : Math.max(0, roundCurrencyAmount(rawOriginalAmount - validReduction, activeCurrency));
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (isSubmitting || isWaiveLimitReached) return;
 
@@ -113,18 +129,45 @@ export const DebtReductionModal: React.FC<DebtReductionModalProps> = ({
     }
 
     setIsSubmitting(true);
-    onConfirmReduction(
-      transaction,
-      detectedAction,
-      detectedAction === 'PARTIAL_REDUCTION' ? validReduction : rawOriginalAmount,
-      memo.trim() || undefined
-    );
-    onClose();
+    setError(null);
+    try {
+      const res = await onConfirmReduction(
+        transaction,
+        detectedAction,
+        detectedAction === 'PARTIAL_REDUCTION' ? validReduction : rawOriginalAmount,
+        memo.trim() || undefined
+      );
+      if (res === false) {
+        setError(isArabic ? 'تعذر اعتماد التخفيض، يرجى المحاولة مجدداً' : 'Failed to confirm reduction, please try again');
+        return;
+      }
+      if (res && typeof res === 'object' && res.ok === false) {
+        setError(res.error || (isArabic ? 'تعذر اعتماد التخفيض، يرجى المحاولة مجدداً' : 'Failed to confirm reduction, please try again'));
+        return;
+      }
+      onClose();
+    } catch (err: any) {
+      setError(err?.message || (isArabic ? 'حدث خطأ أثناء الاتصال بالسيرفر' : 'Failed to reach server'));
+    } finally {
+      setIsSubmitting(false);
+    }
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/70 backdrop-blur-sm animate-in fade-in-50 duration-150">
-      <div className="w-full max-w-md md:max-w-lg bg-white dark:bg-[#12151D] border border-slate-200 dark:border-zinc-800 rounded-3xl shadow-2xl p-6 space-y-4">
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/70 backdrop-blur-sm animate-in fade-in-50 duration-150"
+      onClick={(e) => {
+        if (e.target === e.currentTarget && isSubmitting) {
+          e.preventDefault();
+          e.stopPropagation();
+        }
+      }}
+    >
+      <div
+        role="dialog"
+        aria-modal="true"
+        className="w-full max-w-md md:max-w-lg bg-white dark:bg-[#12151D] border border-slate-200 dark:border-zinc-800 rounded-3xl shadow-2xl p-6 space-y-4"
+      >
         {/* Header */}
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-2.5">
@@ -137,8 +180,12 @@ export const DebtReductionModal: React.FC<DebtReductionModalProps> = ({
           </div>
           <button
             type="button"
-            onClick={onClose}
-            className="p-1.5 rounded-xl hover:bg-slate-100 dark:hover:bg-zinc-800 text-slate-400 hover:text-slate-600 dark:hover:text-zinc-300 transition-colors"
+            disabled={isSubmitting}
+            aria-label={isArabic ? 'إغلاق' : 'Close'}
+            onClick={() => {
+              if (!isSubmitting) onClose();
+            }}
+            className="p-1.5 rounded-xl hover:bg-slate-100 dark:hover:bg-zinc-800 text-slate-400 hover:text-slate-600 dark:hover:text-zinc-300 transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
           >
             <X className="w-5 h-5" />
           </button>
@@ -168,13 +215,14 @@ export const DebtReductionModal: React.FC<DebtReductionModalProps> = ({
               <input
                 type="text"
                 inputMode="decimal"
+                disabled={isSubmitting}
                 value={reductionInput}
                 onChange={(e) => {
                   setReductionInput(e.target.value);
                   setError(null);
                 }}
                 placeholder="0.00"
-                className="w-full py-2.5 px-3 bg-white dark:bg-zinc-900 border border-slate-300 dark:border-zinc-800 rounded-xl text-lg font-mono font-bold text-slate-900 dark:text-white focus:outline-none focus:border-emerald-500 text-center"
+                className="w-full py-2.5 px-3 bg-white dark:bg-zinc-900 border border-slate-300 dark:border-zinc-800 rounded-xl text-lg font-mono font-bold text-slate-900 dark:text-white focus:outline-none focus:border-emerald-500 text-center disabled:opacity-60"
                 required
               />
               <span className={`absolute ${isArabic ? 'left-3' : 'right-3'} text-xs font-mono font-bold text-slate-500 dark:text-zinc-400`}>
@@ -207,10 +255,11 @@ export const DebtReductionModal: React.FC<DebtReductionModalProps> = ({
             </label>
             <input
               type="text"
+              disabled={isSubmitting}
               value={memo}
               onChange={(e) => setMemo(e.target.value)}
               placeholder={isArabic ? 'مثال: مراعاة لظروفه / إبراء ذمة لوجه الله / خصم ودي' : 'e.g. Considering their circumstances / goodwill waiver / friendly discount'}
-              className="w-full px-3.5 py-2.5 bg-slate-50 dark:bg-zinc-950 border border-slate-300 dark:border-zinc-800 rounded-xl text-xs text-slate-900 dark:text-white focus:outline-none focus:border-emerald-500"
+              className="w-full px-3.5 py-2.5 bg-slate-50 dark:bg-zinc-950 border border-slate-300 dark:border-zinc-800 rounded-xl text-xs text-slate-900 dark:text-white focus:outline-none focus:border-emerald-500 disabled:opacity-60"
             />
           </div>
 
@@ -231,9 +280,11 @@ export const DebtReductionModal: React.FC<DebtReductionModalProps> = ({
           <div className="grid grid-cols-2 gap-2.5 pt-2">
             <button
               type="button"
-              onClick={onClose}
+              onClick={() => {
+                if (!isSubmitting) onClose();
+              }}
               disabled={isSubmitting}
-              className="py-2.5 px-4 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-zinc-800 dark:hover:bg-zinc-700 text-slate-700 dark:text-zinc-300 font-semibold text-xs border border-slate-200 dark:border-zinc-700/60 transition-colors cursor-pointer disabled:opacity-50"
+              className="py-2.5 px-4 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-zinc-800 dark:hover:bg-zinc-700 text-slate-700 dark:text-zinc-300 font-semibold text-xs border border-slate-200 dark:border-zinc-700/60 transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
             >
               {t.close}
             </button>
@@ -242,7 +293,11 @@ export const DebtReductionModal: React.FC<DebtReductionModalProps> = ({
               disabled={isSubmitting || isWaiveLimitReached}
               className="py-2.5 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs transition-all flex items-center justify-center gap-1.5 shadow-xs cursor-pointer active:scale-95 disabled:opacity-50 disabled:cursor-not-allowed"
             >
-              <CheckCircle2 className="w-4 h-4 stroke-[2.2]" />
+              {isSubmitting ? (
+                <Loader2 className="w-4 h-4 animate-spin stroke-[2.2]" />
+              ) : (
+                <CheckCircle2 className="w-4 h-4 stroke-[2.2]" />
+              )}
               <span>
                 {isSubmitting
                   ? (isArabic ? 'جاري الاعتماد...' : 'Processing...')

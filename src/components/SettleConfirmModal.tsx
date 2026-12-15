@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { CheckCircle2, ShieldCheck, ArrowRightLeft, AlertTriangle, Lock } from 'lucide-react';
+import { CheckCircle2, ShieldCheck, ArrowRightLeft, AlertTriangle, Lock, Loader2 } from 'lucide-react';
 import { Contact, NetBalance, CurrencyCode, Transaction } from '../types';
 import { Language, TRANSLATIONS } from '../utils/translations';
 import {
@@ -50,7 +50,10 @@ interface SettleConfirmModalProps {
   walletCash?: number;
   walletCurrency?: CurrencyCode;
   onClose: () => void;
-  onConfirm: (customAmount?: number, paymentMeta?: RepaymentPaymentMeta) => void;
+  onConfirm: (
+    customAmount?: number,
+    paymentMeta?: RepaymentPaymentMeta
+  ) => Promise<{ ok: boolean; error?: string } | boolean | void> | { ok: boolean; error?: string } | boolean | void;
 }
 
 export const SettleConfirmModal: React.FC<SettleConfirmModalProps> = (props) => {
@@ -252,12 +255,30 @@ const SettleConfirmModalContent: React.FC<SettleConfirmModalProps> = ({
   const [paymentCurrency, setPaymentCurrency] = useState<CurrencyCode>(debtCurrency);
   const [paymentAmountInput, setPaymentAmountInput] = useState<string>(String(hasOpposingDebts ? offsetAmount : rawAmount));
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
   useEffect(() => {
     setPaymentAmountInput(String(hasOpposingDebts ? offsetAmount : rawAmount));
     setPaymentCurrency(debtCurrency);
     setIsSubmitting(false);
+    setErrorMessage(null);
   }, [rawAmount, debtCurrency, isOpen, hasOpposingDebts, offsetAmount]);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        if (isSubmitting) {
+          e.preventDefault();
+          e.stopPropagation();
+          return;
+        }
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [isOpen, isSubmitting, onClose]);
 
   const handlePaymentCurrencyChange = (newCurrency: CurrencyCode) => {
     const prevCurrency = paymentCurrency;
@@ -412,8 +433,20 @@ const SettleConfirmModalContent: React.FC<SettleConfirmModalProps> = ({
     : 'bg-emerald-600 hover:bg-emerald-500 text-white border-emerald-600 dark:border-emerald-500 shadow-emerald-500/20';
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/70 backdrop-blur-xs md:backdrop-blur-sm">
-      <div className="w-full max-w-sm bg-white dark:bg-[#12151D] border border-slate-200 dark:border-zinc-800 rounded-2xl shadow-2xl p-6 space-y-4 isolate transform-gpu">
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/70 backdrop-blur-xs md:backdrop-blur-sm"
+      onClick={(e) => {
+        if (e.target === e.currentTarget && isSubmitting) {
+          e.preventDefault();
+          e.stopPropagation();
+        }
+      }}
+    >
+      <div
+        className="w-full max-w-sm bg-white dark:bg-[#12151D] border border-slate-200 dark:border-zinc-800 rounded-2xl shadow-2xl p-6 space-y-4 isolate transform-gpu"
+        role="dialog"
+        aria-modal="true"
+      >
         {/* Icon */}
         <div className={`w-12 h-12 rounded-2xl flex items-center justify-center mx-auto border ${accentIconBox}`}>
           {isYouOwe ? (
@@ -489,14 +522,19 @@ const SettleConfirmModalContent: React.FC<SettleConfirmModalProps> = ({
                   type="number"
                   min={isZeroDecimalCurrency(paymentCurrency) ? '1' : '0.05'}
                   step="any"
+                  disabled={isSubmitting}
                   value={paymentAmountInput}
-                  onChange={(e) => setPaymentAmountInput(e.target.value)}
-                  className={`w-full px-3 py-2 text-center text-lg font-bold font-mono bg-white dark:bg-zinc-950 border border-slate-300 dark:border-zinc-800 rounded-xl text-slate-900 dark:text-white focus:outline-none ${accentFocus}`}
+                  onChange={(e) => {
+                    setPaymentAmountInput(e.target.value);
+                    if (errorMessage) setErrorMessage(null);
+                  }}
+                  className={`w-full px-3 py-2 text-center text-lg font-bold font-mono bg-white dark:bg-zinc-950 border border-slate-300 dark:border-zinc-800 rounded-xl text-slate-900 dark:text-white focus:outline-none disabled:opacity-60 ${accentFocus}`}
                 />
                 <select
+                  disabled={isSubmitting}
                   value={paymentCurrency}
                   onChange={(e) => handlePaymentCurrencyChange(e.target.value as CurrencyCode)}
-                  className="font-mono font-bold text-xs text-slate-800 dark:text-zinc-200 px-2.5 py-2.5 bg-slate-200 dark:bg-zinc-800 hover:bg-slate-300 dark:hover:bg-zinc-700 border border-slate-300 dark:border-zinc-700 rounded-xl cursor-pointer focus:outline-none transition-colors"
+                  className="font-mono font-bold text-xs text-slate-800 dark:text-zinc-200 px-2.5 py-2.5 bg-slate-200 dark:bg-zinc-800 hover:bg-slate-300 dark:hover:bg-zinc-700 border border-slate-300 dark:border-zinc-700 rounded-xl cursor-pointer focus:outline-none transition-colors disabled:opacity-60 disabled:cursor-not-allowed"
                   title={isArabic ? 'اختر عملة السداد' : 'Choose payment currency'}
                 >
                   {Object.keys(CURRENCY_CONFIG).map((cur) => (
@@ -634,15 +672,23 @@ const SettleConfirmModalContent: React.FC<SettleConfirmModalProps> = ({
               )}
             </div>
           )}
+          {errorMessage && (
+            <div className="p-2.5 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-700 dark:text-rose-300 text-xs font-semibold flex items-start gap-2 text-start">
+              <AlertTriangle className="w-4 h-4 flex-shrink-0 text-rose-500 mt-0.5" />
+              <span>{errorMessage}</span>
+            </div>
+          )}
         </div>
 
         {/* Buttons */}
         <div className="grid grid-cols-2 gap-2.5 pt-2">
           <button
             type="button"
-            onClick={onClose}
+            onClick={() => {
+              if (!isSubmitting) onClose();
+            }}
             disabled={isSubmitting}
-            className="py-2.5 px-4 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-zinc-800 dark:hover:bg-zinc-700 text-slate-700 dark:text-zinc-300 font-semibold text-xs border border-slate-200 dark:border-zinc-700/60 transition-colors cursor-pointer disabled:opacity-50"
+            className="py-2.5 px-4 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-zinc-800 dark:hover:bg-zinc-700 text-slate-700 dark:text-zinc-300 font-semibold text-xs border border-slate-200 dark:border-zinc-700/60 transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
           >
             {t.close}
           </button>
@@ -655,7 +701,7 @@ const SettleConfirmModalContent: React.FC<SettleConfirmModalProps> = ({
                 ? offsetAmount <= 0
                 : validPayAmt <= 0 || isBelowMin || isOver || isRemainingBelowMin || isInsufficientWallet)
             }
-            onClick={() => {
+            onClick={async () => {
               if (
                 isSubmitting ||
                 isSettlementLimitReached ||
@@ -666,9 +712,11 @@ const SettleConfirmModalContent: React.FC<SettleConfirmModalProps> = ({
                 return;
 
               setIsSubmitting(true);
+              setErrorMessage(null);
               try {
+                let res: { ok: boolean; error?: string } | boolean | void;
                 if (hasOpposingDebts) {
-                  onConfirm(offsetAmount);
+                  res = await onConfirm(offsetAmount);
                 } else {
                   const settledInDebt = isExact ? rawAmount : enteredInDebtCurrency;
                   const computedRate =
@@ -676,21 +724,35 @@ const SettleConfirmModalContent: React.FC<SettleConfirmModalProps> = ({
                       ? 1
                       : Math.round((settledInDebt / validPayAmt) * 1000000) / 1000000;
                   // Pass the debt-currency equivalent amount and cross-currency payment metadata
-                  onConfirm(settledInDebt, {
+                  res = await onConfirm(settledInDebt, {
                     paidAmount: validPayAmt,
                     paymentCurrency,
                     debtCurrency,
                     exchangeRate: computedRate,
                   });
                 }
+                if (res === false) {
+                  setErrorMessage(isArabic ? 'تعذر إتمام السداد، يرجى المحاولة مجدداً' : 'Settlement failed, please try again');
+                  return;
+                }
+                if (res && typeof res === 'object' && res.ok === false) {
+                  setErrorMessage(res.error || (isArabic ? 'تعذر إتمام السداد، يرجى المحاولة مجدداً' : 'Settlement failed, please try again'));
+                  return;
+                }
                 onClose();
+              } catch (err: any) {
+                setErrorMessage(err?.message || (isArabic ? 'حدث خطأ أثناء الاتصال بالسيرفر' : 'Failed to reach server'));
               } finally {
                 setIsSubmitting(false);
               }
             }}
             className={`py-2.5 px-4 rounded-xl ${accentBtn} font-bold text-xs border transition-all flex items-center justify-center gap-1.5 shadow-xs cursor-pointer active:scale-95 disabled:opacity-50 disabled:cursor-not-allowed`}
           >
-            <CheckCircle2 className="w-4 h-4 stroke-[2.2]" />
+            {isSubmitting ? (
+              <Loader2 className="w-4 h-4 animate-spin stroke-[2.2]" />
+            ) : (
+              <CheckCircle2 className="w-4 h-4 stroke-[2.2]" />
+            )}
             <span>
               {isSubmitting
                 ? (isArabic ? 'جاري التنفيذ...' : 'Processing...')

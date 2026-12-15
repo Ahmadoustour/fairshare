@@ -93,6 +93,7 @@ import {
 import { DEFAULT_AVATAR_COLOR, getAvatarBgClass, resolveTransactionAvatar } from '../utils/avatarColors';
 import { matchesTransaction } from '../utils/searchUtils';
 import { DeleteConfirmModal } from './DeleteConfirmModal';
+import { CancelTransactionModal } from './CancelTransactionModal';
 
 const STANDARD_CATEGORIES: { key: string; nameAr: string; nameEn: string; icon: string }[] = [
   { key: 'General', nameAr: 'عام', nameEn: 'General', icon: '⚡' },
@@ -112,7 +113,7 @@ interface UnifiedExpensesAndGroupsProps {
   contacts?: Contact[];
   currencyCode: CurrencyCode;
   lang: Language;
-  onDeleteTransaction: (id: string) => void;
+  onDeleteTransaction: (id: string) => void | Promise<void>;
   hideBalances?: boolean;
   onSettleSingleTransaction?: (tx: Transaction) => void;
   currentUsername?: string;
@@ -309,6 +310,9 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
   const [isReasonPickerOpen, setIsReasonPickerOpen] = useState(false);
   const [customReasonText, setCustomReasonText] = useState('');
   const [editError, setEditError] = useState<string | null>(null);
+  const [localCancelTx, setLocalCancelTx] = useState<Transaction | null>(null);
+  const [isLocalCancelSubmitting, setIsLocalCancelSubmitting] = useState(false);
+  const [localCancelError, setLocalCancelError] = useState<string | null>(null);
 
   // Deep-linking effect from notification clicks (matches both direct id and originalTxId for mirrored entries)
   useEffect(() => {
@@ -758,7 +762,8 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
       if (onRequestCancelPendingTransaction) {
         onRequestCancelPendingTransaction(tx);
       } else {
-        onDeleteTransaction(tx.id);
+        setLocalCancelError(null);
+        setLocalCancelTx(tx);
       }
       return;
     }
@@ -2119,7 +2124,8 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                                   if (onRequestCancelPendingTransaction) {
                                     onRequestCancelPendingTransaction(tx);
                                   } else {
-                                    onDeleteTransaction(tx.id);
+                                    setLocalCancelError(null);
+                                    setLocalCancelTx(tx);
                                   }
                                 }}
                                 className="w-full py-2 px-3 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-700 dark:bg-rose-500/10 dark:hover:bg-rose-500/20 dark:text-rose-300 font-bold text-xs flex items-center justify-center gap-1.5 border border-rose-200 dark:border-rose-500/30 transition-all cursor-pointer whitespace-nowrap disabled:opacity-50 disabled:cursor-not-allowed"
@@ -3182,19 +3188,7 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
               ? (isArabic ? 'تأكيد حذف معاملة الدين لك الملغاة أو المرفوضة' : 'Confirm Delete Cancelled/Rejected Debt Owed to You')
               : (isArabic ? 'تأكيد حذف معاملة الدين عليك الملغاة أو المرفوضة' : 'Confirm Delete Cancelled/Rejected Debt You Owe')
 
-          // 2. PENDING REQUEST TRANSACTIONS
-          : txToDelete?.status === 'PENDING_APPROVAL'
-            ? (txToDelete?.flowType === 'INCOME' || txToDelete?.requestCashflowKind === 'INCOME' || (txToDelete?.isDirectCashflow && ((txToDelete?.signedAmount || 0) > 0 || txToDelete?.type === 'INCOME')))
-              ? (isArabic ? 'تأكيد إلغاء طلب العوائد' : 'Confirm Cancel Income Request')
-              : (txToDelete?.flowType === 'EXPENSE' || txToDelete?.requestCashflowKind === 'EXPENSE' || (txToDelete?.isDirectCashflow && ((txToDelete?.signedAmount || 0) < 0 || txToDelete?.type === 'EXPENSE')))
-              ? (isArabic ? 'تأكيد إلغاء طلب المصاريف' : 'Confirm Cancel Expense Request')
-              : txToDelete?.subType === 'SETTLEMENT'
-              ? (isArabic ? 'تأكيد إلغاء طلب السداد' : 'Confirm Cancel Settlement Request')
-              : ((txToDelete?.signedAmount || 0) < 0 || txToDelete?.flowType === 'YOU_PAID_THEM')
-              ? (isArabic ? 'تأكيد إلغاء طلب الدين لك' : 'Confirm Cancel Debt Request (Owed to You)')
-              : (isArabic ? 'تأكيد إلغاء طلب الدين عليك' : 'Confirm Cancel Debt Request (You Owe)')
-
-          // 3. DIRECT / CONFIRMED TRANSACTIONS
+          // 2. DIRECT / CONFIRMED TRANSACTIONS
           : (txToDelete?.flowType === 'INCOME' || txToDelete?.requestCashflowKind === 'INCOME' || (txToDelete?.isDirectCashflow && ((txToDelete?.signedAmount || 0) > 0 || txToDelete?.type === 'INCOME')))
             ? (isArabic ? 'تأكيد حذف معاملة العوائد' : 'Confirm Delete Income Transaction')
             : (txToDelete?.flowType === 'EXPENSE' || txToDelete?.requestCashflowKind === 'EXPENSE' || (txToDelete?.isDirectCashflow && ((txToDelete?.signedAmount || 0) < 0 || txToDelete?.type === 'EXPENSE')))
@@ -3212,20 +3206,42 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
             : (isArabic ? 'تأكيد حذف المعاملة' : 'Confirm Delete Transaction')
         }
         customMessage={
-          txToDelete?.status === 'PENDING_APPROVAL'
-            ? (isArabic ? 'هل أنت متأكد من إلغاء هذا الطلب نهائياً؟' : 'Are you sure you want to cancel this request permanently?')
-            : (isArabic
-                ? 'هل انت متأكد من حذف هذه المعاملة نهائيا ؟'
-                : 'Are you sure you want to permanently delete this transaction?')
+          isArabic
+            ? 'هل انت متأكد من حذف هذه المعاملة نهائيا ؟'
+            : 'Are you sure you want to permanently delete this transaction?'
         }
-        confirmBtnText={
-          txToDelete?.status === 'PENDING_APPROVAL'
-            ? (isArabic ? 'نعم، إلغاء الطلب' : 'Yes, Cancel Request')
-            : (isArabic ? 'نعم، احذفها نهائيا' : 'Yes, Delete Permanently')
-        }
+        confirmBtnText={isArabic ? 'نعم، احذفها نهائيا' : 'Yes, Delete Permanently'}
         isBlocked={isDeleteBlocked}
         blockedReason={deleteBlockedReason}
       />
+
+      {!onRequestCancelPendingTransaction && localCancelTx && (
+        <CancelTransactionModal
+          isOpen={Boolean(localCancelTx)}
+          onClose={() => {
+            if (isLocalCancelSubmitting) return;
+            setLocalCancelTx(null);
+            setLocalCancelError(null);
+          }}
+          transaction={localCancelTx}
+          currencyCode={currencyCode}
+          lang={lang}
+          isSubmitting={isLocalCancelSubmitting}
+          errorMessage={localCancelError}
+          onConfirm={async (txToCancel) => {
+            setIsLocalCancelSubmitting(true);
+            setLocalCancelError(null);
+            try {
+              await onDeleteTransaction(txToCancel.id);
+              setLocalCancelTx(null);
+            } catch (err: any) {
+              setLocalCancelError(err?.message || (isArabic ? 'تعذر إلغاء المعاملة، حاول مجدداً' : 'Failed to cancel transaction. Please try again.'));
+            } finally {
+              setIsLocalCancelSubmitting(false);
+            }
+          }}
+        />
+      )}
 
       {/* Edit Transaction Modal (Direct Income/Expense OR Pending Debt) */}
       {editingPendingTx && (() => {

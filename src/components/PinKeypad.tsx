@@ -10,6 +10,7 @@ interface PinKeypadProps {
   onBiometric?: () => void;
   showBiometric?: boolean;
   isError?: boolean;
+  disabled?: boolean;
   lang?: Language;
 }
 
@@ -33,9 +34,11 @@ export const PinKeypad: React.FC<PinKeypadProps> = ({
   onBiometric,
   showBiometric = false,
   isError = false,
+  disabled = false,
   lang = 'ar',
 }) => {
   const handleDigit = (digit: string) => {
+    if (disabled) return;
     if (pin.length < maxDigits) {
       if (typeof navigator !== 'undefined' && navigator.vibrate) {
         navigator.vibrate(10);
@@ -45,6 +48,7 @@ export const PinKeypad: React.FC<PinKeypadProps> = ({
   };
 
   const handleDelete = () => {
+    if (disabled) return;
     if (typeof navigator !== 'undefined' && navigator.vibrate) {
       navigator.vibrate(12);
     }
@@ -83,8 +87,9 @@ export const PinKeypad: React.FC<PinKeypadProps> = ({
           <button
             key={digit}
             type="button"
+            disabled={disabled}
             onClick={() => handleDigit(digit)}
-            className="w-17 h-17 sm:w-19 sm:h-19 mx-auto rounded-full bg-slate-800/70 hover:bg-slate-700/80 active:bg-slate-600/90 active:scale-95 border border-slate-700/70 text-slate-100 shadow-md backdrop-blur-md flex flex-col items-center justify-center transition-all cursor-pointer select-none group"
+            className="w-17 h-17 sm:w-19 sm:h-19 mx-auto rounded-full bg-slate-800/70 hover:bg-slate-700/80 active:bg-slate-600/90 active:scale-95 border border-slate-700/70 text-slate-100 shadow-md backdrop-blur-md flex flex-col items-center justify-center transition-all cursor-pointer select-none group disabled:opacity-50 disabled:cursor-not-allowed"
           >
             <span className="text-xl sm:text-2xl font-bold tracking-tight leading-none text-white group-hover:text-emerald-300 transition-colors">
               {digit}
@@ -100,9 +105,10 @@ export const PinKeypad: React.FC<PinKeypadProps> = ({
           {showBiometric && onBiometric ? (
             <button
               type="button"
+              disabled={disabled}
               onClick={onBiometric}
               title={lang === 'ar' ? 'بصمة الإصبع' : 'Fingerprint'}
-              className="w-17 h-17 sm:w-19 sm:h-19 rounded-full bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-400 border border-emerald-500/30 flex items-center justify-center active:scale-95 transition-all cursor-pointer shadow-sm shadow-emerald-500/10"
+              className="w-17 h-17 sm:w-19 sm:h-19 rounded-full bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-400 border border-emerald-500/30 flex items-center justify-center active:scale-95 transition-all cursor-pointer shadow-sm shadow-emerald-500/10 disabled:opacity-50 disabled:cursor-not-allowed"
             >
               <Fingerprint className="w-7 h-7 stroke-[2.2]" />
             </button>
@@ -113,8 +119,9 @@ export const PinKeypad: React.FC<PinKeypadProps> = ({
 
         <button
           type="button"
+          disabled={disabled}
           onClick={() => handleDigit('0')}
-          className="w-17 h-17 sm:w-19 sm:h-19 mx-auto rounded-full bg-slate-800/70 hover:bg-slate-700/80 active:bg-slate-600/90 active:scale-95 border border-slate-700/70 text-slate-100 shadow-md backdrop-blur-md flex flex-col items-center justify-center transition-all cursor-pointer select-none group"
+          className="w-17 h-17 sm:w-19 sm:h-19 mx-auto rounded-full bg-slate-800/70 hover:bg-slate-700/80 active:bg-slate-600/90 active:scale-95 border border-slate-700/70 text-slate-100 shadow-md backdrop-blur-md flex flex-col items-center justify-center transition-all cursor-pointer select-none group disabled:opacity-50 disabled:cursor-not-allowed"
         >
           <span className="text-xl sm:text-2xl font-bold tracking-tight leading-none text-white group-hover:text-emerald-300 transition-colors">
             0
@@ -128,9 +135,9 @@ export const PinKeypad: React.FC<PinKeypadProps> = ({
           type="button"
           onClick={handleDelete}
           aria-label={lang === 'ar' ? 'حذف' : 'Delete'}
-          disabled={pin.length === 0}
+          disabled={disabled || pin.length === 0}
           className={`w-17 h-17 sm:w-19 sm:h-19 mx-auto rounded-full flex items-center justify-center active:scale-95 transition-all select-none ${
-            pin.length > 0
+            !disabled && pin.length > 0
               ? 'text-slate-300 hover:text-white hover:bg-slate-800/50 cursor-pointer active:bg-slate-700/60'
               : 'text-slate-600/40 cursor-not-allowed'
           }`}

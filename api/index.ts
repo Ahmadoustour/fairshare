@@ -18223,6 +18223,7 @@ app.post(['/api/auth/delete-account/request-otp', '/auth/delete-account/request-
 // DELETE ACCOUNT FROM SERVER (Requires Auth + Ownership + Step-Up + Password + Email OTP)
 app.post(['/api/auth/delete-account', '/auth/delete-account'], async (req, res) => {
   const acquiredDelLocks: string[] = [];
+  const delAccountCloudLockHandle: CloudflareTxLockHandle = { lockKeys: [] };
   try {
     const isAr = (req.body?.lang || req.query?.lang || req.headers['x-lang'] || req.headers['accept-language'] || '').toString().toLowerCase().startsWith('en') ? false : true;
     const { userId, email, username, password, otp, secureDelete, totpCode } = req.body || {};
@@ -18298,6 +18299,13 @@ app.post(['/api/auth/delete-account', '/auth/delete-account'], async (req, res) 
     const delLockKey = targetUid || targetUname || targetUemail;
     if (delLockKey) {
       if (activeAccountDeletionLocks.has(delLockKey)) {
+        return res.status(409).json({
+          success: false,
+          inProgress: true,
+          error: isAr ? 'عملية حذف الحساب قيد التنفيذ حالياً، يرجى الانتظار.' : 'Account deletion is already in progress.',
+        });
+      }
+      if (!(await acquireCloudflareTxLocks([`del_acct_${delLockKey}`], { action: 'DELETE_ACCOUNT' }, delAccountCloudLockHandle))) {
         return res.status(409).json({
           success: false,
           inProgress: true,
@@ -19228,6 +19236,7 @@ app.post(['/api/auth/delete-account', '/auth/delete-account'], async (req, res) 
   } catch (err: any) {
     return res.status(500).json({ success: false, error: getSafeServerErrorMessage(err, 'خطأ في السيرفر') });
   } finally {
+    await releaseCloudflareTxLocks(delAccountCloudLockHandle);
     for (const lk of acquiredDelLocks) {
       activeAccountDeletionLocks.delete(lk);
     }
@@ -23192,7 +23201,23 @@ app.post(['/api/friends/send-request', '/friends/send-request', '/api/friends/re
     }
     if (!enforceSensitiveActionFreeze(req, res, auth.authUser, isAr)) return;
 
-    return await withUserLocks([String(senderUserId || ''), cleanSender, cleanTarget].filter(Boolean), async () => {
+    const freqCloudLockHandle: CloudflareTxLockHandle = { lockKeys: [] };
+    let freqCloudLockAcquired = false;
+    try {
+    return await withExpandedUserLocks([String(senderUserId || ''), cleanSender, cleanTarget].filter(Boolean), async () => {
+    if (!freqCloudLockAcquired) {
+      const freqPairKey = [cleanSender, cleanTarget].filter(Boolean).sort().join('::');
+      if (freqPairKey) {
+        if (!(await acquireCloudflareTxLocks([`freq_${freqPairKey}`], { action: 'FRIEND_SEND_REQUEST' }, freqCloudLockHandle))) {
+          return res.status(409).json({
+            success: false,
+            conflict: true,
+            error: isAr ? 'جاري معالجة طلب الصداقة حالياً، يرجى الانتظار.' : 'Friend request is already being processed, please wait.',
+          });
+        }
+      }
+      freqCloudLockAcquired = true;
+    }
     await getUsersByKeys([String(senderUserId || ''), cleanSender, cleanTarget].filter(Boolean));
     const allUsers = getUsers();
     const senderObj = allUsers.find(u => (senderUserId && u.id === senderUserId) || (cleanSender && u.username.toLowerCase() === cleanSender));
@@ -23635,6 +23660,9 @@ app.post(['/api/friends/send-request', '/friends/send-request', '/api/friends/re
       request: toPublicFriendRequest(newRequest),
     });
     });
+    } finally {
+      await releaseCloudflareTxLocks(freqCloudLockHandle);
+    }
   } catch (err: any) {
     return res.status(500).json({ success: false, error: getSafeServerErrorMessage(err, 'Error sending friend request') });
   }
@@ -23857,7 +23885,20 @@ app.post(['/api/friends/respond', '/friends/respond'], async (req, res) => {
       ].filter(Boolean))
     );
 
-    return await withUserLocks(pairLockKeys, async () => {
+    const fRespCloudHandle: CloudflareTxLockHandle = { lockKeys: [] };
+    let fRespCloudAcquired = false;
+    try {
+    return await withExpandedUserLocks(pairLockKeys, async () => {
+    if (!fRespCloudAcquired) {
+      if (!(await acquireCloudflareTxLocks([`fresp_${String(requestId).trim()}`], { action: 'FRIEND_RESPOND' }, fRespCloudHandle))) {
+        return res.status(409).json({
+          success: false,
+          conflict: true,
+          error: isAr ? 'طلب الصداقة قيد المعالجة حالياً في طلب متزامن آخر' : 'Friend request response is already in progress',
+        });
+      }
+      fRespCloudAcquired = true;
+    }
     const requests = await getUserFriendRequests(pairLockKeys);
     const reqItem = requests.find((r) => r.id === requestId) || initialReqItem;
 
@@ -24106,6 +24147,9 @@ app.post(['/api/friends/respond', '/friends/respond'], async (req, res) => {
       });
     }
     });
+    } finally {
+      await releaseCloudflareTxLocks(fRespCloudHandle);
+    }
   } catch (err: any) {
     return res.status(500).json({ success: false, error: getSafeServerErrorMessage(err, 'Error responding to friend request') });
   }
@@ -24114,6 +24158,7 @@ app.post(['/api/friends/respond', '/friends/respond'], async (req, res) => {
 // MUTUAL FRIEND REMOVAL (Requires 0.00 balances & 0 pending across all accounts of both peers; keeps immutable locked history)
 app.post(['/api/friends/remove', '/friends/remove', '/api/friends/unfriend', '/friends/unfriend'], async (req, res) => {
   let acquiredPairLock = '';
+  const unfriendCloudHandle: CloudflareTxLockHandle = { lockKeys: [] };
   try {
     const auth = await requireAuth(req, res);
     if (!auth) return;
@@ -24183,7 +24228,18 @@ app.post(['/api/friends/remove', '/friends/remove', '/api/friends/unfriend', '/f
       ...(pairLockKey ? [`unfriend_pair_${pairLockKey}`] : []),
       ...bilateralUserKeys,
     ]);
-    return await withUserLocks(unfriendLockKeys, async () => {
+    let unfriendCloudAcquired = false;
+    return await withExpandedUserLocks(unfriendLockKeys, async () => {
+    if (pairLockKey && !unfriendCloudAcquired) {
+      if (!(await acquireCloudflareTxLocks([`unfriend_${pairLockKey}`], { action: 'UNFRIEND' }, unfriendCloudHandle))) {
+        return res.status(409).json({
+          success: false,
+          inProgress: true,
+          error: isAr ? 'جاري تنفيذ إلغاء الصداقة، يرجى الانتظار.' : 'Unfriend operation is already in progress.',
+        });
+      }
+      unfriendCloudAcquired = true;
+    }
     const ledgers = await getUserLedgers(bilateralUserKeys, { forceRefresh: true, requireCloud: true });
 
     const clearance = inspectPairFinancialClearanceServer(ledgers, users, actorUser, peerUser, effActorUser, effPeerUser);
@@ -24350,6 +24406,7 @@ app.post(['/api/friends/remove', '/friends/remove', '/api/friends/unfriend', '/f
   } catch (err: any) {
     return res.status(500).json({ success: false, error: getSafeServerErrorMessage(err, 'خطأ في حذف الصديق') });
   } finally {
+    await releaseCloudflareTxLocks(unfriendCloudHandle);
     if (acquiredPairLock) activeUnfriendLocks.delete(acquiredPairLock);
   }
 });
@@ -24859,7 +24916,23 @@ app.post(['/api/transactions/create-online', '/transactions/create-online'], asy
     const createLockKeys = Array.from(
       new Set([String(senderUserId || ''), cleanSenderUser, cleanTargetUser].filter(Boolean))
     );
-    return await withUserLocks(createLockKeys, async () => {
+    const createCloudLockTargets = transaction?.id
+      ? expandTxLockAliases(String(transaction.id))
+      : (scopedIdempotencyKey ? [scopedIdempotencyKey] : []);
+    const createCloudLockHandle: CloudflareTxLockHandle = { lockKeys: [] };
+    let createCloudLockAcquired = false;
+    try {
+    return await withExpandedUserLocks(createLockKeys, async () => {
+    if (createCloudLockTargets.length > 0 && !createCloudLockAcquired) {
+      if (!(await acquireCloudflareTxLocks(createCloudLockTargets, { action: 'CREATE_ONLINE' }, createCloudLockHandle))) {
+        return res.status(409).json({
+          success: false,
+          conflict: true,
+          error: 'طلب إنشاء معاملة متزامن قيد المعالجة بالفعل (409 Conflict)',
+        });
+      }
+      createCloudLockAcquired = true;
+    }
     await getUsersByKeys(createLockKeys);
     const hydratedUsers = getUsers();
     const targetUserPreview = hydratedUsers.find((u) => sanitizeUsername(u.username) === cleanTargetUser);
@@ -26347,6 +26420,9 @@ app.post(['/api/transactions/create-online', '/transactions/create-online'], asy
 
     return res.json(responsePayload);
     });
+    } finally {
+      await releaseCloudflareTxLocks(createCloudLockHandle);
+    }
   } catch (err: any) {
     const status = err?.statusCode || 500;
     return res.status(status).json({
@@ -26574,23 +26650,38 @@ app.post(['/api/transactions/respond-online', '/transactions/respond-online', '/
       const inspection = inspectTargetLedgersForRespond(targetLedgers);
       const { confirmedCopy, closedRejCanCopy, primaryFound } = inspection;
 
+      if (expectedTxVersion !== undefined) {
+        const versionCandidate = findBestActorCopyForConflict(
+          targetLedgers,
+          confirmedCopy || closedRejCanCopy || primaryFound
+        );
+        const stateRef = confirmedCopy || closedRejCanCopy || primaryFound;
+        if (
+          (versionCandidate && getTxVersionServer(versionCandidate) !== expectedTxVersion) ||
+          (stateRef && getTxVersionServer(stateRef) !== expectedTxVersion)
+        ) {
+          return {
+            inspection,
+            errorResponse: {
+              status: 409,
+              body: buildTxConflictPayloadServer(
+                targetLedgers,
+                versionCandidate || stateRef,
+                responderUser || senderUser,
+                'تعارض في إصدار المعاملة: تم تحديث المعاملة مسبقاً من طرف آخر (409 Conflict)'
+              ),
+            },
+          };
+        }
+      }
+
       if (confirmedCopy) {
         const txSenderNorm = sanitizeUsername(confirmedCopy.senderUsername || '');
         const isActualSender = !txSenderNorm || txSenderNorm === cleanResponder;
-        const cleanReason = typeof reason === 'string' ? reason.trim() : '';
-        const cleanReasonLow = cleanReason.toLowerCase();
-        const isDefaultCancelReason =
-          !cleanReason ||
-          cleanReason === 'ملغاة بواسطة صاحب المعاملة' ||
-          cleanReasonLow === 'cancelled by sender' ||
-          cleanReasonLow === 'canceled by sender' ||
-          cleanReasonLow === 'cancelled by transaction owner' ||
-          cleanReasonLow === 'canceled by transaction owner';
         const isSenderWithdrawCancel =
           actionType === 'CANCEL' &&
           cleanSender === cleanResponder &&
-          isActualSender &&
-          isDefaultCancelReason;
+          isActualSender;
         const isImmutabilityProbe =
           !isSenderWithdrawCancel && (
             actionType === 'CANCEL' ||
@@ -28486,17 +28577,21 @@ app.post(['/api/transactions/extend-debt', '/transactions/extend-debt'], async (
     }
     for (const a of extTxAliases) activeResolvingTransactions.add(a);
     const extCloudLockHandle: CloudflareTxLockHandle = { lockKeys: [] };
+    let extCloudLockAcquired = false;
     try {
-    if (!(await acquireCloudflareTxLocks(extTxAliases, { action: 'EXTEND_DEBT' }, extCloudLockHandle))) {
-      return res.status(409).json({
-        success: false,
-        conflict: true,
-        error: isAr
-          ? 'تعارض لحظي: المعاملة قيد التمديد في طلب متزامن آخر (409 Conflict)'
-          : 'Concurrent conflict: transaction extension is already in progress',
-      });
-    }
     return await withExpandedUserLocks([cleanActor, cleanCounter, ...extTxAliases].filter(Boolean), async ({ requestRelock }) => {
+    if (!extCloudLockAcquired) {
+      if (!(await acquireCloudflareTxLocks(extTxAliases, { action: 'EXTEND_DEBT' }, extCloudLockHandle))) {
+        return res.status(409).json({
+          success: false,
+          conflict: true,
+          error: isAr
+            ? 'تعارض لحظي: المعاملة قيد التمديد في طلب متزامن آخر (409 Conflict)'
+            : 'Concurrent conflict: transaction extension is already in progress',
+        });
+      }
+      extCloudLockAcquired = true;
+    }
     const extLoadKeys = [cleanActor, cleanCounter, auth.authUser.id].filter(Boolean);
     await getUsersByKeys(extLoadKeys);
     const ledgers = await loadLedgersByTxOrUserKeys(cleanTxId, extLoadKeys);
@@ -28705,17 +28800,25 @@ app.post(['/api/transactions/extend-debt', '/transactions/extend-debt'], async (
     }
 
     if (actionType === 'REQUEST' && sharedPendingExt?.status === 'PENDING') {
-      return res.status(409).json({
-        success: false,
-        error: 'يوجد طلب تمديد قيد الانتظار بالفعل لهذه المعاملة، يرجى انتظار رد الطرف الآخر',
-      });
+      return res.status(409).json(
+        buildTxConflictPayloadServer(
+          ledgers,
+          actorTxCopy || matchedTargetTx,
+          extActorUser || auth.authUser,
+          'يوجد طلب تمديد قيد الانتظار بالفعل لهذه المعاملة، يرجى انتظار رد الطرف الآخر'
+        )
+      );
     }
     // Invariant 11.5: Duplicate Pending Request Shield
     if (actionType === 'DIRECT_EXTEND' && sharedPendingExt?.status === 'PENDING') {
-      return res.status(409).json({
-        success: false,
-        error: 'لا يمكن إجراء تمديد مباشر بينما يوجد طلب تمديد معلق، يرجى البت في الطلب أولاً',
-      });
+      return res.status(409).json(
+        buildTxConflictPayloadServer(
+          ledgers,
+          actorTxCopy || matchedTargetTx,
+          extActorUser || auth.authUser,
+          'لا يمكن إجراء تمديد مباشر بينما يوجد طلب تمديد معلق، يرجى البت في الطلب أولاً'
+        )
+      );
     }
 
     if ((actionType === 'ACCEPT' || actionType === 'REJECT' || actionType === 'CANCEL') && (!sharedPendingExt || sharedPendingExt.status !== 'PENDING')) {
@@ -29156,7 +29259,33 @@ app.post('/api/transactions/send-debt-reminder', async (req, res) => {
 
     const cleanTxId = transactionId ? String(transactionId).trim() : '';
     const cleanOrigTxId = originalTxId ? String(originalTxId).trim() : '';
-    return await withUserLocks([cleanSender, cleanTarget, cleanTxId, cleanOrigTxId].filter(Boolean), async () => {
+    const rawRemIdemp = String(req.body?.idempotencyKey || req.headers['x-idempotency-key'] || '').trim().slice(0, 128);
+    const scopedRemIdemKey = rawRemIdemp ? `${String(auth.authUser.id || cleanSender).toLowerCase()}:rem:${cleanTxId || cleanTarget}:${rawRemIdemp}` : '';
+    if (scopedRemIdemKey) {
+      const cachedRem = idempotencyCache.get(scopedRemIdemKey);
+      if (cachedRem && Date.now() - cachedRem.createdAt < 24 * 60 * 60 * 1000) {
+        return res.status(cachedRem.status).json({ ...cachedRem.body, isIdempotentReplay: true });
+      }
+    }
+    const remCloudLockHandle: CloudflareTxLockHandle = { lockKeys: [] };
+    let remCloudLockAcquired = false;
+    const remCloudLockTargets = cleanTxId
+      ? expandTxLockAliases(cleanTxId)
+      : (cleanOrigTxId ? expandTxLockAliases(cleanOrigTxId) : [`rem_${[cleanSender, cleanTarget].filter(Boolean).sort().join('::')}`]);
+    try {
+    return await withExpandedUserLocks([cleanSender, cleanTarget, cleanTxId, cleanOrigTxId].filter(Boolean), async () => {
+    if (remCloudLockTargets.length > 0 && !remCloudLockAcquired) {
+      if (!(await acquireCloudflareTxLocks(remCloudLockTargets, { action: 'SEND_DEBT_REMINDER' }, remCloudLockHandle))) {
+        return res.status(409).json({
+          success: false,
+          conflict: true,
+          error: isAr
+            ? 'تعارض لحظي: هناك تذكير قيد الإرسال لهذه المعاملة بالفعل (409 Conflict)'
+            : 'Concurrent conflict: debt reminder is already being processed',
+        });
+      }
+      remCloudLockAcquired = true;
+    }
     await getUsersByKeys([cleanSender, cleanTarget].filter(Boolean));
     const users = getUsers();
     const senderUserObj = users.find((u) => sanitizeUsername(u.username) === cleanSender || u.id.toLowerCase() === cleanSender);
@@ -29178,6 +29307,13 @@ app.post('/api/transactions/send-debt-reminder', async (req, res) => {
     if (cleanOrigTxId && cleanOrigTxId !== cleanTxId) {
       const extraOrig = await loadLedgersByTxOrUserKeys(cleanOrigTxId, remLedgerUserKeys);
       Object.assign(scopedLedgers, extraOrig);
+    }
+    if (scopedRemIdemKey) {
+      const persistedRemHit = findPersistedLedgerIdempotencyOp(scopedLedgers, scopedRemIdemKey);
+      if (persistedRemHit) {
+        idempotencyCache.set(scopedRemIdemKey, { status: persistedRemHit.status, body: persistedRemHit.body, createdAt: Date.now() });
+        return res.status(persistedRemHit.status).json({ ...persistedRemHit.body, isIdempotentReplay: true });
+      }
     }
     const beforeSnap = snapshotLedgerEntries(scopedLedgers);
 
@@ -29333,6 +29469,19 @@ app.post('/api/transactions/send-debt-reminder', async (req, res) => {
         error: 'لا يمكن إرسال تذكير سداد لمعاملة غير مؤكدة أو مرفوضة بالسجل المالي',
       });
     }
+    const remExpectedVer = parseExpectedTxVersionServer(req);
+    if (remExpectedVer !== undefined && getTxVersionServer(authRemTx) !== remExpectedVer) {
+      return res.status(409).json(
+        buildTxConflictPayloadServer(
+          scopedLedgers,
+          authRemTx,
+          senderUserObj || auth.authUser,
+          isAr
+            ? 'تعارض في إصدار المعاملة: تم تحديث المعاملة مسبقاً من طرف آخر (409 Conflict)'
+            : 'Transaction version conflict: transaction was updated by another party'
+        )
+      );
+    }
 
     // Verify caller (cleanSender) is actually the CREDITOR on this open debt
     const isDatedReqRem = Boolean(authRemTx.isRequestCashflow && authRemTx.dueDate);
@@ -29404,6 +29553,11 @@ app.post('/api/transactions/send-debt-reminder', async (req, res) => {
 
     // Update reminder timestamp & count across all matching ledgers
     const effectiveRemTxId = String(authRemTx.id || cleanTxId);
+    const remResponsePayload = {
+      success: true,
+      emailSent: false,
+      message: `تم إرسال التنبيه المهني بنجاح إلى @${resolvedCleanTarget}`,
+    };
     {
       const nowIso = new Date().toISOString();
       const nextCount = maxReminderCount + 1;
@@ -29423,12 +29577,14 @@ app.post('/api/transactions/send-debt-reminder', async (req, res) => {
           }
         }
       }
-      if (mod && beforeSnap) {
+      if (scopedRemIdemKey) {
+        recordPersistedLedgerIdempotencyOp(scopedLedgers, scopedRemIdemKey, 200, remResponsePayload, undefined, senderRemKeySet);
+      }
+      if ((mod || scopedRemIdemKey) && beforeSnap) {
         await saveChangedLedgerKeys(scopedLedgers, beforeSnap);
       }
     }
 
-    const emailSent = false;
     const remAmt = Math.abs(Number(authRemTx.remainingAmount ?? authRemTx.originalAmount ?? 0));
     const remCurr = String(authRemTx.originalCurrency || 'USD').toUpperCase();
     const safeCustomMsg = customMessage ? sanitizeSafeText(String(customMessage)) : undefined;
@@ -29447,12 +29603,14 @@ app.post('/api/transactions/send-debt-reminder', async (req, res) => {
       },
     });
 
-    return res.json({
-      success: true,
-      emailSent,
-      message: `تم إرسال التنبيه المهني بنجاح إلى @${resolvedCleanTarget}`,
+    if (scopedRemIdemKey) {
+      idempotencyCache.set(scopedRemIdemKey, { status: 200, body: remResponsePayload, createdAt: Date.now() });
+    }
+    return res.json(remResponsePayload);
     });
-    });
+    } finally {
+      await releaseCloudflareTxLocks(remCloudLockHandle);
+    }
   } catch (err: any) {
     const status = err?.statusCode || 500;
     return res.status(status).json({
@@ -29496,6 +29654,15 @@ app.post('/api/transactions/edit-pending', async (req, res) => {
       }
     }
 
+    const rawEditPendIdemp = String(req.body?.idempotencyKey || req.headers['x-idempotency-key'] || '').trim().slice(0, 128);
+    const scopedEditPendKey = rawEditPendIdemp ? `${String(auth.authUser.id || cleanSender).toLowerCase()}:edit_pend:${cleanTxId}:${rawEditPendIdemp}` : '';
+    if (scopedEditPendKey) {
+      const cachedEditPend = idempotencyCache.get(scopedEditPendKey);
+      if (cachedEditPend && Date.now() - cachedEditPend.createdAt < 24 * 60 * 60 * 1000) {
+        return res.status(cachedEditPend.status).json({ ...cachedEditPend.body, isIdempotentReplay: true });
+      }
+    }
+
     const pendTxAliases = expandTxLockAliases(cleanTxId);
 
     // 1. In-flight Concurrent Edit vs Settle Race Protection:
@@ -29510,29 +29677,11 @@ app.post('/api/transactions/edit-pending', async (req, res) => {
     // Acquire editing lock immediately across all aliases to guard against simultaneous settlement race
     for (const a of pendTxAliases) activeEditingTransactions.add(a);
     const pendCloudLockHandle: CloudflareTxLockHandle = { lockKeys: [] };
+    let pendCloudLockAcquired = false;
+    let pendYieldDone = false;
     let didCommitPendingEdit = false;
 
     try {
-      // Cross-Serverless Distributed Cloud Lock (Cloudflare D1/KV when configured)
-      if (!(await acquireCloudflareTxLocks(pendTxAliases, { editor: cleanSender, action: 'EDIT' }, pendCloudLockHandle))) {
-        return res.status(409).json({
-          success: false,
-          conflict: true,
-          error: 'تعارض لحظي: المعاملة قيد البت أو التصفية من الطرف المقابل في هذه اللحظة (409 Conflict: Simultaneous Edit vs Settle Race Detected)',
-        });
-      }
-
-      // Yield to event loop slightly so parallel concurrent requests detect the active lock
-      await new Promise((resolve) => setTimeout(resolve, 50));
-
-      if (pendTxAliases.some((a) => activeResolvingTransactions.has(a))) {
-        return res.status(409).json({
-          success: false,
-          conflict: true,
-          error: 'تعارض لحظي: المعاملة قيد البت أو التصفية من الطرف المقابل في هذه اللحظة (409 Conflict: Simultaneous Edit vs Settle Race Detected)',
-        });
-      }
-
       const hintTargetPend = req.body?.targetUsername ? sanitizeUsername(req.body.targetUsername) : '';
       const initialPendLockKeys = [
         cleanSender,
@@ -29542,7 +29691,39 @@ app.post('/api/transactions/edit-pending', async (req, res) => {
       ].filter(Boolean);
 
       return await withExpandedUserLocks(initialPendLockKeys, async ({ requestRelock }) => {
+      // Cross-Serverless Distributed Cloud Lock (Cloudflare D1/KV when configured)
+      if (!pendCloudLockAcquired) {
+        if (!(await acquireCloudflareTxLocks(pendTxAliases, { editor: cleanSender, action: 'EDIT' }, pendCloudLockHandle))) {
+          return res.status(409).json({
+            success: false,
+            conflict: true,
+            error: 'تعارض لحظي: المعاملة قيد البت أو التصفية من الطرف المقابل في هذه اللحظة (409 Conflict: Simultaneous Edit vs Settle Race Detected)',
+          });
+        }
+        pendCloudLockAcquired = true;
+      }
+
+      // Yield to event loop slightly so parallel concurrent requests detect the active lock
+      if (!pendYieldDone) {
+        pendYieldDone = true;
+        await new Promise((resolve) => setTimeout(resolve, 50));
+      }
+
+      if (pendTxAliases.some((a) => activeResolvingTransactions.has(a))) {
+        return res.status(409).json({
+          success: false,
+          conflict: true,
+          error: 'تعارض لحظي: المعاملة قيد البت أو التصفية من الطرف المقابل في هذه اللحظة (409 Conflict: Simultaneous Edit vs Settle Race Detected)',
+        });
+      }
       const ledgers = await loadLedgersByTxOrUserKeys(cleanTxId, [cleanSender, hintTargetPend, req.body?.accountId ? String(req.body.accountId) : ''].filter(Boolean));
+      if (scopedEditPendKey) {
+        const persistedEditPend = findPersistedLedgerIdempotencyOp(ledgers, scopedEditPendKey);
+        if (persistedEditPend) {
+          idempotencyCache.set(scopedEditPendKey, { status: persistedEditPend.status, body: persistedEditPend.body, createdAt: Date.now() });
+          return res.status(persistedEditPend.status).json({ ...persistedEditPend.body, isIdempotentReplay: true });
+        }
+      }
       const beforeSnap = snapshotLedgerEntries(ledgers);
       let targetTx: any = null;
       let targetLedgerKey: string | undefined;
@@ -29631,7 +29812,8 @@ app.post('/api/transactions/edit-pending', async (req, res) => {
 
       // Only allow editing if state is PENDING_APPROVAL
       if (targetTx.status !== 'PENDING_APPROVAL' || targetTx.isImmutable) {
-        return res.status(409).json(
+        const editStatus = editPendExpectedVer !== undefined ? 409 : 400;
+        return res.status(editStatus).json(
           buildTxConflictPayloadServer(
             ledgers,
             targetTx,
@@ -30076,6 +30258,18 @@ app.post('/api/transactions/edit-pending', async (req, res) => {
         }
       }
 
+      const editPendResponsePayload = {
+        success: true,
+        updatedCount,
+        transaction: updatedActorPendTx || targetTx,
+        newAmount: newAmount !== undefined ? Number(newAmount) : targetTx.originalAmount,
+        currency: targetCurr,
+        ...(typeof prepaidNextWalletCash === 'number' ? { walletCash: prepaidNextWalletCash } : {}),
+        message: 'تم تعديل المعاملة المعلقة بنجاح وتحديث السجلات لكلا الطرفين ✓',
+      };
+      if (scopedEditPendKey) {
+        recordPersistedLedgerIdempotencyOp(ledgers, scopedEditPendKey, 200, editPendResponsePayload);
+      }
       try {
         await saveChangedLedgerKeys(ledgers, beforeSnap);
       } catch (editLedgerSaveErr) {
@@ -30112,15 +30306,10 @@ app.post('/api/transactions/edit-pending', async (req, res) => {
       } catch {}
 
       didCommitPendingEdit = true;
-      return res.json({
-        success: true,
-        updatedCount,
-        transaction: updatedActorPendTx || targetTx,
-        newAmount: newAmount !== undefined ? Number(newAmount) : targetTx.originalAmount,
-        currency: targetCurr,
-        ...(typeof prepaidNextWalletCash === 'number' ? { walletCash: prepaidNextWalletCash } : {}),
-        message: 'تم تعديل المعاملة المعلقة بنجاح وتحديث السجلات لكلا الطرفين ✓',
-      });
+      if (scopedEditPendKey) {
+        idempotencyCache.set(scopedEditPendKey, { status: 200, body: editPendResponsePayload, createdAt: Date.now() });
+      }
+      return res.json(editPendResponsePayload);
       });
     } finally {
       await releaseCloudflareTxLocks(pendCloudLockHandle);
@@ -31367,6 +31556,14 @@ app.post('/api/transactions/settle-direct', async (req, res) => {
     if (!(await requireStepUpIfConfigured(req, res, auth.authUser, 'SETTLE_DEBT', isSubAccSettleTarget ? { targetAccountId: cleanAccId } : { forcePrimary: true }))) return;
 
     const txIds = Array.from(new Set(rawItems.map((it) => String(it.transactionId).trim())));
+    const rawSettleDirIdemp = String(req.body?.idempotencyKey || clientRepaymentId || req.headers['x-idempotency-key'] || '').trim().slice(0, 128);
+    const scopedSettleDirKey = rawSettleDirIdemp ? `${String(auth.authUser.id || cleanUid).toLowerCase()}:settle_dir:${txIds.join(',')}:${rawSettleDirIdemp}` : '';
+    if (scopedSettleDirKey) {
+      const cachedSettleDir = idempotencyCache.get(scopedSettleDirKey);
+      if (cachedSettleDir && Date.now() - cachedSettleDir.createdAt < 24 * 60 * 60 * 1000) {
+        return res.status(cachedSettleDir.status).json({ ...cachedSettleDir.body, isIdempotentReplay: true });
+      }
+    }
     const settleDirAliases = Array.from(new Set(txIds.flatMap((id) => expandTxLockAliases(id))));
     if (hasAnyActiveTxAlias(settleDirAliases)) {
       return res.status(409).json({
@@ -31379,17 +31576,21 @@ app.post('/api/transactions/settle-direct', async (req, res) => {
     }
     for (const a of settleDirAliases) activeResolvingTransactions.add(a);
     const settleDirCloudLockHandle: CloudflareTxLockHandle = { lockKeys: [] };
+    let settleDirCloudLockAcquired = false;
     try {
-    if (!(await acquireCloudflareTxLocks(settleDirAliases, { action: 'SETTLE_DIRECT' }, settleDirCloudLockHandle))) {
-      return res.status(409).json({
-        success: false,
-        conflict: true,
-        error: isArSettle
-          ? 'تعارض لحظي: المعاملة قيد السداد في طلب متزامن آخر (409 Conflict)'
-          : 'Concurrent conflict: transaction settlement is already in progress',
-      });
-    }
-    return await withUserLocks([cleanUid, cleanUsername, cleanAccId, ...settleDirAliases].filter(Boolean), async () => {
+    return await withExpandedUserLocks([cleanUid, cleanUsername, cleanAccId, ...settleDirAliases].filter(Boolean), async () => {
+      if (!settleDirCloudLockAcquired) {
+        if (!(await acquireCloudflareTxLocks(settleDirAliases, { action: 'SETTLE_DIRECT' }, settleDirCloudLockHandle))) {
+          return res.status(409).json({
+            success: false,
+            conflict: true,
+            error: isArSettle
+              ? 'تعارض لحظي: المعاملة قيد السداد في طلب متزامن آخر (409 Conflict)'
+              : 'Concurrent conflict: transaction settlement is already in progress',
+          });
+        }
+        settleDirCloudLockAcquired = true;
+      }
       await getUsersByKeys([cleanUid, cleanUsername, cleanAccId, String(auth.authUser.id || '')].filter(Boolean));
       const users = getUsers();
       const callerUser = users.find(
@@ -31401,6 +31602,13 @@ app.post('/api/transactions/settle-direct', async (req, res) => {
       const callerMode = mode === 'LOCAL' ? 'LOCAL' : 'ONLINE';
 
       const ledgers = await getUserLedgers([effectiveUserId, cleanUid, cleanUsername, cleanAccId, ...txIds].filter(Boolean));
+      if (scopedSettleDirKey) {
+        const persistedSettleDir = findPersistedLedgerIdempotencyOp(ledgers, scopedSettleDirKey);
+        if (persistedSettleDir) {
+          idempotencyCache.set(scopedSettleDirKey, { status: persistedSettleDir.status, body: persistedSettleDir.body, createdAt: Date.now() });
+          return res.status(persistedSettleDir.status).json({ ...persistedSettleDir.body, isIdempotentReplay: true });
+        }
+      }
       const beforeSnap = snapshotLedgerEntries(ledgers);
 
       const settleSubLockObj = isSubAccSettleTarget ? await resolveOwnedSubAccountLockTargetServer(req, auth.authUser, cleanAccId) : null;
@@ -31647,13 +31855,20 @@ app.post('/api/transactions/settle-direct', async (req, res) => {
         await saveUserRecord(callerUser);
       }
 
-      await saveChangedLedgerKeys(ledgers, beforeSnap);
-
-      return res.json({
+      const settleDirResponsePayload = {
         success: true,
         settledCount,
         walletCash: runningCash,
-      });
+      };
+      if (scopedSettleDirKey) {
+        recordPersistedLedgerIdempotencyOp(ledgers, scopedSettleDirKey, 200, settleDirResponsePayload, scopeEntries.map(([, e]) => e));
+      }
+      await saveChangedLedgerKeys(ledgers, beforeSnap);
+      if (scopedSettleDirKey) {
+        idempotencyCache.set(scopedSettleDirKey, { status: 200, body: settleDirResponsePayload, createdAt: Date.now() });
+      }
+
+      return res.json(settleDirResponsePayload);
     });
     } finally {
       await releaseCloudflareTxLocks(settleDirCloudLockHandle);
@@ -31707,8 +31922,17 @@ app.post(['/api/transactions/delete-direct', '/api/transactions/delete'], async 
     if (!enforceSensitiveActionFreeze(req, res, auth.authUser, isAr)) return;
     if (!(await requireStepUpIfConfigured(req, res, auth.authUser, 'DELETE_TRANSACTION', isSubAccDelTarget ? { targetAccountId: cleanAccId } : { forcePrimary: true }))) return;
 
-    const delTxAliases = expandTxLockAliases(cleanTxId);
-    if (hasAnyActiveTxAlias(delTxAliases)) {
+    const rawDelDirIdemp = String(req.body?.idempotencyKey || req.headers['x-idempotency-key'] || '').trim().slice(0, 128);
+    const scopedDelDirKey = rawDelDirIdemp ? `${String(auth.authUser.id || cleanUid).toLowerCase()}:del_dir:${cleanTxId}:${rawDelDirIdemp}` : '';
+    if (scopedDelDirKey) {
+      const cachedDelDir = idempotencyCache.get(scopedDelDirKey);
+      if (cachedDelDir && Date.now() - cachedDelDir.createdAt < 24 * 60 * 60 * 1000) {
+        return res.status(cachedDelDir.status).json({ ...cachedDelDir.body, isIdempotentReplay: true });
+      }
+    }
+
+    const delDirectTxAliases = expandTxLockAliases(cleanTxId);
+    if (hasAnyActiveTxAlias(delDirectTxAliases)) {
       return res.status(409).json({
         success: false,
         conflict: true,
@@ -31717,21 +31941,32 @@ app.post(['/api/transactions/delete-direct', '/api/transactions/delete'], async 
           : 'Concurrent conflict: an operation is already in progress on this transaction',
       });
     }
-    for (const a of delTxAliases) activeResolvingTransactions.add(a);
+    for (const a of delDirectTxAliases) activeResolvingTransactions.add(a);
     const delCloudLockHandle: CloudflareTxLockHandle = { lockKeys: [] };
+    let delCloudLockAcquired = false;
     try {
-    if (!(await acquireCloudflareTxLocks(delTxAliases, { action: 'DELETE_DIRECT' }, delCloudLockHandle))) {
-      return res.status(409).json({
-        success: false,
-        conflict: true,
-        error: isAr
-          ? 'تعارض لحظي: المعاملة قيد المعالجة في طلب متزامن آخر (409 Conflict)'
-          : 'Concurrent conflict: transaction operation is already in progress',
-      });
+    const delLockKeys = [cleanUid, cleanUsername, cleanAccId, ...delDirectTxAliases].filter(Boolean);
+    return await withExpandedUserLocks(delLockKeys, async () => {
+    if (!delCloudLockAcquired) {
+      if (!(await acquireCloudflareTxLocks(delDirectTxAliases, { action: 'DELETE_DIRECT' }, delCloudLockHandle))) {
+        return res.status(409).json({
+          success: false,
+          conflict: true,
+          error: isAr
+            ? 'تعارض لحظي: المعاملة قيد المعالجة في طلب متزامن آخر (409 Conflict)'
+            : 'Concurrent conflict: transaction operation is already in progress',
+        });
+      }
+      delCloudLockAcquired = true;
     }
-    const delLockKeys = [cleanUid, cleanUsername, cleanAccId, ...delTxAliases].filter(Boolean);
-    return await withUserLocks(delLockKeys, async () => {
     const ledgers = await loadLedgersByTxOrUserKeys(cleanTxId, [cleanUid, cleanUsername, cleanAccId].filter(Boolean));
+    if (scopedDelDirKey) {
+      const persistedDelDir = findPersistedLedgerIdempotencyOp(ledgers, scopedDelDirKey);
+      if (persistedDelDir) {
+        idempotencyCache.set(scopedDelDirKey, { status: persistedDelDir.status, body: persistedDelDir.body, createdAt: Date.now() });
+        return res.status(persistedDelDir.status).json({ ...persistedDelDir.body, isIdempotentReplay: true });
+      }
+    }
     const beforeSnap = snapshotLedgerEntries(ledgers);
     const users = getUsers();
     const callerUser = users.find(
@@ -31900,6 +32135,20 @@ app.post(['/api/transactions/delete-direct', '/api/transactions/delete'], async 
           subAccountForbidden: true,
           error: 'لا يُسمح للحساب الرئيسي بحذف معاملات الحساب الفرعي دون تحديد الحساب الفرعي',
         });
+      }
+
+      const delExpectedVer = parseExpectedTxVersionServer(req);
+      if (delExpectedVer !== undefined && getTxVersionServer(locatedTx) !== delExpectedVer) {
+        return res.status(409).json(
+          buildTxConflictPayloadServer(
+            ledgers,
+            locatedTx,
+            callerUser || auth.authUser,
+            isAr
+              ? 'تعارض في إصدار المعاملة: تم تحديث هذه المعاملة مسبقاً (409 Conflict)'
+              : 'Transaction version conflict: transaction was already updated'
+          )
+        );
       }
 
       // STRICT BILATERAL DEBT & CONFIRMED REQUEST IMMUTABILITY SHIELD
@@ -32149,18 +32398,25 @@ app.post(['/api/transactions/delete-direct', '/api/transactions/delete'], async 
       }
     }
 
-    await saveChangedLedgerKeys(ledgers, beforeSnap);
-
-    return res.json({
+    const delDirResponsePayload = {
       success: true,
       deletedCount,
       walletCash: typeof resolvedWalletCash === 'number' ? resolvedWalletCash : undefined,
       message: 'تم حذف معاملة العوائد/المصاريف وتحديث رصيد المحفظة بنجاح ✓',
-    });
+    };
+    if (scopedDelDirKey) {
+      recordPersistedLedgerIdempotencyOp(ledgers, scopedDelDirKey, 200, delDirResponsePayload, undefined, new Set(callerCandidatePrefixes));
+    }
+    await saveChangedLedgerKeys(ledgers, beforeSnap);
+    if (scopedDelDirKey) {
+      idempotencyCache.set(scopedDelDirKey, { status: 200, body: delDirResponsePayload, createdAt: Date.now() });
+    }
+
+    return res.json(delDirResponsePayload);
     });
     } finally {
       await releaseCloudflareTxLocks(delCloudLockHandle);
-      for (const a of delTxAliases) activeResolvingTransactions.delete(a);
+      for (const a of delDirectTxAliases) activeResolvingTransactions.delete(a);
     }
   } catch (err: any) {
     const status = err?.statusCode || 500;
@@ -32233,6 +32489,15 @@ app.post('/api/transactions/edit-direct', async (req, res) => {
       }
     }
 
+    const rawEditDirIdemp = String(req.body?.idempotencyKey || modId || req.headers['x-idempotency-key'] || '').trim().slice(0, 128);
+    const scopedEditDirKey = rawEditDirIdemp ? `${String(auth.authUser.id || cleanUid || cleanUsername).toLowerCase()}:edit_dir:${cleanTxId}:${rawEditDirIdemp}` : '';
+    if (scopedEditDirKey) {
+      const cachedEditDir = idempotencyCache.get(scopedEditDirKey);
+      if (cachedEditDir && Date.now() - cachedEditDir.createdAt < 24 * 60 * 60 * 1000) {
+        return res.status(cachedEditDir.status).json({ ...cachedEditDir.body, isIdempotentReplay: true });
+      }
+    }
+
     const editDirectAliases = expandTxLockAliases(cleanTxId);
     if (hasAnyActiveTxAlias(editDirectAliases)) {
       return res.status(409).json({
@@ -32244,17 +32509,27 @@ app.post('/api/transactions/edit-direct', async (req, res) => {
 
     for (const a of editDirectAliases) activeEditingTransactions.add(a);
     const editDirectLockHandle: CloudflareTxLockHandle = { lockKeys: [] };
+    let editDirectCloudAcquired = false;
     try {
-    if (!(await acquireCloudflareTxLocks(editDirectAliases, { action: 'EDIT_DIRECT' }, editDirectLockHandle))) {
-      return res.status(409).json({
-        success: false,
-        conflict: true,
-        error: 'تعارض لحظي: المعاملة قيد المعالجة أو التصفية في هذه اللحظة (409 Conflict)',
-      });
-    }
-
     return await withExpandedUserLocks([cleanUid, cleanUsername, cleanAccId, ...editDirectAliases].filter(Boolean), async ({ requestRelock }) => {
+    if (!editDirectCloudAcquired) {
+      if (!(await acquireCloudflareTxLocks(editDirectAliases, { action: 'EDIT_DIRECT' }, editDirectLockHandle))) {
+        return res.status(409).json({
+          success: false,
+          conflict: true,
+          error: 'تعارض لحظي: المعاملة قيد المعالجة أو التصفية في هذه اللحظة (409 Conflict)',
+        });
+      }
+      editDirectCloudAcquired = true;
+    }
     const ledgers = await loadLedgersByTxOrUserKeys(cleanTxId, [cleanUid, cleanUsername, cleanAccId].filter(Boolean));
+    if (scopedEditDirKey) {
+      const persistedEditDir = findPersistedLedgerIdempotencyOp(ledgers, scopedEditDirKey);
+      if (persistedEditDir) {
+        idempotencyCache.set(scopedEditDirKey, { status: persistedEditDir.status, body: persistedEditDir.body, createdAt: Date.now() });
+        return res.status(persistedEditDir.status).json({ ...persistedEditDir.body, isIdempotentReplay: true });
+      }
+    }
     await getUsersByKeys([cleanUid, cleanUsername, auth.authUser.id].filter(Boolean));
     const beforeSnap = snapshotLedgerEntries(ledgers);
     const users = getUsers();
@@ -33000,6 +33275,16 @@ app.post('/api/transactions/edit-direct', async (req, res) => {
       }
     }
 
+    const editDirResponsePayload = {
+      success: true,
+      updatedCount,
+      ...(updatedActorDirectTx ? { transaction: updatedActorDirectTx } : {}),
+      walletCash: typeof computedEditWalletCash === 'number' ? computedEditWalletCash : undefined,
+      message: 'تم تعديل معاملة العوائد/المصاريف وتحديث رصيد المحفظة بنجاح ✓',
+    };
+    if (scopedEditDirKey) {
+      recordPersistedLedgerIdempotencyOp(ledgers, scopedEditDirKey, 200, editDirResponsePayload);
+    }
     await saveChangedLedgerKeys(ledgers, beforeSnap);
 
     if (locatedTx?.isRequestCashflow && locatedTx?.status === 'PENDING_APPROVAL') {
@@ -33027,13 +33312,10 @@ app.post('/api/transactions/edit-direct', async (req, res) => {
       } catch {}
     }
 
-    return res.json({
-      success: true,
-      updatedCount,
-      ...(updatedActorDirectTx ? { transaction: updatedActorDirectTx } : {}),
-      walletCash: typeof computedEditWalletCash === 'number' ? computedEditWalletCash : undefined,
-      message: 'تم تعديل معاملة العوائد/المصاريف وتحديث رصيد المحفظة بنجاح ✓',
-    });
+    if (scopedEditDirKey) {
+      idempotencyCache.set(scopedEditDirKey, { status: 200, body: editDirResponsePayload, createdAt: Date.now() });
+    }
+    return res.json(editDirResponsePayload);
     });
     } finally {
       await releaseCloudflareTxLocks(editDirectLockHandle);
@@ -33112,6 +33394,17 @@ app.post('/api/transactions/modify-debt', async (req, res) => {
     if (!enforceSensitiveActionFreeze(req, res, auth.authUser, isArMod)) return;
     if (!(await requireStepUpIfConfigured(req, res, auth.authUser, 'EDIT_TRANSACTION', { forcePrimary: true }))) return;
 
+    const rawModDebtIdemp = String(req.body?.idempotencyKey || modId || req.headers['x-idempotency-key'] || '').trim().slice(0, 128);
+    const scopedModDebtKey = rawModDebtIdemp
+      ? `${String(auth.authUser.id || cleanActor).toLowerCase()}:mod_debt:${String(actionType).trim().toUpperCase()}:${cleanTxId}:${rawModDebtIdemp}`
+      : '';
+    if (scopedModDebtKey) {
+      const cachedModDebt = idempotencyCache.get(scopedModDebtKey);
+      if (cachedModDebt && Date.now() - cachedModDebt.createdAt < 24 * 60 * 60 * 1000) {
+        return res.status(cachedModDebt.status).json({ ...cachedModDebt.body, isIdempotentReplay: true });
+      }
+    }
+
     const modTxAliases = expandTxLockAliases(cleanTxId);
     if (hasAnyActiveTxAlias(modTxAliases)) {
       return res.status(409).json({
@@ -33123,16 +33416,25 @@ app.post('/api/transactions/modify-debt', async (req, res) => {
 
     for (const a of modTxAliases) activeEditingTransactions.add(a);
     const modCloudLockHandle: CloudflareTxLockHandle = { lockKeys: [] };
+    let modCloudLockAcquired = false;
+    let modYieldDone = false;
     try {
-    if (!(await acquireCloudflareTxLocks(modTxAliases, { action: 'MODIFY_DEBT' }, modCloudLockHandle))) {
-      return res.status(409).json({
-        success: false,
-        conflict: true,
-        error: 'تعارض لحظي: المعاملة قيد المعالجة أو التصفية في هذه اللحظة (409 Conflict)',
-      });
+    return await withExpandedUserLocks([cleanActor, cleanCounter, rawModAccId, ...modTxAliases].filter(Boolean), async ({ requestRelock }) => {
+    if (!modCloudLockAcquired) {
+      if (!(await acquireCloudflareTxLocks(modTxAliases, { action: 'MODIFY_DEBT' }, modCloudLockHandle))) {
+        return res.status(409).json({
+          success: false,
+          conflict: true,
+          error: 'تعارض لحظي: المعاملة قيد المعالجة أو التصفية في هذه اللحظة (409 Conflict)',
+        });
+      }
+      modCloudLockAcquired = true;
     }
     // Yield slightly so concurrent settle/edit requests detect the active lock before acquiring user locks
-    await new Promise((resolve) => setTimeout(resolve, 40));
+    if (!modYieldDone) {
+      modYieldDone = true;
+      await new Promise((resolve) => setTimeout(resolve, 40));
+    }
     if (modTxAliases.some((a) => activeResolvingTransactions.has(a))) {
       return res.status(409).json({
         success: false,
@@ -33140,10 +33442,16 @@ app.post('/api/transactions/modify-debt', async (req, res) => {
         error: 'تعارض لحظي: المعاملة قيد التصفية في هذه اللحظة (409 Conflict)',
       });
     }
-    return await withExpandedUserLocks([cleanActor, cleanCounter, rawModAccId, ...modTxAliases].filter(Boolean), async ({ requestRelock }) => {
     const modLoadKeys = [cleanActor, cleanCounter, rawModAccId, auth.authUser.id].filter(Boolean);
     await getUsersByKeys(modLoadKeys);
     const ledgers = await loadLedgersByTxOrUserKeys(cleanTxId, modLoadKeys);
+    if (scopedModDebtKey) {
+      const persistedModDebt = findPersistedLedgerIdempotencyOp(ledgers, scopedModDebtKey);
+      if (persistedModDebt) {
+        idempotencyCache.set(scopedModDebtKey, { status: persistedModDebt.status, body: persistedModDebt.body, createdAt: Date.now() });
+        return res.status(persistedModDebt.status).json({ ...persistedModDebt.body, isIdempotentReplay: true });
+      }
+    }
     const beforeSnap = snapshotLedgerEntries(ledgers);
     const users = getUsers();
     const actorUser = users.find((u) => u.username?.toLowerCase() === cleanActor);
@@ -33835,6 +34143,29 @@ app.post('/api/transactions/modify-debt', async (req, res) => {
             }
           }
 
+          const modCaseAPayloadBase = {
+            success: true,
+            appliedImmediately: true,
+            requiresApproval: false,
+            previousAmount: currentEffective,
+            newAmount: normalizedNew,
+            remainingAmount: responseRemaining,
+            settled: responseSettled,
+            deltaAmount: deltaAmt,
+            currency: baseCurr,
+            ...(computedDirectModWalletCash !== undefined
+              ? { walletCash: computedDirectModWalletCash, serverWalletApplied: true }
+              : {}),
+            ...(actorUpdatedModTx ? { transaction: actorUpdatedModTx } : {}),
+            updatedCount,
+            message: isSinglePartyDirectDebt
+              ? '✓ تم تحديث مبلغ وتفاصيل الدين الشخصي ورصيد المحفظة بنجاح'
+              : '✓ تم تحديث تفاصيل المعاملة بنجاح',
+          };
+          if (scopedModDebtKey) {
+            recordPersistedLedgerIdempotencyOp(ledgers, scopedModDebtKey, 200, modCaseAPayloadBase);
+          }
+
           await saveChangedLedgerKeys(ledgers, beforeSnap);
 
           let deletedCaseASupNotifIds: string[] = [];
@@ -33870,26 +34201,14 @@ app.post('/api/transactions/modify-debt', async (req, res) => {
 
           // Email notifications for financial transactions are disabled per policy (keeping only account security & OTP)
 
-          return res.json({
-            success: true,
-            appliedImmediately: true,
-            requiresApproval: false,
-            previousAmount: currentEffective,
-            newAmount: normalizedNew,
-            remainingAmount: responseRemaining,
-            settled: responseSettled,
-            deltaAmount: deltaAmt,
-            currency: baseCurr,
+          const modCaseAFinalPayload = {
+            ...modCaseAPayloadBase,
             ...(deletedCaseASupNotifIds.length > 0 ? { deletedNotificationIds: deletedCaseASupNotifIds } : {}),
-            ...(computedDirectModWalletCash !== undefined
-              ? { walletCash: computedDirectModWalletCash, serverWalletApplied: true }
-              : {}),
-            ...(actorUpdatedModTx ? { transaction: actorUpdatedModTx } : {}),
-            updatedCount,
-            message: isSinglePartyDirectDebt
-              ? '✓ تم تحديث مبلغ وتفاصيل الدين الشخصي ورصيد المحفظة بنجاح'
-              : '✓ تم تحديث تفاصيل المعاملة بنجاح',
-          });
+          };
+          if (scopedModDebtKey) {
+            idempotencyCache.set(scopedModDebtKey, { status: 200, body: modCaseAFinalPayload, createdAt: Date.now() });
+          }
+          return res.json(modCaseAFinalPayload);
         }
         // CASE B: ALL AMOUNT CHANGES (CREDITOR OR DEBTOR, INCREASE OR DECREASE) OR CURRENCY CHANGE OR ANY DATED REQUEST CASHFLOW MODIFICATION -> REQUIRES COUNTERPARTY APPROVAL!
         if (!isDatedRequestCashflow && !isCurrencyChange && metadataOnly && actorRole === 'DEBTOR') {
@@ -33945,6 +34264,21 @@ app.post('/api/transactions/modify-debt', async (req, res) => {
             }
           }
           if (modified) entry.updatedAt = nowIso;
+        }
+
+        const modCaseBPayloadBase = {
+          success: true,
+          appliedImmediately: false,
+          requiresApproval: true,
+          pendingAmountModification: pendingModPayload,
+          ...(actorUpdatedModTx ? { transaction: actorUpdatedModTx } : {}),
+          updatedCount,
+          message: isDatedRequestCashflow
+            ? `⏳ تم إرسال طلب تعديل المعاملة بأجل (${currentEffective} ← ${normalizedNew} ${baseCurr}) إلى الطرف الآخر وبانتظار موافقته`
+            : `⏳ تم إرسال طلب تعديل مبلغ الدين (${currentEffective} ← ${normalizedNew} ${baseCurr}) إلى الطرف الآخر وبانتظار موافقته`,
+        };
+        if (scopedModDebtKey) {
+          recordPersistedLedgerIdempotencyOp(ledgers, scopedModDebtKey, 200, modCaseBPayloadBase);
         }
 
         await saveChangedLedgerKeys(ledgers, beforeSnap);
@@ -34015,18 +34349,14 @@ app.post('/api/transactions/modify-debt', async (req, res) => {
 
         // Email notifications for financial transactions are disabled per policy (keeping only account security & OTP)
 
-        return res.json({
-          success: true,
-          appliedImmediately: false,
-          requiresApproval: true,
-          pendingAmountModification: pendingModPayload,
+        const modCaseBFinalPayload = {
+          ...modCaseBPayloadBase,
           ...(deletedCaseBSupNotifIds.length > 0 ? { deletedNotificationIds: deletedCaseBSupNotifIds } : {}),
-          ...(actorUpdatedModTx ? { transaction: actorUpdatedModTx } : {}),
-          updatedCount,
-          message: isDatedRequestCashflow
-            ? `⏳ تم إرسال طلب تعديل المعاملة بأجل (${currentEffective} ← ${normalizedNew} ${baseCurr}) إلى الطرف الآخر وبانتظار موافقته`
-            : `⏳ تم إرسال طلب تعديل مبلغ الدين (${currentEffective} ← ${normalizedNew} ${baseCurr}) إلى الطرف الآخر وبانتظار موافقته`,
-        });
+        };
+        if (scopedModDebtKey) {
+          idempotencyCache.set(scopedModDebtKey, { status: 200, body: modCaseBFinalPayload, createdAt: Date.now() });
+        }
+        return res.json(modCaseBFinalPayload);
       }
 
       // ACCEPT / REJECT / CANCEL A PENDING AMOUNT MODIFICATION
@@ -34362,6 +34692,25 @@ app.post('/api/transactions/modify-debt', async (req, res) => {
           if (modified) entry.updatedAt = nowIso;
         }
 
+        const actorAcceptWallet = usersWalletSynced
+          ? resolveCanonicalOnlineWalletServer(ledgers, actorUser, modActorKeys, modCurr)
+          : null;
+        const modAcceptPayloadBase = {
+          success: true,
+          status: 'ACCEPTED',
+          newAmount: approvedNewAmt,
+          previousAmount: prevAmt,
+          deltaAmount: modDelta,
+          currency: modCurr,
+          ...(actorAcceptWallet && actorAcceptWallet.hasExplicitCash ? { walletCash: actorAcceptWallet.cash } : {}),
+          ...(actorUpdatedModTx ? { transaction: actorUpdatedModTx } : {}),
+          updatedCount,
+          message: `✓ تمت الموافقة على تعديل مبلغ الدين ليصبح (${approvedNewAmt} ${modCurr}) وتحديث السجلات لكلا الطرفين`,
+        };
+        if (scopedModDebtKey) {
+          recordPersistedLedgerIdempotencyOp(ledgers, scopedModDebtKey, 200, modAcceptPayloadBase);
+        }
+
         await saveChangedLedgerKeys(ledgers, beforeSnap);
         let deletedModAccNotifIds: string[] = [];
         try {
@@ -34398,9 +34747,6 @@ app.post('/api/transactions/modify-debt', async (req, res) => {
           const syncedUsers = [actorUser, requesterUser].filter((u): u is ServerUser => Boolean(u && u.id));
           await Promise.all(syncedUsers.map((u) => saveUserRecord(u)));
         }
-        const actorAcceptWallet = usersWalletSynced
-          ? resolveCanonicalOnlineWalletServer(ledgers, actorUser, modActorKeys, modCurr)
-          : null;
         if (requesterClean && requesterClean !== cleanActor) {
           const { title: accTitle, message: accMsg } = buildServerUnifiedNotification({
             kind: 'MODIFICATION',
@@ -34424,19 +34770,14 @@ app.post('/api/transactions/modify-debt', async (req, res) => {
             },
           });
         }
-        return res.json({
-          success: true,
-          status: 'ACCEPTED',
-          newAmount: approvedNewAmt,
-          previousAmount: prevAmt,
-          deltaAmount: modDelta,
-          currency: modCurr,
+        const modAcceptFinalPayload = {
+          ...modAcceptPayloadBase,
           ...(deletedModAccNotifIds.length > 0 ? { deletedNotificationIds: deletedModAccNotifIds } : {}),
-          ...(actorAcceptWallet && actorAcceptWallet.hasExplicitCash ? { walletCash: actorAcceptWallet.cash } : {}),
-          ...(actorUpdatedModTx ? { transaction: actorUpdatedModTx } : {}),
-          updatedCount,
-          message: `✓ تمت الموافقة على تعديل مبلغ الدين ليصبح (${approvedNewAmt} ${modCurr}) وتحديث السجلات لكلا الطرفين`,
-        });
+        };
+        if (scopedModDebtKey) {
+          idempotencyCache.set(scopedModDebtKey, { status: 200, body: modAcceptFinalPayload, createdAt: Date.now() });
+        }
+        return res.json(modAcceptFinalPayload);
       }
 
       if (actionType === 'REJECT' || actionType === 'CANCEL') {
@@ -34505,6 +34846,20 @@ app.post('/api/transactions/modify-debt', async (req, res) => {
           if (modified) entry.updatedAt = nowIso;
         }
 
+        const modRejPayloadBase = {
+          success: true,
+          status: 'REJECTED',
+          ...(actorUpdatedModTx ? { transaction: actorUpdatedModTx } : {}),
+          updatedCount,
+          message:
+            actionType === 'CANCEL'
+              ? 'تم سحب وإلغاء طلب تعديل مبلغ الدين بنجاح وبقي المبلغ الأصلي دون تغيير'
+              : 'تم رفض طلب تعديل مبلغ الدين وبقي المبلغ الأصلي الموثق دون تغيير',
+        };
+        if (scopedModDebtKey) {
+          recordPersistedLedgerIdempotencyOp(ledgers, scopedModDebtKey, 200, modRejPayloadBase);
+        }
+
         await saveChangedLedgerKeys(ledgers, beforeSnap);
         let deletedModRejNotifIds: string[] = [];
         try {
@@ -34561,17 +34916,14 @@ app.post('/api/transactions/modify-debt', async (req, res) => {
             },
           });
         }
-        return res.json({
-          success: true,
-          status: 'REJECTED',
+        const modRejFinalPayload = {
+          ...modRejPayloadBase,
           ...(deletedModRejNotifIds.length > 0 ? { deletedNotificationIds: deletedModRejNotifIds } : {}),
-          ...(actorUpdatedModTx ? { transaction: actorUpdatedModTx } : {}),
-          updatedCount,
-          message:
-            actionType === 'CANCEL'
-              ? 'تم سحب وإلغاء طلب تعديل مبلغ الدين بنجاح وبقي المبلغ الأصلي دون تغيير'
-              : 'تم رفض طلب تعديل مبلغ الدين وبقي المبلغ الأصلي الموثق دون تغيير',
-        });
+        };
+        if (scopedModDebtKey) {
+          idempotencyCache.set(scopedModDebtKey, { status: 200, body: modRejFinalPayload, createdAt: Date.now() });
+        }
+        return res.json(modRejFinalPayload);
       }
 
       return res.status(400).json({ success: false, error: 'نوع الإجراء غير مدعوم' });
@@ -34733,8 +35085,16 @@ app.post('/api/transactions/partial-repayment', async (req, res) => {
       return res.status(400).json({ success: false, invalidCurrency: true, error: `العملة المحددة (${String(paymentCurrency).trim().toUpperCase()}) غير مدعومة` });
     }
     const cleanPrTxId = String(debtTransactionId).trim();
+    const rawPrIdemp = String(req.body?.idempotencyKey || clientRepaymentId || req.headers['x-idempotency-key'] || '').trim().slice(0, 128);
+    const scopedPrKey = rawPrIdemp ? `${String(auth.authUser.id || effectiveActor).toLowerCase()}:pr:${cleanPrTxId}:${rawPrIdemp}` : '';
+    if (scopedPrKey) {
+      const cachedPr = idempotencyCache.get(scopedPrKey);
+      if (cachedPr && Date.now() - cachedPr.createdAt < 24 * 60 * 60 * 1000) {
+        return res.status(cachedPr.status).json({ ...cachedPr.body, isIdempotentReplay: true });
+      }
+    }
     const prAliases = expandTxLockAliases(cleanPrTxId);
-    if (hasAnyActiveTxAlias(prAliases) || (!clientRepaymentId && hasAnyRecentlySettledCrossAlias(prAliases, cleanPrTxId))) {
+    if (hasAnyActiveTxAlias(prAliases) || (!scopedPrKey && !clientRepaymentId && hasAnyRecentlySettledCrossAlias(prAliases, cleanPrTxId))) {
       return res.status(409).json({
         success: false,
         conflict: true,
@@ -34776,6 +35136,13 @@ app.post('/api/transactions/partial-repayment', async (req, res) => {
     }
     await getUsersByKeys(prLockKeys);
     const ledgers = await loadLedgersByTxOrUserKeys(cleanPrTxId, prLockKeys);
+    if (scopedPrKey) {
+      const persistedPrHit = findPersistedLedgerIdempotencyOp(ledgers, scopedPrKey);
+      if (persistedPrHit) {
+        idempotencyCache.set(scopedPrKey, { status: persistedPrHit.status, body: persistedPrHit.body, createdAt: Date.now() });
+        return res.status(persistedPrHit.status).json({ ...persistedPrHit.body, isIdempotentReplay: true });
+      }
+    }
     const prAliasSet = new Set<string>([...prAliases, ...expandTxLockAliases(cleanPrTxId, ledgers)]);
     for (const a of prAliasSet) {
       if (!prAliases.includes(a)) {
@@ -35055,11 +35422,14 @@ app.post('/api/transactions/partial-repayment', async (req, res) => {
     }
 
     if (debtTx.pendingAmountModification?.status === 'PENDING') {
-      return res.status(409).json({
-        success: false,
-        conflict: true,
-        error: 'يوجد طلب تعديل معلق على قيمة هذا الدين ويجب البت فيه قبل السداد (409 Conflict: Pending Modification)',
-      });
+      return res.status(409).json(
+        buildTxConflictPayloadServer(
+          ledgers,
+          debtTx,
+          prActorUser || auth.authUser,
+          'يوجد طلب تعديل معلق على قيمة هذا الدين ويجب البت فيه قبل السداد (409 Conflict: Pending Modification)'
+        )
+      );
     }
 
     const origAmount = debtTx.originalAmount || Math.abs(debtTx.signedAmount);
@@ -35414,6 +35784,26 @@ app.post('/api/transactions/partial-repayment', async (req, res) => {
       }
     }
 
+    const prResponsePayload = {
+      success: true,
+      originalAmount: origAmount,
+      settledAmount: settledInDebt,
+      paymentAmount: payAmt,
+      paymentCurrency: activePaymentCurrency,
+      debtCurrency: baseDebtCurrency,
+      exchangeRate: isCrossCurrency ? appliedRate : 1.0,
+      remainingAmount: newRemaining,
+      dueDate: debtTx.dueDate, // preserved!
+      isSettled: newRemaining <= 0,
+      repaymentHistory: latestHistory,
+      message: newRemaining === 0
+        ? 'تم سداد وتصفية كامل الدين بنجاح ✓'
+        : `تم سداد دفعة جزئية بقيمة ${payAmt} ${activePaymentCurrency} بنجاح، والمتبقي ${newRemaining} ${baseDebtCurrency}`,
+    };
+    if (scopedPrKey) {
+      recordPersistedLedgerIdempotencyOp(ledgers, scopedPrKey, 200, prResponsePayload);
+    }
+
     await saveChangedLedgerKeys(ledgers, beforeSnap);
     if (dirtyPrCreditors.size > 0) {
       await Promise.all(Array.from(dirtyPrCreditors.values()).map((u) => saveUserRecord(u, { strict: true })));
@@ -35450,22 +35840,10 @@ app.post('/api/transactions/partial-repayment', async (req, res) => {
       }
     }
 
-    return res.json({
-      success: true,
-      originalAmount: origAmount,
-      settledAmount: settledInDebt,
-      paymentAmount: payAmt,
-      paymentCurrency: activePaymentCurrency,
-      debtCurrency: baseDebtCurrency,
-      exchangeRate: isCrossCurrency ? appliedRate : 1.0,
-      remainingAmount: newRemaining,
-      dueDate: debtTx.dueDate, // preserved!
-      isSettled: newRemaining <= 0,
-      repaymentHistory: latestHistory,
-      message: newRemaining === 0
-        ? 'تم سداد وتصفية كامل الدين بنجاح ✓'
-        : `تم سداد دفعة جزئية بقيمة ${payAmt} ${activePaymentCurrency} بنجاح، والمتبقي ${newRemaining} ${baseDebtCurrency}`,
-    });
+    if (scopedPrKey) {
+      idempotencyCache.set(scopedPrKey, { status: 200, body: prResponsePayload, createdAt: Date.now() });
+    }
+    return res.json(prResponsePayload);
     } finally {
       for (const a of prAliases) activeResolvingTransactions.delete(a);
     }
@@ -35519,10 +35897,17 @@ app.post(['/api/ledger/settle', '/api/transactions/settle'], async (req, res) =>
       return res.status(400).json({ success: false, error: 'مبلغ التصفية يجب أن يكون رقماً صالحاً ومحدوداً لا يقل عن 0.05 بأي عملة' });
     }
 
+    if (scopedSettleIdemKey) {
+      const cachedSettleOp = idempotencyCache.get(scopedSettleIdemKey);
+      if (cachedSettleOp && Date.now() - cachedSettleOp.createdAt < 24 * 60 * 60 * 1000) {
+        return res.status(cachedSettleOp.status).json({ ...cachedSettleOp.body, isIdempotentReplay: true });
+      }
+    }
+
     settleAliases = expandTxLockAliases(cleanTxId);
 
     // 1. ATOMIC MUTEX LOCK: If already processing, editing, or recently settled (including mirror aliases), reject concurrent attempts with 409 Conflict
-    if (hasAnyActiveTxAlias(settleAliases) || hasAnyRecentlySettledAlias(settleAliases)) {
+    if (hasAnyActiveTxAlias(settleAliases) || (!scopedSettleIdemKey && hasAnyRecentlySettledAlias(settleAliases))) {
       return res.status(409).json({
         success: false,
         conflict: true,
@@ -35542,25 +35927,60 @@ app.post(['/api/ledger/settle', '/api/transactions/settle'], async (req, res) =>
   for (const a of settleAliases) activeResolvingTransactions.add(a);
   let didSettle = false;
   const settleCloudLockHandle: CloudflareTxLockHandle = { lockKeys: [] };
+  let settleCloudLockAcquired = false;
+  let settleYieldDone = false;
 
   try {
-    if (!(await acquireCloudflareTxLocks(settleAliases, { action: 'SETTLE' }, settleCloudLockHandle))) {
+    const initialSettleLockKeys = normalizeLockKeyList([
+      ...settleAliases,
+      auth.authUser.id,
+      sanitizeUsername(auth.authUser.username),
+      payerUsername ? sanitizeUsername(String(payerUsername)) : '',
+      req.body?.recipientUsername ? sanitizeUsername(String(req.body.recipientUsername)) : '',
+      req.body?.creditorUsername ? sanitizeUsername(String(req.body.creditorUsername)) : '',
+    ]);
+
+    return await withExpandedUserLocks(initialSettleLockKeys, async ({ requestRelock }) => {
+    if (!settleCloudLockAcquired) {
+      if (!(await acquireCloudflareTxLocks(settleAliases, { action: 'SETTLE' }, settleCloudLockHandle))) {
+        return res.status(409).json({
+          success: false,
+          conflict: true,
+          error: 'طلب تصفية متزامن قيد المعالجة لهذه المعاملة بالفعل (409 Conflict: Concurrent Transaction Settlement Detected)',
+        });
+      }
+      settleCloudLockAcquired = true;
+    }
+    if (!settleYieldDone) {
+      settleYieldDone = true;
+      await new Promise((resolve) => setTimeout(resolve, 40));
+    }
+    if (settleAliases.some((a) => activeEditingTransactions.has(a))) {
       return res.status(409).json({
         success: false,
         conflict: true,
-        error: 'طلب تصفية متزامن قيد المعالجة لهذه المعاملة بالفعل (409 Conflict: Concurrent Transaction Settlement Detected)',
+        error: 'تعارض لحظي: المعاملة قيد التعديل المتزامن في هذه اللحظة (409 Conflict)',
       });
     }
-    const preLedgers = await loadLedgersByTxOrUserKeys(
-      cleanTxId,
-      [
-        payerUsername ? String(payerUsername) : '',
-        req.body?.recipientUsername ? String(req.body.recipientUsername) : '',
-        req.body?.creditorUsername ? String(req.body.creditorUsername) : '',
-        auth.authUser.id,
-      ].filter(Boolean)
-    );
-    const settleAliasSet = new Set<string>([...settleAliases, ...expandTxLockAliases(cleanTxId, preLedgers)]);
+
+    const settleLoadKeys = normalizeLockKeyList([
+      ...settleAliases,
+      auth.authUser.id,
+      sanitizeUsername(auth.authUser.username),
+      payerUsername ? sanitizeUsername(String(payerUsername)) : '',
+      req.body?.recipientUsername ? sanitizeUsername(String(req.body.recipientUsername)) : '',
+      req.body?.creditorUsername ? sanitizeUsername(String(req.body.creditorUsername)) : '',
+    ]);
+    await getUsersByKeys(settleLoadKeys);
+    const ledgers = await loadLedgersByTxOrUserKeys(cleanTxId, settleLoadKeys);
+    if (scopedSettleIdemKey) {
+      const persistedSettleHit = findPersistedLedgerIdempotencyOp(ledgers, scopedSettleIdemKey);
+      if (persistedSettleHit) {
+        idempotencyCache.set(scopedSettleIdemKey, { status: persistedSettleHit.status, body: persistedSettleHit.body, createdAt: Date.now() });
+        return res.status(persistedSettleHit.status).json({ ...persistedSettleHit.body, isIdempotentReplay: true });
+      }
+    }
+    const settleAliasSet = new Set<string>([...settleAliases, ...expandTxLockAliases(cleanTxId, ledgers)]);
     for (const a of settleAliasSet) {
       if (!settleAliases.includes(a)) {
         settleAliases.push(a);
@@ -35574,214 +35994,17 @@ app.post(['/api/ledger/settle', '/api/transactions/settle'], async (req, res) =>
         error: 'تمت تصفية هذه المعاملة مسبقاً ولا يمكن تصفيتها مرة أخرى (409 Conflict: Already Settled)',
       });
     }
-    let targetTx: any = null;
-    let callerCopyTx: any = null;
-    const matchingSettleCopies: any[] = [];
-    let foundInCallerLedger = false;
-    const settleAuthId = String(auth.authUser.id || '').trim().toLowerCase();
-    const settleAuthUser = sanitizeUsername(auth.authUser.username);
-
-    const settleAuthKeys = new Set([settleAuthId, settleAuthUser].filter(Boolean));
-    for (const [lKey, entry] of Object.entries(preLedgers)) {
-      if (!Array.isArray(entry.transactions)) continue;
-      for (const tx of entry.transactions) {
-        if (
-          tx &&
-          ((tx.id && settleAliasSet.has(String(tx.id).trim())) ||
-            (tx.originalTxId && settleAliasSet.has(String(tx.originalTxId).trim())))
-        ) {
-          matchingSettleCopies.push(tx);
-          if (!targetTx || (!callerCopyTx && String(targetTx.id || '').startsWith('tx_mirror_') && !String(tx.id || '').startsWith('tx_mirror_'))) {
-            targetTx = tx;
-          }
-          if (
-            doesLedgerKeyBelongToKeys(lKey, entry, settleAuthKeys) &&
-            (isUserRecordSubAccountServer(auth.authUser) || !isSubAccountLedgerEntryServer(lKey, entry, auth.authUser))
-          ) {
-            foundInCallerLedger = true;
-            callerCopyTx = tx;
-            targetTx = tx;
-          }
-        }
-      }
-    }
-
-    if (!targetTx) {
-      return res.status(404).json({ success: false, error: 'معاملة الدين غير موجودة بالسجل' });
-    }
-
-    {
-      const txS = sanitizeUsername(targetTx.senderUsername);
-      const txT = sanitizeUsername(targetTx.targetUsername || targetTx.contactName);
-      const cleanReqPayer = payerUsername ? sanitizeUsername(String(payerUsername)) : '';
-      const isParticipant =
-        foundInCallerLedger ||
-        (txS && (await canActForUser(auth.authUser, txS))) ||
-        (txT && (await canActForUser(auth.authUser, txT)));
-      const isValidPayerParam =
-        !cleanReqPayer ||
-        (await canActForUser(auth.authUser, cleanReqPayer)) ||
-        (Boolean(txS || txT) && (cleanReqPayer === txS || cleanReqPayer === txT));
-      if (!isParticipant || !isValidPayerParam) {
-        return res.status(403).json({ success: false, error: 'لا تملك صلاحية تصفية معاملة لا تنتمي إلى حسابك' });
-      }
-    }
-
-    if (isServerImmutableHistoryTx(targetTx)) {
-      return res.status(403).json({
-        success: false,
-        immutableError: true,
-        error: 'لا يمكن تصفية معاملة تعود لصديق سابق أو حساب محذوف (سجل تاريخي مغلق).',
-      });
-    }
-
-    if (targetTx.settled) {
-      return res.status(409).json({
-        success: false,
-        conflict: true,
-        error: 'تمت تصفية هذه المعاملة مسبقاً ولا يمكن تصفيتها مرة أخرى (409 Conflict: Already Settled)',
-      });
-    }
-
-    if (targetTx.pendingAmountModification?.status === 'PENDING') {
-      return res.status(409).json({
-        success: false,
-        conflict: true,
-        error: 'يوجد طلب تعديل معلق على قيمة هذا الدين ويجب البت فيه قبل التصفية (409 Conflict: Pending Modification)',
-      });
-    }
-
-    if (targetTx.status === 'PENDING_APPROVAL') {
-      return res.status(400).json({
-        success: false,
-        error: 'لا يمكن تصفية معاملة ما زالت قيد الانتظار ولم يتم قبولها واعتمادها بعد من الطرف الآخر',
-      });
-    }
-
-    if (targetTx.status === 'REJECTED' || targetTx.status === 'CANCELLED' || Boolean(targetTx.canceledBy)) {
-      return res.status(400).json({
-        success: false,
-        error: 'لا يمكن تصفية معاملة مرفوضة أو ملغاة',
-      });
-    }
-
-    const origAmountCheck = targetTx.originalAmount || Math.abs(targetTx.signedAmount || 0);
-    const currentRemCheck = typeof targetTx.remainingAmount === 'number' ? targetTx.remainingAmount : origAmountCheck;
-    const targetCurrCheck = String(targetTx.originalCurrency || 'USD').toUpperCase();
-    const settleEps = isZeroDecServer(targetCurrCheck) ? 1 : 0.005;
-    if (parsedNumAmount !== undefined && parsedNumAmount > currentRemCheck + settleEps) {
-      return res.status(400).json({
-        success: false,
-        overpaymentBlocked: true,
-        exceedsDebt: true,
-        remainingAmount: currentRemCheck,
-        attemptedAmount: parsedNumAmount,
-        currency: targetCurrCheck,
-        error: `المبلغ المدخل (${parsedNumAmount} ${targetCurrCheck}) أكبر من قيمة الدين المتبقي (${currentRemCheck} ${targetCurrCheck})، يُمنع السداد الزائد وتجاوز سقف الدين`,
-      });
-    }
-
-    // Creditor authority guard: debtor cannot unilaterally write off / settle a bilateral debt without creditor approval
-    {
-      const isDirectEntry = Boolean(
-        targetTx.isDirectDebt ||
-        (targetTx.isDirectCashflow && !targetTx.isRequestCashflow) ||
-        (!targetTx.targetUsername && !targetTx.senderUsername)
-      );
-      if (!isDirectEntry) {
-        const refTx = callerCopyTx || targetTx;
-        const isDatedReq = Boolean(refTx.isRequestCashflow && refTx.dueDate);
-        let isCreditorActor = false;
-        if (callerCopyTx) {
-          isCreditorActor = isDatedReq
-            ? (callerCopyTx.flowType === 'INCOME' || callerCopyTx.requestCashflowKind === 'INCOME' || (callerCopyTx.signedAmount || 0) > 0)
-            : ((callerCopyTx.signedAmount || 0) < 0);
-        } else {
-          const isTargetMirror = String(targetTx.id || '').startsWith('tx_mirror_');
-          const txS = sanitizeUsername(targetTx.senderUsername);
-          const actorIsSender = txS ? await canActForUser(auth.authUser, txS) : false;
-          const rawFlow = String(targetTx.flowType || '').toUpperCase();
-          const flow = isTargetMirror
-            ? (rawFlow === 'INCOME' ? 'EXPENSE' : rawFlow === 'EXPENSE' ? 'INCOME' : rawFlow === 'THEY_GAVE_YOU' ? 'YOU_PAID_THEM' : rawFlow === 'YOU_PAID_THEM' ? 'THEY_GAVE_YOU' : rawFlow)
-            : rawFlow;
-          const senderSigned = isTargetMirror ? -(Number(targetTx.signedAmount || 0)) : Number(targetTx.signedAmount || 0);
-          if (isDatedReq) {
-            const senderIsIncome = flow === 'INCOME' || (!flow && senderSigned > 0);
-            isCreditorActor = actorIsSender ? senderIsIncome : !senderIsIncome;
-          } else if (flow === 'YOU_GAVE_THEM' || flow === 'YOU_PAID_THEM' || flow.includes('GAVE_THEM') || flow.includes('LENT')) {
-            isCreditorActor = actorIsSender;
-          } else if (flow === 'THEY_GAVE_YOU' || flow.includes('THEY_GAVE')) {
-            isCreditorActor = !actorIsSender;
-          } else {
-            isCreditorActor = actorIsSender ? (senderSigned < 0) : (senderSigned > 0);
-          }
-        }
-        const isCreditorApproved = await hasValidCreditorSettlementApproval(
-          targetTx,
-          callerCopyTx,
-          auth.authUser,
-          isDirectEntry,
-          isCreditorActor,
-          matchingSettleCopies
-        );
-        if (!isCreditorActor && !isCreditorApproved) {
-          return res.status(403).json({
-            success: false,
-            debtorDirectSettleForbidden: true,
-            error: 'لا يمكن للمدين تصفية الدين أو إسقاطه أحادياً من دفتر الدائن دون موافقة الدائن؛ يرجى إرسال طلب تأكيد سداد',
-          });
-        }
-      }
-    }
-
-    const settleAmtPrecheck = parsedNumAmount !== undefined && parsedNumAmount > 0 ? Math.min(parsedNumAmount, currentRemCheck) : currentRemCheck;
-    const newRemainingPrecheck = settleAmtPrecheck >= currentRemCheck - settleEps
-      ? 0
-      : Math.max(0, roundServerCurrency(currentRemCheck - settleAmtPrecheck, targetCurrCheck));
-    const minRemUnit = isZeroDecServer(targetCurrCheck) ? 1 : 0.05;
-    if (newRemainingPrecheck > 0 && newRemainingPrecheck < minRemUnit) {
-      return res.status(400).json({
-        success: false,
-        error: 'لا يمكن أن يكون المبلغ المتبقي بعد التسوية الجزئية أقل من الحد الأدنى المسموح به',
-      });
-    }
-
-    // Small yield so parallel requests in Promise.all detect active resolution immediately
-    await new Promise((resolve) => setTimeout(resolve, 40));
-
-    if (settleAliases.some((a) => activeEditingTransactions.has(a))) {
-      return res.status(409).json({
-        success: false,
-        conflict: true,
-        error: 'تعارض لحظي: المعاملة قيد التعديل المتزامن في هذه اللحظة (409 Conflict)',
-      });
-    }
-
-    const settleLockKeys = normalizeLockKeyList([
-      ...settleAliases,
-      auth.authUser.id,
-      sanitizeUsername(auth.authUser.username),
-      payerUsername ? sanitizeUsername(String(payerUsername)) : '',
-      targetTx?.senderUsername ? sanitizeUsername(String(targetTx.senderUsername)) : '',
-      targetTx?.targetUsername ? sanitizeUsername(String(targetTx.targetUsername)) : '',
-      targetTx?.senderUserId ? String(targetTx.senderUserId) : '',
-      targetTx?.targetUserId ? String(targetTx.targetUserId) : '',
-    ]);
-
-    return await withUserLocks(settleLockKeys, async () => {
-    await getUsersByKeys(settleLockKeys);
-    const ledgers = await loadLedgersByTxOrUserKeys(cleanTxId, settleLockKeys);
-    if (scopedSettleIdemKey) {
-      const persistedSettleHit = findPersistedLedgerIdempotencyOp(ledgers, scopedSettleIdemKey);
-      if (persistedSettleHit) {
-        return res.status(persistedSettleHit.status).json(persistedSettleHit.body);
-      }
-    }
     let alreadySettledUnderLock = false;
     let pendingModUnderLock = false;
     let pendingApprovalUnderLock = false;
     let rejectedUnderLock = false;
     let lockedTargetTx: any = null;
+    let callerCopyTx: any = null;
+    const matchingSettleCopies: any[] = [];
+    let foundInCallerLedger = false;
+    const settleAuthId = String(auth.authUser.id || '').trim().toLowerCase();
+    const settleAuthUser = sanitizeUsername(auth.authUser.username);
+    const settleAuthKeys = new Set([settleAuthId, settleAuthUser].filter(Boolean));
     for (const [lKey, entry] of Object.entries(ledgers)) {
       if (!Array.isArray(entry.transactions)) continue;
       const lockedMatch = entry.transactions.find((tx: any) =>
@@ -35793,6 +36016,7 @@ app.post(['/api/ledger/settle', '/api/transactions/settle'], async (req, res) =>
           (cleanTxId && tx.id && (tx.id === `tx_mirror_${cleanTxId}` || cleanTxId === `tx_mirror_${tx.id}`)))
       );
       if (!lockedMatch) continue;
+      matchingSettleCopies.push(lockedMatch);
       if (lockedMatch.settled) {
         alreadySettledUnderLock = true;
       }
@@ -35816,6 +36040,10 @@ app.post(['/api/ledger/settle', '/api/transactions/settle'], async (req, res) =>
       const isCallerLockedEntry =
         doesLedgerKeyBelongToKeys(lKey, entry, settleAuthKeys) &&
         (isUserRecordSubAccountServer(auth.authUser) || !isSubAccountLedgerEntryServer(lKey, entry, auth.authUser));
+      if (isCallerLockedEntry && !callerCopyTx) {
+        callerCopyTx = lockedMatch;
+        foundInCallerLedger = true;
+      }
       if (!lockedTargetTx || matchRem < curLockedRem || (matchRem === curLockedRem && isCallerLockedEntry)) {
         lockedTargetTx = lockedMatch;
       }
@@ -35823,6 +36051,45 @@ app.post(['/api/ledger/settle', '/api/transactions/settle'], async (req, res) =>
     if (!lockedTargetTx) {
       return res.status(404).json({ success: false, error: 'معاملة الدين غير موجودة بالسجل' });
     }
+    const discoveredSettleRelock = requestRelock(
+      normalizeLockKeyList([
+        ...settleAliasSet,
+        auth.authUser.id,
+        sanitizeUsername(auth.authUser.username),
+        payerUsername ? sanitizeUsername(String(payerUsername)) : '',
+        lockedTargetTx?.senderUsername ? sanitizeUsername(String(lockedTargetTx.senderUsername)) : '',
+        lockedTargetTx?.targetUsername ? sanitizeUsername(String(lockedTargetTx.targetUsername)) : '',
+        lockedTargetTx?.senderUserId ? String(lockedTargetTx.senderUserId) : '',
+        lockedTargetTx?.targetUserId ? String(lockedTargetTx.targetUserId) : '',
+      ])
+    );
+    if (discoveredSettleRelock) return discoveredSettleRelock;
+
+    {
+      const txS = sanitizeUsername(lockedTargetTx.senderUsername);
+      const txT = sanitizeUsername(lockedTargetTx.targetUsername || lockedTargetTx.contactName);
+      const cleanReqPayer = payerUsername ? sanitizeUsername(String(payerUsername)) : '';
+      const isParticipant =
+        foundInCallerLedger ||
+        (txS && (await canActForUser(auth.authUser, txS))) ||
+        (txT && (await canActForUser(auth.authUser, txT)));
+      const isValidPayerParam =
+        !cleanReqPayer ||
+        (await canActForUser(auth.authUser, cleanReqPayer)) ||
+        (Boolean(txS || txT) && (cleanReqPayer === txS || cleanReqPayer === txT));
+      if (!isParticipant || !isValidPayerParam) {
+        return res.status(403).json({ success: false, error: 'لا تملك صلاحية تصفية معاملة لا تنتمي إلى حسابك' });
+      }
+    }
+
+    if (isServerImmutableHistoryTx(lockedTargetTx)) {
+      return res.status(403).json({
+        success: false,
+        immutableError: true,
+        error: 'لا يمكن تصفية معاملة تعود لصديق سابق أو حساب محذوف (سجل تاريخي مغلق).',
+      });
+    }
+
     const ledgerSettleExpectedVer = parseExpectedTxVersionServer(req);
     if (ledgerSettleExpectedVer !== undefined && getTxVersionServer(lockedTargetTx) !== ledgerSettleExpectedVer) {
       return res.status(409).json(
@@ -35835,13 +36102,16 @@ app.post(['/api/ledger/settle', '/api/transactions/settle'], async (req, res) =>
       );
     }
     if (alreadySettledUnderLock || pendingModUnderLock) {
-      return res.status(409).json({
-        success: false,
-        conflict: true,
-        error: pendingModUnderLock
-          ? 'يوجد طلب تعديل معلق على قيمة هذا الدين ويجب البت فيه قبل التصفية (409 Conflict)'
-          : 'تمت تصفية هذه المعاملة مسبقاً ولا يمكن تصفيتها مرة أخرى (409 Conflict: Already Settled)',
-      });
+      return res.status(409).json(
+        buildTxConflictPayloadServer(
+          ledgers,
+          lockedTargetTx,
+          auth.authUser,
+          pendingModUnderLock
+            ? 'يوجد طلب تعديل معلق على قيمة هذا الدين ويجب البت فيه قبل التصفية (409 Conflict)'
+            : 'تمت تصفية هذه المعاملة مسبقاً ولا يمكن تصفيتها مرة أخرى (409 Conflict: Already Settled)'
+        )
+      );
     }
     if (pendingApprovalUnderLock) {
       return res.status(400).json({
@@ -35857,14 +36127,17 @@ app.post(['/api/ledger/settle', '/api/transactions/settle'], async (req, res) =>
     }
     const origAmountLocked = lockedTargetTx.originalAmount || Math.abs(lockedTargetTx.signedAmount || 0);
     const currentRemLocked = typeof lockedTargetTx.remainingAmount === 'number' ? lockedTargetTx.remainingAmount : origAmountLocked;
-    const targetCurrLocked = String(lockedTargetTx.originalCurrency || targetCurrCheck || 'USD').toUpperCase();
+    const targetCurrLocked = String(lockedTargetTx.originalCurrency || 'USD').toUpperCase();
     const settleEpsLocked = isZeroDecServer(targetCurrLocked) ? 1 : 0.005;
     if (currentRemLocked <= 0) {
-      return res.status(409).json({
-        success: false,
-        conflict: true,
-        error: 'تمت تصفية هذه المعاملة مسبقاً ولا يمكن تصفيتها مرة أخرى (409 Conflict: Already Settled)',
-      });
+      return res.status(409).json(
+        buildTxConflictPayloadServer(
+          ledgers,
+          lockedTargetTx,
+          auth.authUser,
+          'تمت تصفية هذه المعاملة مسبقاً ولا يمكن تصفيتها مرة أخرى (409 Conflict: Already Settled)'
+        )
+      );
     }
     if (parsedNumAmount !== undefined && parsedNumAmount > currentRemLocked + settleEpsLocked) {
       return res.status(400).json({
@@ -35877,6 +36150,60 @@ app.post(['/api/ledger/settle', '/api/transactions/settle'], async (req, res) =>
         error: `المبلغ المدخل (${parsedNumAmount} ${targetCurrLocked}) أكبر من قيمة الدين المتبقي (${currentRemLocked} ${targetCurrLocked})، يُمنع السداد الزائد وتجاوز سقف الدين`,
       });
     }
+
+    // Creditor authority guard: debtor cannot unilaterally write off / settle a bilateral debt without creditor approval
+    {
+      const isDirectEntry = Boolean(
+        lockedTargetTx.isDirectDebt ||
+        (lockedTargetTx.isDirectCashflow && !lockedTargetTx.isRequestCashflow) ||
+        (!lockedTargetTx.targetUsername && !lockedTargetTx.senderUsername)
+      );
+      if (!isDirectEntry) {
+        const refTx = callerCopyTx || lockedTargetTx;
+        const isDatedReq = Boolean(refTx.isRequestCashflow && refTx.dueDate);
+        let isCreditorActor = false;
+        if (callerCopyTx) {
+          isCreditorActor = isDatedReq
+            ? (callerCopyTx.flowType === 'INCOME' || callerCopyTx.requestCashflowKind === 'INCOME' || (callerCopyTx.signedAmount || 0) > 0)
+            : ((callerCopyTx.signedAmount || 0) < 0);
+        } else {
+          const isTargetMirror = String(lockedTargetTx.id || '').startsWith('tx_mirror_');
+          const txS = sanitizeUsername(lockedTargetTx.senderUsername);
+          const actorIsSender = txS ? await canActForUser(auth.authUser, txS) : false;
+          const rawFlow = String(lockedTargetTx.flowType || '').toUpperCase();
+          const flow = isTargetMirror
+            ? (rawFlow === 'INCOME' ? 'EXPENSE' : rawFlow === 'EXPENSE' ? 'INCOME' : rawFlow === 'THEY_GAVE_YOU' ? 'YOU_PAID_THEM' : rawFlow === 'YOU_PAID_THEM' ? 'THEY_GAVE_YOU' : rawFlow)
+            : rawFlow;
+          const senderSigned = isTargetMirror ? -(Number(lockedTargetTx.signedAmount || 0)) : Number(lockedTargetTx.signedAmount || 0);
+          if (isDatedReq) {
+            const senderIsIncome = flow === 'INCOME' || (!flow && senderSigned > 0);
+            isCreditorActor = actorIsSender ? senderIsIncome : !senderIsIncome;
+          } else if (flow === 'YOU_GAVE_THEM' || flow === 'YOU_PAID_THEM' || flow.includes('GAVE_THEM') || flow.includes('LENT')) {
+            isCreditorActor = actorIsSender;
+          } else if (flow === 'THEY_GAVE_YOU' || flow.includes('THEY_GAVE')) {
+            isCreditorActor = !actorIsSender;
+          } else {
+            isCreditorActor = actorIsSender ? (senderSigned < 0) : (senderSigned > 0);
+          }
+        }
+        const isCreditorApproved = await hasValidCreditorSettlementApproval(
+          lockedTargetTx,
+          callerCopyTx,
+          auth.authUser,
+          isDirectEntry,
+          isCreditorActor,
+          matchingSettleCopies
+        );
+        if (!isCreditorActor && !isCreditorApproved) {
+          return res.status(403).json({
+            success: false,
+            debtorDirectSettleForbidden: true,
+            error: 'لا يمكن للمدين تصفية الدين أو إسقاطه أحادياً من دفتر الدائن دون موافقة الدائن؛ يرجى إرسال طلب تأكيد سداد',
+          });
+        }
+      }
+    }
+
     const beforeSnap = snapshotLedgerEntries(ledgers);
     const settleAmt = parsedNumAmount !== undefined && parsedNumAmount > 0 ? Math.min(parsedNumAmount, currentRemLocked) : currentRemLocked;
     const newRemaining = settleAmt >= currentRemLocked - settleEpsLocked
@@ -35956,11 +36283,11 @@ app.post(['/api/ledger/settle', '/api/transactions/settle'], async (req, res) =>
           ledgers,
           settleDebtorUser,
           settleDebtorKeySet,
-          String(settleDebtorUser?.walletCurrency || settleDebtorUser?.preferredCurrency || targetCurrCheck || 'USD')
+          String(settleDebtorUser?.walletCurrency || settleDebtorUser?.preferredCurrency || targetCurrLocked || 'USD')
         );
         const effDebtWalletCurr = settleDebtorWallet.currency || 'USD';
         const effectiveCurCash = settleDebtorWallet.hasExplicitCash ? settleDebtorWallet.cash : 0;
-        const debitInDebtorCurr = serverConvertForTransaction(targetTx, settleAmt, targetCurrCheck, effDebtWalletCurr);
+        const debitInDebtorCurr = serverConvertForTransaction(lockedTargetTx, settleAmt, targetCurrLocked, effDebtWalletCurr);
         if (effectiveCurCash - debitInDebtorCurr < -0.001) {
           return res.status(400).json({
             success: false,
@@ -35975,10 +36302,10 @@ app.post(['/api/ledger/settle', '/api/transactions/settle'], async (req, res) =>
     const settleRepaymentRecord = {
       repaymentId: isFullySettled ? `settle_${cleanTxId}` : generateCsprngToken(`settle_part_${cleanTxId}`),
       settlementTxId: isFullySettled ? cleanTxId : undefined,
-      payerUsername: payerUsername || targetTx.targetUsername || 'payer',
+      payerUsername: payerUsername || lockedTargetTx.targetUsername || 'payer',
       amount: settleAmt,
       date: new Date().toISOString(),
-      note: isFullySettled ? 'تصفية ذرية نهائية مكتملة' : `تسوية جزئية بقيمة ${settleAmt} ${targetCurrCheck}`,
+      note: isFullySettled ? 'تصفية ذرية نهائية مكتملة' : `تسوية جزئية بقيمة ${settleAmt} ${targetCurrLocked}`,
     };
     const creditedEntries = new Set<any>();
     const dirtyCreditors = new Map<string, ServerUser>();
@@ -35990,8 +36317,8 @@ app.post(['/api/ledger/settle', '/api/transactions/settle'], async (req, res) =>
 
       for (const tx of entry.transactions) {
         if (tx.id === cleanTxId || tx.originalTxId === cleanTxId ||
-            (targetTx?.originalTxId && (tx.id === targetTx.originalTxId || tx.originalTxId === targetTx.originalTxId)) ||
-            (targetTx?.id && (tx.id === targetTx.id || tx.originalTxId === targetTx.id)) ||
+            (lockedTargetTx?.originalTxId && (tx.id === lockedTargetTx.originalTxId || tx.originalTxId === lockedTargetTx.originalTxId)) ||
+            (lockedTargetTx?.id && (tx.id === lockedTargetTx.id || tx.originalTxId === lockedTargetTx.id)) ||
             (cleanTxId && tx.id && (tx.id === `tx_mirror_${cleanTxId}` || cleanTxId === `tx_mirror_${tx.id}`))) {
           tx.settled = isFullySettled;
           tx.remainingAmount = newRemaining;
@@ -36012,7 +36339,7 @@ app.post(['/api/ledger/settle', '/api/transactions/settle'], async (req, res) =>
           // Credit cash to the creditor's wallet once via canonical _ONLINE wallet resolution & full alias sync
           if (isCreditorLedgerCopyServer(tx) && !creditedEntries.has(entry) && ledgerKey.endsWith('_ONLINE') && !ledgerKey.endsWith('_accounts_list')) {
             creditedEntries.add(entry);
-            const txCurr = String(tx.originalCurrency || targetTx?.originalCurrency || 'USD').toUpperCase();
+            const txCurr = String(tx.originalCurrency || lockedTargetTx?.originalCurrency || 'USD').toUpperCase();
             const ownerUser = entry.userId
               ? users.find((u) => u && u.id && String(u.id).toLowerCase() === String(entry.userId).toLowerCase())
               : (entry.username ? users.find((u) => u && sanitizeUsername(u.username) === sanitizeUsername(entry.username)) : undefined);
@@ -36084,7 +36411,7 @@ app.post(['/api/ledger/settle', '/api/transactions/settle'], async (req, res) =>
       amountSettled: settleAmt,
       message: isFullySettled
         ? 'تمت تصفية الدين وتحديث كاش المحفظة لمرة واحدة فقط بنجاح وتأمين القفل الذري ✓'
-        : `تم خصم ${settleAmt} ${targetCurrCheck} من الدين بنجاح، والمتبقي ${newRemaining} ${targetCurrCheck}`,
+        : `تم خصم ${settleAmt} ${targetCurrLocked} من الدين بنجاح، والمتبقي ${newRemaining} ${targetCurrLocked}`,
     };
     if (scopedSettleIdemKey) {
       recordPersistedLedgerIdempotencyOp(ledgers, scopedSettleIdemKey, 200, settleResponseBody, Object.values(ledgers).filter((e) => e && Array.isArray(e.transactions)));
@@ -36092,6 +36419,9 @@ app.post(['/api/ledger/settle', '/api/transactions/settle'], async (req, res) =>
     await saveChangedLedgerKeys(ledgers, beforeSnap);
     if (dirtyCreditors.size > 0) {
       await Promise.all(Array.from(dirtyCreditors.values()).map((u) => saveUserRecord(u, { strict: true })));
+    }
+    if (scopedSettleIdemKey) {
+      idempotencyCache.set(scopedSettleIdemKey, { status: 200, body: settleResponseBody, createdAt: Date.now() });
     }
     didSettle = isFullySettled;
 
@@ -37560,21 +37890,24 @@ app.post('/api/transactions/tri-currency-settle', async (req, res) => {
 
     for (const a of triAliases) activeResolvingTransactions.add(a);
     const triCloudLockHandle: CloudflareTxLockHandle = { lockKeys: [] };
+    let triCloudLockAcquired = false;
     try {
-    if (!(await acquireCloudflareTxLocks(triAliases, { action: 'TRI_SETTLE' }, triCloudLockHandle))) {
-      return res.status(409).json({
-        success: false,
-        conflict: true,
-        error: 'طلب تصفية متزامن قيد المعالجة لهذه المعاملة بالفعل (409 Conflict: Concurrent Transaction Settlement Detected)',
-      });
-    }
-
     const triLockKeys = Array.from(new Set([
       String(payerUsername || auth.authUser.id || '').trim().toLowerCase().replace(/^@+/, ''),
       String(req.body?.creditorUsername || req.body?.recipientUsername || req.body?.counterpartyUsername || '').trim().toLowerCase().replace(/^@+/, ''),
       ...triAliases,
     ].filter(Boolean)));
     return await withExpandedUserLocks(triLockKeys, async ({ requestRelock }) => {
+    if (!triCloudLockAcquired) {
+      if (!(await acquireCloudflareTxLocks(triAliases, { action: 'TRI_SETTLE' }, triCloudLockHandle))) {
+        return res.status(409).json({
+          success: false,
+          conflict: true,
+          error: 'طلب تصفية متزامن قيد المعالجة لهذه المعاملة بالفعل (409 Conflict: Concurrent Transaction Settlement Detected)',
+        });
+      }
+      triCloudLockAcquired = true;
+    }
     await getUsersByKeys(triLockKeys);
     const ledgers = await loadLedgersByTxOrUserKeys(cleanTriTxId, triLockKeys);
     const beforeSnap = snapshotLedgerEntries(ledgers);
@@ -37820,11 +38153,14 @@ app.post('/api/transactions/tri-currency-settle', async (req, res) => {
     }
 
     if (debtTx.pendingAmountModification?.status === 'PENDING') {
-      return res.status(409).json({
-        success: false,
-        conflict: true,
-        error: 'يوجد طلب تعديل معلق على قيمة هذا الدين ويجب البت فيه قبل التصفية (409 Conflict: Pending Modification)',
-      });
+      return res.status(409).json(
+        buildTxConflictPayloadServer(
+          ledgers,
+          debtTx,
+          auth.authUser,
+          'يوجد طلب تعديل معلق على قيمة هذا الدين ويجب البت فيه قبل التصفية (409 Conflict: Pending Modification)'
+        )
+      );
     }
 
     const currentRemaining = debtTx.remainingAmount !== undefined ? debtTx.remainingAmount : (debtTx.originalAmount || Math.abs(debtTx.signedAmount));

@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { ShieldCheck, X, Fingerprint, AlertCircle } from 'lucide-react';
+import { ShieldCheck, X, Fingerprint, AlertCircle, Loader2 } from 'lucide-react';
 import { PinKeypad } from './PinKeypad';
 import { PatternLock } from './PatternLock';
 import { apiService } from '../services/apiService';
@@ -43,6 +43,22 @@ export const StepUpBatchSyncModal: React.FC<StepUpBatchSyncModalProps> = ({
     }
   }, [isOpen]);
 
+  useEffect(() => {
+    if (!isOpen) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        if (isVerifying) {
+          e.preventDefault();
+          e.stopPropagation();
+          return;
+        }
+        onCancel();
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [isOpen, isVerifying, onCancel]);
+
   if (!isOpen) return null;
 
   const triggerError = (msg: string) => {
@@ -50,6 +66,11 @@ export const StepUpBatchSyncModal: React.FC<StepUpBatchSyncModalProps> = ({
     setErrorMsg(msg);
     setPin('');
     setTimeout(() => setIsError(false), 700);
+  };
+
+  const handleSafeCancel = () => {
+    if (isVerifying) return;
+    onCancel();
   };
 
   const handlePinKeyPress = async (digit: string) => {
@@ -135,7 +156,15 @@ export const StepUpBatchSyncModal: React.FC<StepUpBatchSyncModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-[70] flex items-center justify-center p-4 bg-slate-950/80 backdrop-blur-md">
+    <div
+      className="fixed inset-0 z-[70] flex items-center justify-center p-4 bg-slate-950/80 backdrop-blur-md"
+      onClick={(e) => {
+        if (e.target === e.currentTarget && isVerifying) {
+          e.preventDefault();
+          e.stopPropagation();
+        }
+      }}
+    >
       <div
         className="w-full max-w-md bg-slate-900 border border-slate-700/80 rounded-3xl shadow-2xl p-6 text-slate-100 relative animate-in fade-in zoom-in-95 duration-150"
         role="dialog"
@@ -143,9 +172,10 @@ export const StepUpBatchSyncModal: React.FC<StepUpBatchSyncModalProps> = ({
       >
         <button
           type="button"
-          onClick={onCancel}
+          disabled={isVerifying}
+          onClick={handleSafeCancel}
           aria-label={isArabic ? 'إغلاق' : 'Close'}
-          className="p-2 rounded-full text-slate-400 hover:text-white hover:bg-slate-800 transition-colors absolute top-4 right-4 cursor-pointer"
+          className="p-2 rounded-full text-slate-400 hover:text-white hover:bg-slate-800 transition-colors absolute top-4 right-4 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
         >
           <X className="w-5 h-5" />
         </button>
@@ -163,6 +193,13 @@ export const StepUpBatchSyncModal: React.FC<StepUpBatchSyncModalProps> = ({
               : `Internet restored with (${pendingCount}) queued offline direct transactions. Verify once to sync all of them to the server.`}
           </p>
         </div>
+
+        {isVerifying && (
+          <div className="mb-4 p-2.5 rounded-xl bg-emerald-500/15 border border-emerald-500/30 text-emerald-300 text-xs font-semibold flex items-center justify-center gap-2">
+            <Loader2 className="w-4 h-4 flex-shrink-0 animate-spin text-emerald-400" />
+            <span>{isArabic ? 'جاري التحقق وإرسال الدفعة للسيرفر...' : 'Verifying & syncing batch to server...'}</span>
+          </div>
+        )}
 
         {errorMsg && (
           <div className="mb-4 p-2.5 rounded-xl bg-rose-500/15 border border-rose-500/30 text-rose-300 text-xs font-semibold flex items-center gap-2">
@@ -185,10 +222,22 @@ export const StepUpBatchSyncModal: React.FC<StepUpBatchSyncModalProps> = ({
                   type="button"
                   onClick={handleBiometricVerify}
                   disabled={isVerifying}
-                  className="mt-4 px-4 py-2 rounded-xl bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/30 text-emerald-300 text-xs font-bold flex items-center gap-2 cursor-pointer transition-colors"
+                  className="mt-4 px-4 py-2 rounded-xl bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/30 text-emerald-300 text-xs font-bold flex items-center gap-2 cursor-pointer transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
                 >
-                  <Fingerprint className="w-4 h-4" />
-                  <span>{isArabic ? 'التحقق بالبصمة' : 'Verify with Biometrics'}</span>
+                  {isVerifying ? (
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                  ) : (
+                    <Fingerprint className="w-4 h-4" />
+                  )}
+                  <span>
+                    {isVerifying
+                      ? isArabic
+                        ? 'جاري التحقق...'
+                        : 'Verifying...'
+                      : isArabic
+                      ? 'التحقق بالبصمة'
+                      : 'Verify with Biometrics'}
+                  </span>
                 </button>
               )}
             </>
@@ -197,20 +246,35 @@ export const StepUpBatchSyncModal: React.FC<StepUpBatchSyncModalProps> = ({
               type="button"
               onClick={handleBiometricVerify}
               disabled={isVerifying}
-              className="my-6 px-6 py-3.5 rounded-2xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold text-sm flex items-center gap-2 cursor-pointer transition-all"
+              className="my-6 px-6 py-3.5 rounded-2xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold text-sm flex items-center gap-2 cursor-pointer transition-all disabled:opacity-50 disabled:cursor-not-allowed"
             >
-              <Fingerprint className="w-5 h-5" />
-              <span>{isArabic ? 'تأكيد بالبصمة وإرسال الدفعة' : 'Verify Biometrics & Sync'}</span>
+              {isVerifying ? (
+                <Loader2 className="w-5 h-5 animate-spin" />
+              ) : (
+                <Fingerprint className="w-5 h-5" />
+              )}
+              <span>
+                {isVerifying
+                  ? isArabic
+                    ? 'جاري التحقق والمزامنة...'
+                    : 'Verifying & syncing...'
+                  : isArabic
+                  ? 'تأكيد بالبصمة وإرسال الدفعة'
+                  : 'Verify Biometrics & Sync'}
+              </span>
             </button>
           ) : (
             <PinKeypad
               pin={pin}
               maxDigits={4}
               onKeyPress={handlePinKeyPress}
-              onDelete={() => setPin((p) => p.slice(0, -1))}
+              onDelete={() => {
+                if (!isVerifying) setPin((p) => p.slice(0, -1));
+              }}
               onBiometric={biometricsEnabled ? handleBiometricVerify : undefined}
               showBiometric={biometricsEnabled}
               isError={isError}
+              disabled={isVerifying}
               lang={lang}
             />
           )}
@@ -219,8 +283,9 @@ export const StepUpBatchSyncModal: React.FC<StepUpBatchSyncModalProps> = ({
         <div className="mt-4 flex justify-center">
           <button
             type="button"
-            onClick={onCancel}
-            className="text-xs text-slate-400 hover:text-slate-200 underline cursor-pointer"
+            disabled={isVerifying}
+            onClick={handleSafeCancel}
+            className="text-xs text-slate-400 hover:text-slate-200 underline cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
           >
             {isArabic ? 'تأجيل المزامنة الآن (ستبقى المعاملات محفوظة محلياً)' : 'Defer sync for now (transactions remain safely queued locally)'}
           </button>
