@@ -109,7 +109,7 @@ describe('Sync Lifecycle, Keepalive, Flush Queue, Field Clearing & Account Isola
 
       expect(capturedCalls).toHaveLength(9);
       for (const call of capturedCalls) {
-        expect(call.init.keepalive).toBe(true);
+        expect(call.init.keepalive).toBeUndefined();
       }
 
       // Now test > 60KB payload omits keepalive

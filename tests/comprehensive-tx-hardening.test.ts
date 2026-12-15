@@ -599,7 +599,7 @@ describe('Comprehensive Transaction Hardening Suite', () => {
         expect(delCalls).toHaveLength(2);
         expect(delCalls[0].headers['x-idempotency-key']).toBe('del_fixed_1');
         expect(delCalls[1].headers['x-idempotency-key']).toBe('del_fixed_1');
-        expect(delCalls[0].keepalive).toBe(true);
+        expect(delCalls[0].keepalive).toBeUndefined();
       } finally {
         (global as any).fetch = origFetch;
       }

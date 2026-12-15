@@ -693,7 +693,7 @@ export const SecurityLockScreen: React.FC<SecurityLockScreenProps> = ({
                 onClick={() => setShowResetConfirm(false)}
                 className="px-4 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white text-xs font-semibold transition-all cursor-pointer border border-slate-700"
               >
-                {isArabic ? 'إلغاء' : 'Cancel'}
+                {isArabic ? 'إغلاق' : 'Close'}
               </button>
             </div>
           </div>

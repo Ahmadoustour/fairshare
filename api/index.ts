@@ -7900,8 +7900,15 @@ function mergeRemoteLedgerEntry(key: string, remoteEntry: ServerLedgerEntry, loc
         tx.status === 'CANCELLED' ||
         Boolean(tx.canceledBy);
       if (prevFinal && !txFinal) continue;
+      const prevVer = getTxVersionServer(prev);
+      const txVer = getTxVersionServer(tx);
+      const mergedVer = Math.max(prevVer, txVer);
       const prevPending = prev.status === 'PENDING_APPROVAL';
-      const prevNewer = Boolean(prev.updatedAt && tx.updatedAt && new Date(prev.updatedAt) > new Date(tx.updatedAt));
+      const prevHigherVer = prevVer > txVer;
+      const txHigherVer = txVer > prevVer;
+      const prevNewer = prevHigherVer
+        ? true
+        : (txHigherVer ? false : Boolean(prev.updatedAt && tx.updatedAt && new Date(prev.updatedAt) > new Date(tx.updatedAt)));
       const baseWinner = ((txFinal && prevPending) || !prevNewer) ? tx : prev;
       const baseOther = baseWinner === tx ? prev : tx;
       if (baseWinner.status === 'CONFIRMED' && baseOther.status === 'CONFIRMED') {
@@ -7927,6 +7934,7 @@ function mergeRemoteLedgerEntry(key: string, remoteEntry: ServerLedgerEntry, loc
         const mergedSettled = isUndatedCf || Boolean(baseWinner.settled || baseOther.settled || (reconciledRem !== undefined && reconciledRem <= 0));
         const mergedConfirmed: any = {
           ...baseWinner,
+          txVersion: mergedVer,
           settled: mergedSettled,
           ...(mergedSettled ? { settledAt: baseWinner.settledAt || baseOther.settledAt } : {}),
           ...(!isUndatedCf && (mergedSettled || reconciledRem !== undefined) ? { remainingAmount: mergedSettled ? 0 : reconciledRem } : {}),
@@ -7953,7 +7961,7 @@ function mergeRemoteLedgerEntry(key: string, remoteEntry: ServerLedgerEntry, loc
         if (mergedConfirmed.pendingExtension === undefined) delete mergedConfirmed.pendingExtension;
         txMap.set(cKey, mergedConfirmed);
       } else if ((txFinal && prevPending) || !prevNewer) {
-        const chosenFinalTx: any = { ...tx };
+        const chosenFinalTx: any = { ...tx, txVersion: mergedVer };
         if (chosenFinalTx.status === 'CONFIRMED') {
           delete chosenFinalTx.canceledBy;
           delete chosenFinalTx.rejectedBy;
@@ -7964,11 +7972,13 @@ function mergeRemoteLedgerEntry(key: string, remoteEntry: ServerLedgerEntry, loc
         }
         txMap.set(cKey, chosenFinalTx);
       } else if (prev.status === 'CONFIRMED') {
-        const cleanPrev: any = { ...prev };
+        const cleanPrev: any = { ...prev, txVersion: mergedVer };
         delete cleanPrev.canceledBy;
         delete cleanPrev.rejectedBy;
         delete cleanPrev.rejectionReason;
         txMap.set(cKey, cleanPrev);
+      } else {
+        txMap.set(cKey, { ...prev, txVersion: mergedVer });
       }
     }
   }
@@ -8789,6 +8799,67 @@ function recordPersistedLedgerIdempotencyOp(
     existing.push({ key: scopedKey, status, body, at: nowAt });
     entry.processedIdempotencyOps = existing.slice(-40);
   }
+}
+
+function getTxVersionServer(tx: any): number {
+  const v = Number(tx?.txVersion);
+  return Number.isFinite(v) && v >= 1 ? Math.floor(v) : 1;
+}
+
+function bumpTxVersionServer(tx: any): number {
+  return getTxVersionServer(tx) + 1;
+}
+
+function parseExpectedTxVersionServer(req: any): number | undefined {
+  const raw = req?.body?.expectedTxVersion ?? req?.headers?.['x-expected-tx-version'];
+  if (raw === undefined || raw === null || String(raw).trim() === '') return undefined;
+  const n = Number(raw);
+  return Number.isFinite(n) && n >= 1 ? Math.floor(n) : undefined;
+}
+
+function buildTxConflictPayloadServer(
+  ledgers: Record<string, ServerLedgerEntry>,
+  authoritativeTx: any,
+  actorUser: ServerUser | undefined,
+  errorMsg: string
+): Record<string, any> {
+  const actorKeys = new Set<string>(
+    [actorUser?.id ? String(actorUser.id).toLowerCase() : '', actorUser?.username ? sanitizeUsername(actorUser.username) : ''].filter(Boolean)
+  );
+  let walletFields: Record<string, any> = {};
+  if (actorUser || actorKeys.size > 0) {
+    try {
+      const canon = resolveCanonicalOnlineWalletServer(
+        ledgers,
+        actorUser,
+        actorKeys,
+        String(actorUser?.walletCurrency || actorUser?.preferredCurrency || 'USD')
+      );
+      if (canon.hasExplicitCash) {
+        walletFields = {
+          walletCash: canon.cash,
+          ...(canon.cashUpdatedAt > 0 ? { walletCashUpdatedAt: canon.cashUpdatedAt } : {}),
+          ...(canon.cashVersion > 0 ? { walletCashVersion: canon.cashVersion } : {}),
+        };
+      }
+    } catch {}
+  }
+  const normalizedAuthTx = authoritativeTx
+    ? { ...authoritativeTx, txVersion: getTxVersionServer(authoritativeTx) }
+    : undefined;
+  return {
+    success: false,
+    conflict: true,
+    ...(normalizedAuthTx
+      ? {
+          authoritativeTransaction: normalizedAuthTx,
+          authoritativeStatus: String(normalizedAuthTx.status || 'PENDING_APPROVAL'),
+          txVersion: getTxVersionServer(normalizedAuthTx),
+        }
+      : {}),
+    ...walletFields,
+    error: errorMsg,
+  };
 }
 
 function collectRelatedKeysFromEntryAndTx(entryKey: string, entry: ServerLedgerEntry, tx?: any): string[] {
@@ -19700,6 +19771,9 @@ app.post(['/api/sync/backup', '/sync/backup', '/api/sync-ledgers', '/sync-ledger
       const prevRank = getBackupTxStatusRank(prev);
       const nextRank = getBackupTxStatusRank(next);
       if (nextRank !== prevRank) return nextRank > prevRank;
+      const prevVer = getTxVersionServer(prev);
+      const nextVer = getTxVersionServer(next);
+      if (nextVer !== prevVer) return nextVer > prevVer;
       const prevSettled = Boolean(prev.settled);
       const nextSettled = Boolean(next.settled);
       if (nextSettled !== prevSettled) return nextSettled;
@@ -20009,8 +20083,10 @@ app.post(['/api/sync/backup', '/sync/backup', '/api/sync-ledgers', '/sync-ledger
             clientTxCidLowForPeer &&
             (serverDeletedContactIdsSet.has(clientTxCidLowForPeer) || deletedContactSet.has(clientTxCidLowForPeer))
           );
+          const safeBackupVer = Math.max(getTxVersionServer(serverMatch), getTxVersionServer(clientTx));
           const mergedPeerSafe: any = {
             ...sanitizedPeerClient,
+            txVersion: safeBackupVer,
             ...resolvedArch,
             ...(resolvedArch.isArchived ? {} : { archivedAt: undefined }),
             ...(clientMergedFormerFriend
@@ -20115,6 +20191,8 @@ app.post(['/api/sync/backup', '/sync/backup', '/api/sync-ledgers', '/sync-ledger
           continue;
         }
 
+        const directBackupMaxVer = Math.max(getTxVersionServer(serverMatch), getTxVersionServer(clientTx));
+        const isStaleClientTxVersion = getTxVersionServer(clientTx) < getTxVersionServer(serverMatch);
         const isProtectedDirectServer = Boolean(
           !clientMergedFormerFriend &&
           (serverMatch.isImmutable ||
@@ -20125,6 +20203,7 @@ app.post(['/api/sync/backup', '/sync/backup', '/api/sync-ledgers', '/sync-ledger
           const resolvedProtectedArch = resolveTxArchiveStateServer(clientTx, serverMatch, Boolean(clientTx.unarchivedAt));
           const mergedProtectedDirect: any = {
             ...serverMatch,
+            txVersion: directBackupMaxVer,
             ...resolvedProtectedArch,
             amountModificationHistory: modRec.amountModificationHistory,
             pendingAmountModification: modRec.pendingAmountModification,
@@ -20152,14 +20231,15 @@ app.post(['/api/sync/backup', '/sync/backup', '/api/sync-ledgers', '/sync-ledger
         const serverTime = serverMatch.updatedAt ? new Date(serverMatch.updatedAt).getTime() : 0;
         const clientModLen = Array.isArray(clientTx.amountModificationHistory) ? clientTx.amountModificationHistory.length : 0;
         const serverModLen = Array.isArray(serverMatch.amountModificationHistory) ? serverMatch.amountModificationHistory.length : 0;
-        const preferClient = clientModLen > serverModLen || (clientTime >= serverTime) || clientMergedFormerFriend;
-        if (serverTime > clientTime && !preferClient) {
+        const preferClient = !isStaleClientTxVersion && (clientModLen > serverModLen || (clientTime >= serverTime) || clientMergedFormerFriend);
+        if (isStaleClientTxVersion || (serverTime > clientTime && !preferClient)) {
           const serverBase = Math.abs(serverMatch.signedAmount !== undefined ? serverMatch.signedAmount : (serverMatch.originalAmount || 0));
           const resolvedArch = clientMergedFormerFriend
             ? { isArchived: false, unarchivedAt: clientTx.unarchivedAt || nowIso }
             : resolveTxArchiveStateServer(clientTx, serverMatch, Boolean(clientTx.unarchivedAt));
           const mergedServerNewer: any = {
             ...serverMatch,
+            txVersion: directBackupMaxVer,
             ...resolvedArch,
             ...(resolvedArch.isArchived ? {} : { archivedAt: undefined }),
             settled: Boolean(serverMatch.settled || isServerTransactionSettled(serverMatch)),
@@ -20192,6 +20272,7 @@ app.post(['/api/sync/backup', '/sync/backup', '/api/sync-ledgers', '/sync-ledger
           const resolvedArch = resolveTxArchiveStateServer(clientTx, serverMatch, Boolean(clientTx.unarchivedAt));
           const mergedServerSettled: any = {
             ...serverMatch,
+            txVersion: directBackupMaxVer,
             ...resolvedArch,
             settled: true,
             remainingAmount: serverMatch.remainingAmount !== undefined ? serverMatch.remainingAmount : 0,
@@ -20229,6 +20310,7 @@ app.post(['/api/sync/backup', '/sync/backup', '/api/sync-ledgers', '/sync-ledger
 
         const mergedClientDefault: any = {
           ...sanitizeDirectTxClientPayload(clientTx, serverMatch),
+          txVersion: directBackupMaxVer,
           ...resolvedArchDefault,
           ...(serverHasMoreReps
             ? {
@@ -25823,6 +25905,7 @@ app.post(['/api/transactions/create-online', '/transactions/create-online'], asy
         mode: transaction.mode || 'ONLINE',
         status: 'PENDING_APPROVAL',
         isImmutable: false,
+        txVersion: 1,
         note: transaction.note ? `[من @${cleanSenderUser}] ${transaction.note}` : `[معاملة من @${cleanSenderUser}]`,
         updatedAt: nowIso,
       };
@@ -26003,6 +26086,7 @@ app.post(['/api/transactions/create-online', '/transactions/create-online'], asy
       status: 'PENDING_APPROVAL',
       settled: false,
       isImmutable: false,
+      txVersion: 1,
       senderUsername: cleanSenderUser,
       targetUsername: cleanTargetUser,
       ...(sender?.id ? { senderUserId: sender.id } : {}),
@@ -26317,6 +26401,21 @@ app.post(['/api/transactions/respond-online', '/transactions/respond-online', '/
       });
     }
 
+    const rawRespIdempKey = String(req.headers['x-idempotency-key'] || req.body?.idempotencyKey || '').trim().slice(0, 128);
+    const expectedTxVersion = parseExpectedTxVersionServer(req);
+    const scopedRespCacheKey = rawRespIdempKey
+      ? `${String(auth.authUser.id || cleanResponder).toLowerCase()}:resp:${String(actionType || '').trim().toUpperCase()}:${cleanTxId}:${rawRespIdempKey}`
+      : '';
+    if (scopedRespCacheKey) {
+      const cachedRespOp = idempotencyCache.get(scopedRespCacheKey);
+      if (cachedRespOp && Date.now() - cachedRespOp.createdAt < 24 * 60 * 60 * 1000) {
+        return res.status(cachedRespOp.status).json({
+          ...cachedRespOp.body,
+          isIdempotentReplay: true,
+        });
+      }
+    }
+
     const respTxAliases = expandTxLockAliases(cleanTxId);
 
     // In-flight Concurrent Execution Guard (including mirror aliases):
@@ -26331,6 +26430,7 @@ app.post(['/api/transactions/respond-online', '/transactions/respond-online', '/
     // IMMEDIATELY acquire local synchronous mutex locks across all aliases before any ledger scan or async I/O
     for (const a of respTxAliases) activeResolvingTransactions.add(a);
     const respCloudLockHandle: CloudflareTxLockHandle = { lockKeys: [] };
+    let respCloudLockAcquired = false;
     let didCommitRespond = false;
 
     try {
@@ -26361,7 +26461,29 @@ app.post(['/api/transactions/respond-online', '/transactions/respond-online', '/
       const lockKeys = Array.from(new Set([...preLockKeys, ...respTxAliases])).filter(Boolean);
 
       return await withExpandedUserLocks(lockKeys, async ({ requestRelock }) => {
+        if (!respCloudLockAcquired) {
+          if (!(await acquireCloudflareTxLocks(respTxAliases, { responder: cleanResponder }, respCloudLockHandle))) {
+            for (const a of respTxAliases) activeResolvingTransactions.delete(a);
+            return res.status(409).json({
+              success: false,
+              conflict: true,
+              error: 'طلب متزامن قيد المعالجة لهذه المعاملة بالفعل (409 Conflict: Concurrent Transaction Resolution Detected)',
+            });
+          }
+          respCloudLockAcquired = true;
+        }
         let ledgers = await loadLedgersByTxOrUserKeys(cleanTxId, lockKeys, { requireCloud: true, scanAllRemoteCopies: true });
+        if (scopedRespCacheKey) {
+          const persistedRespOp = findPersistedLedgerIdempotencyOp(ledgers, scopedRespCacheKey);
+          if (persistedRespOp) {
+            idempotencyCache.set(scopedRespCacheKey, { status: persistedRespOp.status, body: persistedRespOp.body, createdAt: Date.now() });
+            for (const a of respTxAliases) activeResolvingTransactions.delete(a);
+            return res.status(persistedRespOp.status).json({
+              ...persistedRespOp.body,
+              isIdempotentReplay: true,
+            });
+          }
+        }
         let users = getUsers();
         let senderUser = users.find((u) => u.username.toLowerCase() === cleanSender);
         let responderUser = users.find((u) => u.username.toLowerCase() === cleanResponder);
@@ -26432,18 +26554,38 @@ app.post(['/api/transactions/respond-online', '/transactions/respond-online', '/
       return { primaryFound, confirmedCopy, closedRejCanCopy, immutableHistoryCopy };
     };
 
+    const findBestActorCopyForConflict = (
+      targetLedgers: Record<string, ServerLedgerEntry>,
+      fallbackTx: any
+    ): any => {
+      const actorU = users.find((u) => sanitizeUsername(u.username) === cleanResponder);
+      const actorKeys = new Set<string>([cleanResponder, actorU?.id ? String(actorU.id).toLowerCase() : ''].filter(Boolean));
+      for (const [lk, entry] of Object.entries(targetLedgers || {})) {
+        if (!entry || !Array.isArray(entry.transactions) || lk.endsWith('_accounts_list')) continue;
+        if (!doesLedgerKeyBelongToKeys(lk, entry, actorKeys)) continue;
+        if (actorU && !isUserRecordSubAccountServer(actorU) && isSubAccountLedgerEntryServer(lk, entry, actorU)) continue;
+        const match = entry.transactions.find((t: any) => t && matchesInitialTx(t));
+        if (match) return match;
+      }
+      return fallbackTx;
+    };
+
     const validateRespondTargetState = (targetLedgers: Record<string, ServerLedgerEntry>) => {
       const inspection = inspectTargetLedgersForRespond(targetLedgers);
-      const { confirmedCopy, closedRejCanCopy } = inspection;
+      const { confirmedCopy, closedRejCanCopy, primaryFound } = inspection;
 
       if (confirmedCopy) {
         const txSenderNorm = sanitizeUsername(confirmedCopy.senderUsername || '');
         const isActualSender = !txSenderNorm || txSenderNorm === cleanResponder;
         const cleanReason = typeof reason === 'string' ? reason.trim() : '';
+        const cleanReasonLow = cleanReason.toLowerCase();
         const isDefaultCancelReason =
           !cleanReason ||
           cleanReason === 'ملغاة بواسطة صاحب المعاملة' ||
-          cleanReason === 'Cancelled by sender';
+          cleanReasonLow === 'cancelled by sender' ||
+          cleanReasonLow === 'canceled by sender' ||
+          cleanReasonLow === 'cancelled by transaction owner' ||
+          cleanReasonLow === 'canceled by transaction owner';
         const isSenderWithdrawCancel =
           actionType === 'CANCEL' &&
           cleanSender === cleanResponder &&
@@ -26472,29 +26614,33 @@ app.post(['/api/transactions/respond-online', '/transactions/respond-online', '/
           };
         }
 
+        const authCopyConf = findBestActorCopyForConflict(targetLedgers, confirmedCopy || primaryFound);
         return {
           inspection,
           errorResponse: {
             status: 409,
-            body: {
-              success: false,
-              conflict: true,
-              error: 'تم البت في هذه المعاملة مسبقاً بالسجل المالي ولا يمكن إعادة الاستجابة لها (409 Conflict: Concurrent Transaction Resolution Detected)',
-            },
+            body: buildTxConflictPayloadServer(
+              targetLedgers,
+              authCopyConf,
+              responderUser || senderUser,
+              'تم البت في هذه المعاملة مسبقاً بالسجل المالي ولا يمكن إعادة الاستجابة لها (409 Conflict: Concurrent Transaction Resolution Detected)'
+            ),
           },
         };
       }
 
-      if (closedRejCanCopy && isConfirmed) {
+      if (closedRejCanCopy) {
+        const authCopyClosed = findBestActorCopyForConflict(targetLedgers, closedRejCanCopy || primaryFound);
         return {
           inspection,
           errorResponse: {
             status: 409,
-            body: {
-              success: false,
-              conflict: true,
-              error: 'تم إلغاء أو رفض هذه المعاملة مسبقاً ولا يمكن اعتمادها (409 Conflict: Transaction Already Rejected or Cancelled)',
-            },
+            body: buildTxConflictPayloadServer(
+              targetLedgers,
+              authCopyClosed,
+              responderUser || senderUser,
+              'تم إلغاء أو رفض هذه المعاملة مسبقاً ولا يمكن إعادة تنفيذ الإجراء عليها (409 Conflict: Transaction Already Rejected or Cancelled)'
+            ),
           },
         };
       }
@@ -26587,6 +26733,19 @@ app.post(['/api/transactions/respond-online', '/transactions/respond-online', '/
     ].filter(Boolean);
     const respRelockToken = requestRelock(discoveredPartyLockKeys);
     if (respRelockToken) return respRelockToken;
+
+    if (expectedTxVersion !== undefined && getTxVersionServer(foundTargetTx) !== expectedTxVersion) {
+      for (const a of respTxAliases) activeResolvingTransactions.delete(a);
+      const casCopyInit = findBestActorCopyForConflict(ledgers, foundTargetTx);
+      return res.status(409).json(
+        buildTxConflictPayloadServer(
+          ledgers,
+          casCopyInit,
+          responderUser || senderUser,
+          'تعارض في إصدار المعاملة: تم تحديث المعاملة مسبقاً من طرف آخر (409 Conflict)'
+        )
+      );
+    }
 
     const initialParticipantErr = validateParticipantAndHistory(foundTargetTx, initialValidation.inspection.immutableHistoryCopy);
     if (initialParticipantErr) {
@@ -26850,16 +27009,6 @@ app.post(['/api/transactions/respond-online', '/transactions/respond-online', '/
       }
     }
 
-    // Cross-Serverless Distributed Cloud Lock (Cloudflare D1/KV when configured)
-    if (!(await acquireCloudflareTxLocks(respTxAliases, { responder: cleanResponder }, respCloudLockHandle))) {
-      for (const a of respTxAliases) activeResolvingTransactions.delete(a);
-      return res.status(409).json({
-        success: false,
-        conflict: true,
-        error: 'طلب متزامن قيد المعالجة لهذه المعاملة بالفعل (409 Conflict: Concurrent Transaction Resolution Detected)',
-      });
-    }
-
     // Yield event loop slightly so parallel concurrent requests detect active resolution
     await new Promise((resolve) => setTimeout(resolve, 50));
 
@@ -26909,6 +27058,19 @@ app.post(['/api/transactions/respond-online', '/transactions/respond-online', '/
       for (const a of respTxAliases) activeResolvingTransactions.delete(a);
       return res.status(postLockParticipantErr.status).json(postLockParticipantErr.body);
     }
+    if (expectedTxVersion !== undefined && getTxVersionServer(foundTargetTx) !== expectedTxVersion) {
+      for (const a of respTxAliases) activeResolvingTransactions.delete(a);
+      const casCopyPost = findBestActorCopyForConflict(ledgers, foundTargetTx);
+      return res.status(409).json(
+        buildTxConflictPayloadServer(
+          ledgers,
+          casCopyPost,
+          effectiveResponderUser || effectiveSenderUser,
+          'تعارض في إصدار المعاملة: تم تحديث المعاملة مسبقاً من طرف آخر (409 Conflict)'
+        )
+      );
+    }
+    const nextTargetTxVersion = bumpTxVersionServer(foundTargetTx);
     originalTargetStatus = String(foundTargetTx?.status || 'PENDING_APPROVAL');
     preservedExistingCanceledBy = String(
       postLockValidation.inspection.closedRejCanCopy?.canceledBy ||
@@ -27044,6 +27206,7 @@ app.post(['/api/transactions/respond-online', '/transactions/respond-online', '/
 
           if (isMatch) {
             tx.status = finalStatus;
+            tx.txVersion = nextTargetTxVersion;
             if (isConfirmed) {
               tx.confirmedBy = cleanResponder;
               delete tx.canceledBy;
@@ -27400,6 +27563,7 @@ app.post(['/api/transactions/respond-online', '/transactions/respond-online', '/
               (isConfirmed && (String(tx.id || '').startsWith('tx-settle-') || isTxUndatedCashflow) && !tx.settled))
           ) {
             tx.status = finalStatus;
+            tx.txVersion = nextTargetTxVersion;
             if (isConfirmed) {
               tx.confirmedBy = cleanResponder;
               delete tx.canceledBy;
@@ -27508,6 +27672,7 @@ app.post(['/api/transactions/respond-online', '/transactions/respond-online', '/
                       note: `تم تأكيد استلام سداد بقيمة ${roundServerCurrency(paidSliceInPayCurr, payCurrency)} ${payCurrency}${isCross ? ` (يعادل ${settleInDebtCurr} ${debtCurrency})` : ''} بواسطة @${sweepRepRecipient} ✓`,
                     });
                   }
+                  debtTx.txVersion = bumpTxVersionServer(debtTx);
                   debtTx.updatedAt = new Date().toISOString();
                   if (debtTx.id) touchedServerDebtIds.add(String(debtTx.id));
                   if (debtTx.originalTxId) touchedServerDebtIds.add(String(debtTx.originalTxId));
@@ -27806,6 +27971,7 @@ app.post(['/api/transactions/respond-online', '/transactions/respond-online', '/
                       delete dTx.pendingSettlement;
                       delete dTx.pendingExtension;
                       if (!dTx.settledAt) dTx.settledAt = new Date().toISOString();
+                      dTx.txVersion = bumpTxVersionServer(dTx);
                       dTx.updatedAt = new Date().toISOString();
                       entryModified = true;
                     }
@@ -27840,9 +28006,11 @@ app.post(['/api/transactions/respond-online', '/transactions/respond-online', '/
                       note: `تم تأكيد استلام سداد بقيمة ${roundServerCurrency(paidSliceInPayCurr, settlePayCurr)} ${settlePayCurr}${isCross ? ` (يعادل ${settleInDebtCurr} ${debtCurrency})` : ''} بواسطة @${recipientUser} ✓`,
                     });
                   }
+                  dTx.txVersion = bumpTxVersionServer(dTx);
                   dTx.updatedAt = new Date().toISOString();
                 } else {
                   delete dTx.pendingSettlement;
+                  dTx.txVersion = bumpTxVersionServer(dTx);
                   dTx.updatedAt = new Date().toISOString();
                 }
                 if (dTx.id) touchedServerDebtIds.add(String(dTx.id));
@@ -28044,6 +28212,7 @@ app.post(['/api/transactions/respond-online', '/transactions/respond-online', '/
                 dTx.pendingSettlement
               ) {
                 delete dTx.pendingSettlement;
+                dTx.txVersion = bumpTxVersionServer(dTx);
                 dTx.updatedAt = new Date().toISOString();
                 if (dTx.id) touchedServerDebtIds.add(String(dTx.id));
                 if (dTx.originalTxId) touchedServerDebtIds.add(String(dTx.originalTxId));
@@ -28053,6 +28222,61 @@ app.post(['/api/transactions/respond-online', '/transactions/respond-online', '/
             if (clearedSettle) lEntry.updatedAt = new Date().toISOString();
           }
         }
+      }
+
+      if (scopedRespCacheKey) {
+        const preSaveRespActorObj = users.find((u) => sanitizeUsername(u.username) === cleanResponder);
+        const preSaveActorKeys = new Set<string>([cleanResponder, preSaveRespActorObj?.id?.toLowerCase()].filter(Boolean) as string[]);
+        const preSaveCanonWallet = resolveCanonicalOnlineWalletServer(
+          ledgers,
+          preSaveRespActorObj,
+          preSaveActorKeys,
+          String(preSaveRespActorObj?.walletCurrency || preSaveRespActorObj?.preferredCurrency || 'USD')
+        );
+        let preSaveActorWalletCash: number | undefined = preSaveCanonWallet.hasExplicitCash
+          ? preSaveCanonWallet.cash
+          : (typeof preSaveRespActorObj?.walletCash === 'number' ? preSaveRespActorObj.walletCash : undefined);
+        let preSaveActorRespTx: any;
+        const preSaveActorDebtsMap = new Map<string, any>();
+        for (const [lk, le] of Object.entries(ledgers)) {
+          if (!le || lk.endsWith('_accounts_list') || !lk.endsWith('_ONLINE')) continue;
+          if (!doesLedgerKeyBelongToKeys(lk, le, preSaveActorKeys)) continue;
+          if (preSaveRespActorObj && !isUserRecordSubAccountServer(preSaveRespActorObj) && isSubAccountLedgerEntryServer(lk, le, preSaveRespActorObj)) continue;
+          if (!preSaveCanonWallet.hasExplicitCash && typeof le.walletCash === 'number') preSaveActorWalletCash = le.walletCash;
+          if (!preSaveActorRespTx && Array.isArray(le.transactions)) {
+            preSaveActorRespTx = le.transactions.find((t: any) => t && (t.id === cleanTxId || (foundTargetTx && isSameServerTransactionEntity(t, foundTargetTx))));
+          }
+          if (touchedServerDebtIds.size > 0 && Array.isArray(le.transactions)) {
+            for (const dt of le.transactions) {
+              if (
+                dt &&
+                !isServerSettlementTx(dt) &&
+                ((dt.id && touchedServerDebtIds.has(String(dt.id))) ||
+                  (dt.originalTxId && touchedServerDebtIds.has(String(dt.originalTxId))))
+              ) {
+                if (dt.id && !preSaveActorDebtsMap.has(String(dt.id))) {
+                  preSaveActorDebtsMap.set(String(dt.id), dt);
+                }
+              }
+            }
+          }
+        }
+        const preSaveRespPayload = {
+          success: true,
+          finalStatus,
+          txVersion: nextTargetTxVersion,
+          ...(typeof preSaveActorWalletCash === 'number' ? { walletCash: preSaveActorWalletCash } : {}),
+          ...(preSaveCanonWallet.cashUpdatedAt > 0 ? { walletCashUpdatedAt: preSaveCanonWallet.cashUpdatedAt } : {}),
+          ...(preSaveCanonWallet.cashVersion > 0 ? { walletCashVersion: preSaveCanonWallet.cashVersion } : {}),
+          ...(preSaveActorRespTx ? { transaction: preSaveActorRespTx } : {}),
+          ...(preSaveActorDebtsMap.size > 0 ? { updatedDebts: Array.from(preSaveActorDebtsMap.values()) } : {}),
+          message: isConfirmed
+            ? `تم توثيق المعاملة وتحديث السجلات رسمياً للمستخدمين @${cleanSender} و @${cleanResponder}`
+            : isCancelledBySender
+            ? `تم إلغاء المعاملة المعلقة بنجاح`
+            : `تم تسجيل رفض المعاملة وتحديث السجلات`,
+        };
+        recordPersistedLedgerIdempotencyOp(ledgers, scopedRespCacheKey, 200, preSaveRespPayload);
       }
 
       await saveChangedLedgerKeys(ledgers, ledgerBeforeSnap);
@@ -28171,9 +28395,10 @@ app.post(['/api/transactions/respond-online', '/transactions/respond-online', '/
       const updatedActorDebts = Array.from(updatedActorDebtsMap.values());
 
       didCommitRespond = true;
-      return res.json({
+      const finalRespPayload = {
         success: true,
         finalStatus,
+        txVersion: nextTargetTxVersion,
         ...(deletedNotificationIds.length > 0 ? { deletedNotificationIds } : {}),
         ...(typeof respActorWalletCash === 'number' ? { walletCash: respActorWalletCash } : {}),
         ...(respActorCanonWallet.cashUpdatedAt > 0 ? { walletCashUpdatedAt: respActorCanonWallet.cashUpdatedAt } : {}),
@@ -28185,7 +28410,11 @@ app.post(['/api/transactions/respond-online', '/transactions/respond-online', '/
           : isCancelledBySender
           ? `تم إلغاء المعاملة المعلقة بنجاح`
           : `تم تسجيل رفض المعاملة وتحديث السجلات`,
-      });
+      };
+      if (scopedRespCacheKey) {
+        idempotencyCache.set(scopedRespCacheKey, { status: 200, body: finalRespPayload, createdAt: Date.now() });
+      }
+      return res.json(finalRespPayload);
     } finally {
       await releaseCloudflareTxLocks(respCloudLockHandle);
       for (const a of respTxAliases) {
@@ -28330,6 +28559,20 @@ app.post(['/api/transactions/extend-debt', '/transactions/extend-debt'], async (
       matchedTargetTx.targetUserId ? String(matchedTargetTx.targetUserId) : '',
     ].filter(Boolean));
     if (extRelock) return extRelock;
+
+    const extExpectedVer = parseExpectedTxVersionServer(req);
+    if (extExpectedVer !== undefined && getTxVersionServer(actorTxCopy || matchedTargetTx) !== extExpectedVer) {
+      return res.status(409).json(
+        buildTxConflictPayloadServer(
+          ledgers,
+          actorTxCopy || matchedTargetTx,
+          extActorUser,
+          isAr
+            ? 'تعارض في إصدار المعاملة: تم تحديث المعاملة مسبقاً من طرف آخر (409 Conflict)'
+            : 'Transaction version conflict: transaction was updated by another party'
+        )
+      );
+    }
 
     const txParticipantA = sanitizeUsername(matchedTargetTx.senderUsername);
     const txParticipantB = sanitizeUsername(matchedTargetTx.targetUsername || matchedTargetTx.contactName);
@@ -28650,6 +28893,7 @@ app.post(['/api/transactions/extend-debt', '/transactions/extend-debt'], async (
             if (!extTs.includes(quotaExtIso)) extTs.push(quotaExtIso);
             tx.extensionTimestamps = extTs;
             delete tx.pendingExtension;
+            tx.txVersion = bumpTxVersionServer(tx);
             tx.updatedAt = nowIso;
             ledgerModified = true;
             updatedCount++;
@@ -28667,6 +28911,7 @@ app.post(['/api/transactions/extend-debt', '/transactions/extend-debt'], async (
             const extTs = Array.isArray(tx.extensionTimestamps) ? [...tx.extensionTimestamps] : [];
             if (!extTs.includes(quotaExtIso)) extTs.push(quotaExtIso);
             tx.extensionTimestamps = extTs;
+            tx.txVersion = bumpTxVersionServer(tx);
             tx.updatedAt = nowIso;
             ledgerModified = true;
             updatedCount++;
@@ -28695,6 +28940,7 @@ app.post(['/api/transactions/extend-debt', '/transactions/extend-debt'], async (
               isShortening: entryShort,
             });
             delete tx.pendingExtension;
+            tx.txVersion = bumpTxVersionServer(tx);
             tx.updatedAt = nowIso;
             ledgerModified = true;
             updatedCount++;
@@ -28728,6 +28974,7 @@ app.post(['/api/transactions/extend-debt', '/transactions/extend-debt'], async (
               tx.lastExtensionRejectedAt = nowIso;
             }
             delete tx.pendingExtension;
+            tx.txVersion = bumpTxVersionServer(tx);
             tx.updatedAt = nowIso;
             ledgerModified = true;
             updatedCount++;
@@ -29362,6 +29609,18 @@ app.post('/api/transactions/edit-pending', async (req, res) => {
       );
       if (editPendRelock) return editPendRelock;
 
+      const editPendExpectedVer = parseExpectedTxVersionServer(req);
+      if (editPendExpectedVer !== undefined && getTxVersionServer(targetTx) !== editPendExpectedVer) {
+        return res.status(409).json(
+          buildTxConflictPayloadServer(
+            ledgers,
+            targetTx,
+            auth.authUser,
+            'تعارض في إصدار المعاملة: تم تحديث هذه المعاملة مسبقاً من طرف آخر (409 Conflict)'
+          )
+        );
+      }
+
       if (isServerImmutableHistoryTx(targetTx)) {
         return res.status(403).json({
           success: false,
@@ -29372,11 +29631,14 @@ app.post('/api/transactions/edit-pending', async (req, res) => {
 
       // Only allow editing if state is PENDING_APPROVAL
       if (targetTx.status !== 'PENDING_APPROVAL' || targetTx.isImmutable) {
-        return res.status(400).json({
-          success: false,
-          conflict: true,
-          error: 'لا يمكن تعديل المعاملة إلا عندما تكون حالتها معلقة (PENDING_APPROVAL) فقط قبل قبولها أو رفضها',
-        });
+        return res.status(409).json(
+          buildTxConflictPayloadServer(
+            ledgers,
+            targetTx,
+            auth.authUser,
+            'لا يمكن تعديل المعاملة إلا عندما تكون حالتها معلقة (PENDING_APPROVAL) فقط قبل قبولها أو رفضها'
+          )
+        );
       }
 
       // Must be initiated by sender
@@ -29748,6 +30010,7 @@ app.post('/api/transactions/edit-pending', async (req, res) => {
               tx.pendingEditTimestamps = pts;
             }
 
+            tx.txVersion = bumpTxVersionServer(tx);
             tx.updatedAt = effNowIso;
             modified = true;
             updatedCount++;
@@ -31215,6 +31478,19 @@ app.post('/api/transactions/settle-direct', async (req, res) => {
         if (!locatedTx) {
           return res.status(404).json({ success: false, error: isArSettle ? 'المعاملة غير موجودة في السجل' : 'Transaction not found on server' });
         }
+        const settleDirectExpectedVer = parseExpectedTxVersionServer(req);
+        if (settleDirectExpectedVer !== undefined && getTxVersionServer(locatedTx) !== settleDirectExpectedVer) {
+          return res.status(409).json(
+            buildTxConflictPayloadServer(
+              ledgers,
+              locatedTx,
+              auth.authUser,
+              isArSettle
+                ? 'تعارض في إصدار المعاملة: تم تحديث هذه المعاملة مسبقاً (409 Conflict)'
+                : 'Transaction version conflict: transaction was already updated'
+            )
+          );
+        }
         if (isServerImmutableHistoryTx(locatedTx)) {
           return res.status(403).json({ success: false, immutableError: true, error: isArSettle ? 'لا يمكن تسوية معاملة تاريخية مقفلة' : 'Cannot settle immutable history record' });
         }
@@ -31340,6 +31616,7 @@ app.post('/api/transactions/settle-direct', async (req, res) => {
               tx.serverWalletDelta = roundServerCurrency(prevTrackedDelta + deltaInTracked, trackedCurr);
             }
             delete tx.pendingSettlement;
+            tx.txVersion = bumpTxVersionServer(tx);
             tx.updatedAt = nowIso;
             entryChanged = true;
           }
@@ -32035,6 +32312,19 @@ app.post('/api/transactions/edit-direct', async (req, res) => {
           error: 'لا يُسمح للحساب الرئيسي بتعديل معاملات الحساب الفرعي دون تحديد الحساب الفرعي',
         });
       }
+      const editDirectExpectedVer = parseExpectedTxVersionServer(req);
+      if (editDirectExpectedVer !== undefined && getTxVersionServer(locatedTx) !== editDirectExpectedVer) {
+        return res.status(409).json(
+          buildTxConflictPayloadServer(
+            ledgers,
+            locatedTx,
+            callerUser || auth.authUser,
+            isArEdit
+              ? 'تعارض في إصدار المعاملة: تم تحديث هذه المعاملة مسبقاً (409 Conflict)'
+              : 'Transaction version conflict: transaction was already updated'
+          )
+        );
+      }
       if (isServerImmutableHistoryTx(locatedTx)) {
         return res.status(403).json({
           success: false,
@@ -32538,6 +32828,7 @@ app.post('/api/transactions/edit-direct', async (req, res) => {
           }
         }
 
+        tx.txVersion = bumpTxVersionServer(tx);
         tx.updatedAt = nowIso;
         modified = true;
         updatedCount++;
@@ -32689,6 +32980,7 @@ app.post('/api/transactions/edit-direct', async (req, res) => {
             tx.serverPrepaidAmount = editPrepaidNextAmount;
             tx.serverPrepaidCurrency = editPrepaidNextCurrency;
           }
+          tx.txVersion = bumpTxVersionServer(tx);
           tx.updatedAt = nowIso;
           peerModified = true;
         }
@@ -32943,6 +33235,18 @@ app.post('/api/transactions/modify-debt', async (req, res) => {
           error: 'لا تملك صلاحية تعديل معاملة دين لا تنتمي إلى حسابك',
         });
       }
+    }
+
+    const modExpectedVer = parseExpectedTxVersionServer(req);
+    if (modExpectedVer !== undefined && getTxVersionServer(refTx) !== modExpectedVer) {
+      return res.status(409).json(
+        buildTxConflictPayloadServer(
+          ledgers,
+          refTx,
+          actorUser || auth.authUser,
+          'تعارض في إصدار المعاملة: تم تحديث هذه المعاملة مسبقاً من طرف آخر (409 Conflict)'
+        )
+      );
     }
 
     if (isServerImmutableHistoryTx(refTx)) {
@@ -33494,6 +33798,7 @@ app.post('/api/transactions/modify-debt', async (req, res) => {
               if (shouldApplyAmountChange && !isSinglePartyDirectDebt) {
                 tx.negotiationCount = getNegotiationCountIn24h(tx);
               }
+              tx.txVersion = bumpTxVersionServer(tx);
               tx.updatedAt = nowIso;
               modified = true;
               updatedCount++;
@@ -33631,6 +33936,7 @@ app.post('/api/transactions/modify-debt', async (req, res) => {
             tx.negotiationTimestamps = updatedTimestamps;
             tx.negotiationCount = newRoundsIn24h;
             tx.pendingAmountModification = { ...pendingModPayload };
+            tx.txVersion = bumpTxVersionServer(tx);
             tx.updatedAt = nowIso;
             modified = true;
             updatedCount++;
@@ -34008,6 +34314,7 @@ app.post('/api/transactions/modify-debt', async (req, res) => {
 
             delete tx.pendingAmountModification;
             tx.settlementLimitResetAt = nowIso;
+            tx.txVersion = bumpTxVersionServer(tx);
             tx.updatedAt = nowIso;
             modified = true;
             updatedCount++;
@@ -34186,6 +34493,7 @@ app.post('/api/transactions/modify-debt', async (req, res) => {
 
             delete tx.pendingAmountModification;
             tx.negotiationCount = getNegotiationCountIn24h(tx);
+            tx.txVersion = bumpTxVersionServer(tx);
             tx.updatedAt = nowIso;
             modified = true;
             updatedCount++;
@@ -34717,6 +35025,18 @@ app.post('/api/transactions/partial-repayment', async (req, res) => {
       });
     }
 
+    const prExpectedVer = parseExpectedTxVersionServer(req);
+    if (prExpectedVer !== undefined && getTxVersionServer(debtTx) !== prExpectedVer) {
+      return res.status(409).json(
+        buildTxConflictPayloadServer(
+          ledgers,
+          debtTx,
+          prActorUser || auth.authUser,
+          'تعارض في إصدار المعاملة: تم تحديث هذا الدين مسبقاً من طرف آخر (409 Conflict)'
+        )
+      );
+    }
+
     if (isServerImmutableHistoryTx(debtTx)) {
       return res.status(403).json({
         success: false,
@@ -35010,6 +35330,7 @@ app.post('/api/transactions/partial-repayment', async (req, res) => {
             if (!tx.settledAt) tx.settledAt = nowIso;
             delete tx.pendingExtension;
           }
+          tx.txVersion = bumpTxVersionServer(tx);
           tx.updatedAt = nowIso;
           modified = true;
           matchedInThisEntry = true;
@@ -35502,6 +35823,17 @@ app.post(['/api/ledger/settle', '/api/transactions/settle'], async (req, res) =>
     if (!lockedTargetTx) {
       return res.status(404).json({ success: false, error: 'معاملة الدين غير موجودة بالسجل' });
     }
+    const ledgerSettleExpectedVer = parseExpectedTxVersionServer(req);
+    if (ledgerSettleExpectedVer !== undefined && getTxVersionServer(lockedTargetTx) !== ledgerSettleExpectedVer) {
+      return res.status(409).json(
+        buildTxConflictPayloadServer(
+          ledgers,
+          lockedTargetTx,
+          auth.authUser,
+          'تعارض في إصدار المعاملة: تم تحديث هذا الدين مسبقاً من طرف آخر (409 Conflict)'
+        )
+      );
+    }
     if (alreadySettledUnderLock || pendingModUnderLock) {
       return res.status(409).json({
         success: false,
@@ -35673,6 +36005,7 @@ app.post(['/api/ledger/settle', '/api/transactions/settle'], async (req, res) =>
           if (!tx.repaymentHistory.some((r: any) => r.repaymentId === settleRepaymentRecord.repaymentId || (isFullySettled && r.settlementTxId === cleanTxId))) {
             tx.repaymentHistory.push(settleRepaymentRecord);
           }
+          tx.txVersion = bumpTxVersionServer(tx);
           tx.updatedAt = new Date().toISOString();
           modified = true;
 
@@ -36519,6 +36852,7 @@ app.post('/api/transactions/settle-multi-debt', async (req, res) => {
             if (!tx.repaymentHistory.some((r: any) => r.repaymentId === repaymentRecord.repaymentId)) {
               tx.repaymentHistory.push(repaymentRecord);
             }
+            tx.txVersion = bumpTxVersionServer(tx);
             tx.updatedAt = new Date().toISOString();
             modified = true;
 
@@ -37079,6 +37413,7 @@ app.post(['/api/debts/netting', '/api/transactions/netting'], async (req, res) =
               if (!tx.repaymentHistory.some((r: any) => r.repaymentId === netRecord.repaymentId)) {
                 tx.repaymentHistory.push(netRecord);
               }
+              tx.txVersion = bumpTxVersionServer(tx);
               tx.updatedAt = nowNetIso;
               touchedLedgers.add(entry);
               entry.updatedAt = nowNetIso;
@@ -37450,6 +37785,18 @@ app.post('/api/transactions/tri-currency-settle', async (req, res) => {
       }
     }
 
+    const triExpectedVer = parseExpectedTxVersionServer(req);
+    if (triExpectedVer !== undefined && getTxVersionServer(debtTx) !== triExpectedVer) {
+      return res.status(409).json(
+        buildTxConflictPayloadServer(
+          ledgers,
+          debtTx,
+          auth.authUser,
+          'تعارض في إصدار المعاملة: تم تحديث هذا الدين مسبقاً من طرف آخر (409 Conflict)'
+        )
+      );
+    }
+
     if (isServerImmutableHistoryTx(debtTx)) {
       return res.status(403).json({
         success: false,
@@ -37630,6 +37977,7 @@ app.post('/api/transactions/tri-currency-settle', async (req, res) => {
             tx.repaymentHistory.push(repaymentRecord);
           }
           latestTriHistory = tx.repaymentHistory;
+          tx.txVersion = bumpTxVersionServer(tx);
           tx.updatedAt = triNowIso;
           modified = true;
 
@@ -38060,6 +38408,8 @@ app.post('/api/sync/backup-merge', async (req, res) => {
             !isDirectTxServer(existing) &&
             (existing.senderUsername || existing.targetUsername || existing.senderUserId || existing.targetUserId)
           );
+          const mergeMaxVer = Math.max(getTxVersionServer(existing), getTxVersionServer(incTx));
+          const isStaleIncVer = getTxVersionServer(incTx) < getTxVersionServer(existing);
           if (isPeerBilateralMerge) {
             const modRec = reconcilePendingAmountModificationServer(existing, undefined);
             const mergedExtHist = existing.extensionHistory;
@@ -38072,6 +38422,7 @@ app.post('/api/sync/backup-merge', async (req, res) => {
             const resolvedPeerArch = resolveTxArchiveStateServer(incTx, existing, Boolean(incTx.unarchivedAt));
             const mergedObj: any = {
               ...existing,
+              txVersion: mergeMaxVer,
               ...resolvedPeerArch,
               amountModificationHistory: modRec.amountModificationHistory,
               pendingAmountModification: modRec.pendingAmountModification,
@@ -38097,15 +38448,17 @@ app.post('/api/sync/backup-merge', async (req, res) => {
           }
 
           const isProtectedDirectMerge = Boolean(
+            isStaleIncVer ||
             existing.isImmutable ||
             existing.settled ||
             (existing.isRequestCashflow && existing.status === 'CONFIRMED')
           );
           if (isProtectedDirectMerge) {
-            const modRecImm = reconcilePendingAmountModificationServer(existing, incTx);
+            const modRecImm = reconcilePendingAmountModificationServer(existing, isStaleIncVer ? undefined : incTx);
             const resolvedDirectArch = resolveTxArchiveStateServer(incTx, existing, Boolean(incTx.unarchivedAt));
             const mergedProtectedObj: any = {
               ...existing,
+              txVersion: mergeMaxVer,
               ...resolvedDirectArch,
               amountModificationHistory: modRecImm.amountModificationHistory,
               pendingAmountModification: modRecImm.pendingAmountModification,
@@ -38155,6 +38508,7 @@ app.post('/api/sync/backup-merge', async (req, res) => {
           const mergedObj: any = {
             ...existing,
             ...sanitizedInc,
+            txVersion: mergeMaxVer,
             ...resolvedDirectUnprotArch,
             ...(mergedRemaining !== undefined ? { remainingAmount: mergedRemaining } : {}),
             settled: mergedSettled,
@@ -39226,11 +39580,14 @@ app.post('/api/transactions/sync-batch', async (req, res) => {
             const existingTx = existingMap.get(t.id);
             if (existingTx) {
               if (existingTx.isDeletedPeerSnapshot || existingTx.isFormerFriendTx) continue;
+              const batchMaxVer = Math.max(getTxVersionServer(existingTx), getTxVersionServer(t));
+              const isStaleBatchVer = getTxVersionServer(t) < getTxVersionServer(existingTx);
               const isPeerBilateralBatch = Boolean(
                 !isDirectTxServer(existingTx) &&
                 (existingTx.senderUsername || existingTx.targetUsername || existingTx.senderUserId || existingTx.targetUserId)
               );
               const isProtectedDirectBatch = Boolean(
+                isStaleBatchVer ||
                 existingTx.isImmutable ||
                 existingTx.settled ||
                 (existingTx.isRequestCashflow && existingTx.status === 'CONFIRMED')
@@ -39239,6 +39596,7 @@ app.post('/api/transactions/sync-batch', async (req, res) => {
                 const resolvedBatchArch = resolveTxArchiveStateServer(t, existingTx, Boolean(t.unarchivedAt));
                 const nextLockedTx: any = {
                   ...existingTx,
+                  txVersion: batchMaxVer,
                   ...resolvedBatchArch,
                 };
                 if (!resolvedBatchArch.isArchived) delete nextLockedTx.archivedAt;
@@ -39250,6 +39608,7 @@ app.post('/api/transactions/sync-batch', async (req, res) => {
               const nextUnprotBatchTx: any = {
                 ...existingTx,
                 ...sanitizedUnprotBatch,
+                txVersion: batchMaxVer,
                 ...resolvedUnprotBatchArch,
               };
               if (!resolvedUnprotBatchArch.isArchived) delete nextUnprotBatchTx.archivedAt;

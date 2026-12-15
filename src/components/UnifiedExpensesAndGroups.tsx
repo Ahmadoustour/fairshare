@@ -148,6 +148,8 @@ interface UnifiedExpensesAndGroupsProps {
   walletCash?: number;
   walletCurrency?: CurrencyCode;
   initialTxStatusFilter?: 'ALL' | 'PENDING' | 'CONFIRMED' | 'REJECTED';
+  onRequestCancelPendingTransaction?: (tx: Transaction) => void;
+  inFlightTxIds?: ReadonlySet<string> | string[];
 }
 
 export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> = ({
@@ -177,10 +179,26 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
   walletCash = 0,
   walletCurrency,
   initialTxStatusFilter,
+  onRequestCancelPendingTransaction,
+  inFlightTxIds,
 }) => {
   const isArabic = lang === 'ar';
   const t = TRANSLATIONS[lang];
   const effectiveWalletCurr = walletCurrency || currencyCode;
+
+  const isTxInFlight = (tx: Transaction): boolean => {
+    if (!inFlightTxIds) return false;
+    const hasId = (id?: string) => {
+      if (!id) return false;
+      const mirror = id.startsWith('tx_mirror_') ? id : `tx_mirror_${id}`;
+      const base = id.startsWith('tx_mirror_') ? id.slice('tx_mirror_'.length) : id;
+      if (Array.isArray(inFlightTxIds)) {
+        return inFlightTxIds.includes(id) || inFlightTxIds.includes(mirror) || inFlightTxIds.includes(base);
+      }
+      return inFlightTxIds.has(id) || inFlightTxIds.has(mirror) || inFlightTxIds.has(base);
+    };
+    return hasId(tx.id) || hasId(tx.originalTxId);
+  };
 
   const [ratesRevision, setRatesRevision] = useState<number>(() => getExchangeRatesRevision());
   useEffect(() => {
@@ -735,6 +753,15 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
     if (isTransactionDeleteDisabled(tx, String(activeSyncMode) !== 'LOCAL', currentUsername)) {
       return;
     }
+    if (isPendingTransactionRecord(tx) && isRequestOrBilateralTransaction(tx)) {
+      if (isTxInFlight(tx)) return;
+      if (onRequestCancelPendingTransaction) {
+        onRequestCancelPendingTransaction(tx);
+      } else {
+        onDeleteTransaction(tx.id);
+      }
+      return;
+    }
     setTxToDelete(tx);
   };
 
@@ -756,7 +783,7 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
               onClick={() => setSearchQuery('')}
               className={`absolute ${isArabic ? 'left-3' : 'right-3'} top-1/2 -translate-y-1/2 text-xs text-slate-400 dark:text-zinc-400 hover:text-slate-700 dark:hover:text-white`}
             >
-              {t.cancel}
+              {isArabic ? 'مسح البحث' : 'Clear'}
             </button>
           )}
         </div>
@@ -1953,6 +1980,7 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                         if (isIncomingPend) {
                           const rounds = getNegotiationCountInLast24Hours(tx);
                           const canNegotiate = !isSettlementClaimPend && !tx.isRequestCashflow && rounds < 3;
+                          const txInFlight = isTxInFlight(tx);
 
                           return (
                             <div className="mx-3.5 mb-3 p-3 rounded-xl bg-amber-500/10 border border-amber-500/30 flex flex-col gap-2.5 animate-in fade-in duration-150">
@@ -1972,22 +2000,24 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                                 <div className="grid grid-cols-2 gap-2">
                                   <button
                                     type="button"
+                                    disabled={txInFlight}
                                     onClick={(e) => {
                                       e.stopPropagation();
-                                      onVerifyTransaction?.(tx, 'CONFIRM');
+                                      if (!txInFlight) onVerifyTransaction?.(tx, 'CONFIRM');
                                     }}
-                                    className="py-2 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 active:scale-[0.98] text-white font-bold text-xs flex items-center justify-center gap-1.5 shadow-xs transition-all cursor-pointer whitespace-nowrap"
+                                    className="py-2 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 active:scale-[0.98] text-white font-bold text-xs flex items-center justify-center gap-1.5 shadow-xs transition-all cursor-pointer whitespace-nowrap disabled:opacity-50 disabled:cursor-not-allowed"
                                   >
                                     <CheckCircle2 className="w-3.5 h-3.5 flex-shrink-0" />
                                     <span>{isArabic ? 'قبول' : 'Accept'}</span>
                                   </button>
                                   <button
                                     type="button"
+                                    disabled={txInFlight}
                                     onClick={(e) => {
                                       e.stopPropagation();
-                                      onVerifyTransaction?.(tx, 'REJECT');
+                                      if (!txInFlight) onVerifyTransaction?.(tx, 'REJECT');
                                     }}
-                                    className="py-2 px-3 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-700 dark:bg-rose-500/10 dark:hover:bg-rose-500/20 dark:text-rose-300 font-bold text-xs flex items-center justify-center gap-1.5 border border-rose-200 dark:border-rose-500/30 transition-all cursor-pointer whitespace-nowrap"
+                                    className="py-2 px-3 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-700 dark:bg-rose-500/10 dark:hover:bg-rose-500/20 dark:text-rose-300 font-bold text-xs flex items-center justify-center gap-1.5 border border-rose-200 dark:border-rose-500/30 transition-all cursor-pointer whitespace-nowrap disabled:opacity-50 disabled:cursor-not-allowed"
                                   >
                                     <XCircle className="w-3.5 h-3.5 flex-shrink-0" />
                                     <span>{isArabic ? 'رفض' : 'Reject'}</span>
@@ -1997,21 +2027,22 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                                 <div className="grid grid-cols-3 gap-1.5 sm:gap-2">
                                   <button
                                     type="button"
+                                    disabled={txInFlight}
                                     onClick={(e) => {
                                       e.stopPropagation();
-                                      onVerifyTransaction?.(tx, 'CONFIRM');
+                                      if (!txInFlight) onVerifyTransaction?.(tx, 'CONFIRM');
                                     }}
-                                    className="py-2 px-1.5 sm:px-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 active:scale-[0.98] text-white font-bold text-[11px] sm:text-xs flex items-center justify-center gap-1 shadow-xs transition-all cursor-pointer whitespace-nowrap"
+                                    className="py-2 px-1.5 sm:px-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 active:scale-[0.98] text-white font-bold text-[11px] sm:text-xs flex items-center justify-center gap-1 shadow-xs transition-all cursor-pointer whitespace-nowrap disabled:opacity-50 disabled:cursor-not-allowed"
                                   >
                                     <CheckCircle2 className="w-3.5 h-3.5 flex-shrink-0" />
                                     <span>{isArabic ? 'قبول' : 'Accept'}</span>
                                   </button>
                                   <button
                                     type="button"
-                                    disabled={!canNegotiate}
+                                    disabled={txInFlight || !canNegotiate}
                                     onClick={(e) => {
                                       e.stopPropagation();
-                                      if (canNegotiate) onOpenNegotiateModal?.(tx);
+                                      if (!txInFlight && canNegotiate) onOpenNegotiateModal?.(tx);
                                     }}
                                     title={
                                       canNegotiate
@@ -2019,7 +2050,7 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                                         : getUnifiedLimitReachedMessage(isArabic)
                                     }
                                     className={`py-2 px-1.5 sm:px-3 rounded-xl font-bold text-[11px] sm:text-xs flex items-center justify-center gap-1 border transition-all whitespace-nowrap ${
-                                      canNegotiate
+                                      !txInFlight && canNegotiate
                                         ? 'bg-blue-50 hover:bg-blue-100 text-blue-700 dark:bg-blue-500/10 dark:hover:bg-blue-500/20 dark:text-blue-300 border-blue-200 dark:border-blue-500/30 cursor-pointer'
                                         : 'bg-slate-100 text-slate-400 dark:bg-zinc-800 dark:text-zinc-500 border-slate-200 dark:border-zinc-700 cursor-not-allowed opacity-60'
                                     }`}
@@ -2029,11 +2060,12 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                                   </button>
                                   <button
                                     type="button"
+                                    disabled={txInFlight}
                                     onClick={(e) => {
                                       e.stopPropagation();
-                                      onVerifyTransaction?.(tx, 'REJECT');
+                                      if (!txInFlight) onVerifyTransaction?.(tx, 'REJECT');
                                     }}
-                                    className="py-2 px-1.5 sm:px-3 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-700 dark:bg-rose-500/10 dark:hover:bg-rose-500/20 dark:text-rose-300 font-bold text-[11px] sm:text-xs flex items-center justify-center gap-1 border border-rose-200 dark:border-rose-500/30 transition-all cursor-pointer whitespace-nowrap"
+                                    className="py-2 px-1.5 sm:px-3 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-700 dark:bg-rose-500/10 dark:hover:bg-rose-500/20 dark:text-rose-300 font-bold text-[11px] sm:text-xs flex items-center justify-center gap-1 border border-rose-200 dark:border-rose-500/30 transition-all cursor-pointer whitespace-nowrap disabled:opacity-50 disabled:cursor-not-allowed"
                                   >
                                     <XCircle className="w-3.5 h-3.5 flex-shrink-0" />
                                     <span>{isArabic ? 'رفض' : 'Reject'}</span>
@@ -2051,6 +2083,7 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                         }
 
                         const isPendingEditLimitReached = !isSettlementClaimPend && getPendingEditCountInLast24Hours(tx) >= 3;
+                        const txInFlight = isTxInFlight(tx);
                         return (
                           <div className="mx-3.5 mb-3 p-3 rounded-xl bg-amber-500/10 border border-amber-500/30 flex flex-col gap-2 animate-in fade-in duration-150">
                             <div className="flex items-center gap-1.5 text-xs font-semibold text-amber-800 dark:text-amber-200">
@@ -2061,14 +2094,14 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                               {!isSettlementClaimPend && (
                                 <button
                                   type="button"
-                                  disabled={isPendingEditLimitReached}
+                                  disabled={txInFlight || isPendingEditLimitReached}
                                   onClick={(e) => {
                                     e.stopPropagation();
-                                    if (!isPendingEditLimitReached) handleStartEditPending(tx);
+                                    if (!txInFlight && !isPendingEditLimitReached) handleStartEditPending(tx);
                                   }}
                                   title={isPendingEditLimitReached ? getUnifiedLimitReachedMessage(isArabic) : undefined}
                                   className={`w-full py-2 px-3 rounded-xl font-bold text-xs flex items-center justify-center gap-1.5 border transition-all whitespace-nowrap ${
-                                    isPendingEditLimitReached
+                                    txInFlight || isPendingEditLimitReached
                                       ? 'bg-slate-100 text-slate-400 dark:bg-zinc-800 dark:text-zinc-500 border-slate-200 dark:border-zinc-700 cursor-not-allowed opacity-60'
                                       : 'bg-blue-50 hover:bg-blue-100 text-blue-700 dark:bg-blue-500/10 dark:hover:bg-blue-500/20 dark:text-blue-300 border-blue-200 dark:border-blue-500/30 cursor-pointer'
                                   }`}
@@ -2079,11 +2112,17 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                               )}
                               <button
                                 type="button"
+                                disabled={txInFlight}
                                 onClick={(e) => {
                                   e.stopPropagation();
-                                  onDeleteTransaction(tx.id);
+                                  if (txInFlight) return;
+                                  if (onRequestCancelPendingTransaction) {
+                                    onRequestCancelPendingTransaction(tx);
+                                  } else {
+                                    onDeleteTransaction(tx.id);
+                                  }
                                 }}
-                                className="w-full py-2 px-3 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-700 dark:bg-rose-500/10 dark:hover:bg-rose-500/20 dark:text-rose-300 font-bold text-xs flex items-center justify-center gap-1.5 border border-rose-200 dark:border-rose-500/30 transition-all cursor-pointer whitespace-nowrap"
+                                className="w-full py-2 px-3 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-700 dark:bg-rose-500/10 dark:hover:bg-rose-500/20 dark:text-rose-300 font-bold text-xs flex items-center justify-center gap-1.5 border border-rose-200 dark:border-rose-500/30 transition-all cursor-pointer whitespace-nowrap disabled:opacity-50 disabled:cursor-not-allowed"
                               >
                                 <XCircle className="w-3.5 h-3.5" />
                                 <span>{isArabic ? 'إلغاء الطلب' : 'Cancel Request'}</span>
@@ -3072,16 +3111,16 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
 
                                 <button
                                   type="button"
-                                  disabled={isDeleteDisabled}
+                                  disabled={isDeleteDisabled || isTxInFlight(tx)}
                                   onClick={(e) => {
-                                    if (isDeleteDisabled) {
+                                    if (isDeleteDisabled || isTxInFlight(tx)) {
                                       e.stopPropagation();
                                       return;
                                     }
                                     handleDeleteClick(tx, e);
                                   }}
                                   className={`p-2 rounded-xl text-xs font-semibold flex items-center gap-1.5 transition-all shadow-xs ${
-                                    isDeleteDisabled
+                                    isDeleteDisabled || isTxInFlight(tx)
                                       ? 'opacity-40 cursor-not-allowed bg-slate-100 text-slate-400 dark:bg-slate-800 dark:text-slate-500 border border-slate-200 dark:border-slate-700'
                                       : 'bg-rose-500/10 hover:bg-rose-500/20 text-rose-700 dark:text-rose-300 border border-rose-500/30 cursor-pointer active:scale-95'
                                   }`}
@@ -3444,7 +3483,7 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                     onClick={() => setEditingPendingTx(null)}
                     className="py-2 px-3 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-zinc-800 dark:hover:bg-zinc-700 text-xs font-bold text-slate-700 dark:text-zinc-300 cursor-pointer"
                   >
-                    {t.cancel}
+                    {t.close}
                   </button>
                   <button
                     type="submit"

@@ -55,6 +55,7 @@ const loadArchiveView = () => import('./components/ArchiveView').then((m) => ({ 
 const loadAccountSecurityView = () => import('./components/AccountSecurityView').then((m) => ({ default: m.AccountSecurityView }));
 const loadQuickInputModal = () => import('./components/QuickInputModal').then((m) => ({ default: m.QuickInputModal }));
 const loadVerificationConfirmModal = () => import('./components/VerificationConfirmModal').then((m) => ({ default: m.VerificationConfirmModal }));
+const loadCancelTransactionModal = () => import('./components/CancelTransactionModal').then((m) => ({ default: m.CancelTransactionModal }));
 const loadDebtExtensionModal = () => import('./components/DebtExtensionModal').then((m) => ({ default: m.DebtExtensionModal }));
 const loadDebtReductionModal = () => import('./components/DebtReductionModal').then((m) => ({ default: m.DebtReductionModal }));
 const loadNegotiateDebtModal = () => import('./components/NegotiateDebtModal').then((m) => ({ default: m.NegotiateDebtModal }));
@@ -69,6 +70,7 @@ const ArchiveView = lazy(loadArchiveView);
 const AccountSecurityView = lazy(loadAccountSecurityView);
 const QuickInputModal = lazy(loadQuickInputModal);
 const VerificationConfirmModal = lazy(loadVerificationConfirmModal);
+const CancelTransactionModal = lazy(loadCancelTransactionModal);
 const DebtExtensionModal = lazy(loadDebtExtensionModal);
 const DebtReductionModal = lazy(loadDebtReductionModal);
 const NegotiateDebtModal = lazy(loadNegotiateDebtModal);
@@ -296,6 +298,18 @@ export default function App() {
     transaction: null,
     actionType: 'CONFIRM',
   });
+  const [cancelModalState, setCancelModalState] = useState<{
+    isOpen: boolean;
+    transaction: Transaction | null;
+    isSubmitting: boolean;
+    error: string | null;
+  }>({
+    isOpen: false,
+    transaction: null,
+    isSubmitting: false,
+    error: null,
+  });
+  const [inFlightTxIds, setInFlightTxIds] = useState<string[]>([]);
   const [singleTxToSettle, setSingleTxToSettle] = useState<Transaction | null>(null);
   const [settings, setSettings] = useState<AppSettings>(() => {
     return storageService.getSettings(initialContext.accId, initialContext.mode);
@@ -507,9 +521,23 @@ export default function App() {
     }
   };
 
+  const addInFlightTxAliases = (aliases: Iterable<string>) => {
+    const list = Array.from(new Set(Array.from(aliases).filter(Boolean)));
+    if (list.length === 0) return;
+    for (const a of list) inFlightVerifyTxIdsRef.current.add(a);
+    setInFlightTxIds((prev) => Array.from(new Set([...prev, ...list])));
+  };
+
+  const removeInFlightTxAliases = (aliases: Iterable<string>) => {
+    const removeSet = new Set(Array.from(aliases).filter(Boolean));
+    if (removeSet.size === 0) return;
+    for (const a of removeSet) inFlightVerifyTxIdsRef.current.delete(a);
+    setInFlightTxIds((prev) => prev.filter((id) => !removeSet.has(id)));
+  };
+
   const flushDeferredAutoBackupIfIdle = (mutEpoch: number) => {
     if (mutEpoch !== activeAccountEpochRef.current) return;
-    if (getTotalPendingTxQueueCount() !== 0 || isFlushingOfflineDirectRef.current) return;
+    if (getTotalPendingTxQueueCount() !== 0 || inFlightVerifyTxIdsRef.current.size > 0 || isFlushingOfflineDirectRef.current) return;
     const deferred = deferredAutoBackupRef.current;
     if (!deferred) return;
     deferredAutoBackupRef.current = null;
@@ -2076,6 +2104,7 @@ export default function App() {
       loadNegotiateDebtModal(),
       loadNotificationCenterModal(),
       loadVerificationConfirmModal(),
+      loadCancelTransactionModal(),
       loadStepUpBatchSyncModal(),
     ]);
   }, [authUser?.id, isNetworkOnline]);
@@ -4895,7 +4924,7 @@ export default function App() {
         broadcastRealtimeSync();
         return;
       }
-      if ((getTotalPendingTxQueueCount() > 1 || isFlushingOfflineDirectRef.current) && !onRejected) {
+      if ((getTotalPendingTxQueueCount() > 1 || inFlightVerifyTxIdsRef.current.size > 0 || isFlushingOfflineDirectRef.current) && !onRejected) {
         const prevDeferred = deferredAutoBackupRef.current;
         deferredAutoBackupRef.current = {
           contacts: effectiveContacts,
@@ -5987,6 +6016,17 @@ export default function App() {
       }
     }
 
+    const isPendingBilateralRequest = Boolean(
+      authUser &&
+      isPendingApproval &&
+      isReqOrBilateral &&
+      (tx.targetUsername || tx.senderUsername)
+    );
+    if (isPendingBilateralRequest) {
+      handleOpenCancelTransactionModal(tx);
+      return;
+    }
+
     const isDirect = !isReqOrBilateral && Boolean(
       !tx.isDirectDebt &&
       (tx.isDirectCashflow || tx.flowType === 'INCOME' || tx.flowType === 'EXPENSE')
@@ -6037,24 +6077,15 @@ export default function App() {
       tx.id?.startsWith('tx-settle-') ||
       tx.debtTransactionId
     );
-    const isPendingBilateralRequest = Boolean(
-      authUser &&
-      isPendingApproval &&
-      isReqOrBilateral &&
-      (tx.targetUsername || tx.senderUsername)
-    );
 
     const delTrackingAliases = Array.from(new Set([
       ...expandClientTxAliases(id),
       ...(!isSettlementTx && tx.originalTxId ? expandClientTxAliases(tx.originalTxId) : []),
       ...(isSettlementTx && tx.originalTxId && String(tx.originalTxId).startsWith('tx-settle-') ? expandClientTxAliases(tx.originalTxId) : []),
     ]));
-    if (!isPendingBilateralRequest) {
-      // Non-pending-bilateral guards passed: track deleted transaction ID aliases (NEVER track parent debt originalTxId for settlement requests!)
-      for (const da of delTrackingAliases) {
-        deletedTxIdsRef.current.add(da);
-        storageService.trackDeletedTransactionKey(da, activeAccount.id, activeAccount.mode);
-      }
+    for (const da of delTrackingAliases) {
+      deletedTxIdsRef.current.add(da);
+      storageService.trackDeletedTransactionKey(da, activeAccount.id, activeAccount.mode);
     }
 
     // Direct Debt Deletion OR Pending/Rejected/Cancelled Bilateral Transaction Deletion
@@ -11728,6 +11759,440 @@ export default function App() {
     });
   };
 
+  const handleOpenCancelTransactionModal = (tx: Transaction) => {
+    if (!tx) return;
+    const latestTx = (transactionsRef.current || transactions).find((t) => t.id === tx.id) || tx;
+    const aliases = [
+      ...expandClientTxAliases(latestTx.id),
+      ...(latestTx.originalTxId ? expandClientTxAliases(latestTx.originalTxId) : []),
+    ];
+    if (aliases.some((a) => inFlightVerifyTxIdsRef.current.has(a))) return;
+    setCancelModalState({
+      isOpen: true,
+      transaction: latestTx,
+      isSubmitting: false,
+      error: null,
+    });
+  };
+
+  const handleCloseCancelTransactionModal = () => {
+    setCancelModalState((prev) => {
+      if (prev.isSubmitting) return prev;
+      return {
+        isOpen: false,
+        transaction: null,
+        isSubmitting: false,
+        error: null,
+      };
+    });
+  };
+
+  const handleExecuteCancelPendingTransaction = async (tx: Transaction): Promise<void> => {
+    if (!tx) return;
+    const baseTxs = transactionsRef.current || transactions;
+    const targetTx = baseTxs.find((t) => t.id === tx.id) || tx;
+    const isSettlementTx = Boolean(
+      isSettlementTransaction(targetTx) ||
+      targetTx.subType === 'SETTLEMENT' ||
+      targetTx.id?.startsWith('tx-settle-') ||
+      targetTx.debtTransactionId
+    );
+    const cancelQueueAliases = Array.from(
+      new Set<string>([
+        ...expandClientTxAliases(targetTx.id),
+        ...(!isSettlementTx && targetTx.originalTxId ? expandClientTxAliases(targetTx.originalTxId) : []),
+        ...(isSettlementTx && targetTx.originalTxId && String(targetTx.originalTxId).startsWith('tx-settle-')
+          ? expandClientTxAliases(targetTx.originalTxId)
+          : []),
+      ])
+    );
+
+    if (cancelQueueAliases.some((a) => inFlightVerifyTxIdsRef.current.has(a))) {
+      return;
+    }
+
+    if (activeAccount.mode === 'ONLINE' && (!isNetworkOnline || (typeof navigator !== 'undefined' && navigator.onLine === false))) {
+      const offlineErr = isArabic
+        ? '⚠️ لا يوجد اتصال بالإنترنت، يرجى التحقق من الشبكة والمحاولة مجدداً'
+        : '⚠️ No internet connection, please check your network and try again.';
+      setCancelModalState((prev) => ({
+        ...prev,
+        isSubmitting: false,
+        error: offlineErr,
+      }));
+      showToast(offlineErr);
+      return;
+    }
+
+    if (!authUser || activeAccount.mode !== 'ONLINE') {
+      const cancelActorClean = (authUser?.username || activeAccount.name || '').replace(/^@+/, '');
+      const cancelNowIso = new Date().toISOString();
+      const delAliasSet = new Set(cancelQueueAliases);
+      const nextTxs = deduplicateLedgerTransactions(
+        baseTxs.map((t) => {
+          const matchesCancelled =
+            expandClientTxAliases(t.id).some((a) => delAliasSet.has(a)) ||
+            (!isSettlementTx && t.originalTxId && expandClientTxAliases(t.originalTxId).some((a) => delAliasSet.has(a)));
+          if (matchesCancelled) {
+            return {
+              ...t,
+              status: 'REJECTED' as const,
+              canceledBy: cancelActorClean,
+              rejectedBy: cancelActorClean,
+              rejectionReason: isArabic ? 'ملغاة بواسطة صاحب المعاملة' : 'Cancelled by transaction owner',
+              isImmutable: false,
+              updatedAt: cancelNowIso,
+            };
+          }
+          return t;
+        })
+      );
+      const nextContacts = recalculateContactBalances(contactsRef.current || contacts, nextTxs);
+      transactionsRef.current = nextTxs;
+      contactsRef.current = nextContacts;
+      setTransactions(nextTxs);
+      setContacts(nextContacts);
+      storageService.saveTransactions(nextTxs, activeAccount.id, activeAccount.mode);
+      storageService.saveContacts(nextContacts, activeAccount.id, activeAccount.mode);
+      setCancelModalState({ isOpen: false, transaction: null, isSubmitting: false, error: null });
+      showToast(isArabic ? '✓ تم إلغاء المعاملة المعلقة بنجاح' : '✓ Pending transaction cancelled successfully');
+      return;
+    }
+
+    const mutEpoch = activeAccountEpochRef.current;
+    const delAliasSet = new Set(cancelQueueAliases);
+    const targetDebtIdForSettle =
+      targetTx.debtTransactionId ||
+      (isSettlementTx && targetTx.originalTxId && !String(targetTx.originalTxId).startsWith('tx-settle-')
+        ? targetTx.originalTxId
+        : undefined);
+    const targetDebtAliasSet = targetDebtIdForSettle ? new Set(expandClientTxAliases(targetDebtIdForSettle)) : null;
+
+    const myCleanDelUser = cleanUsername(authUser.username);
+    const delLinkedContact = (contactsRef.current || []).find(
+      (c) =>
+        (targetTx.contactId && c.id === targetTx.contactId) ||
+        (targetTx.targetUserId && c.userId === targetTx.targetUserId) ||
+        (targetTx.senderUserId && c.userId === targetTx.senderUserId) ||
+        isTransactionForContact(targetTx, c, authUser.username, authUser.id)
+    );
+    const delContactPeerU = resolveContactPeerUsername(delLinkedContact);
+    const delTargetCand = cleanUsername(targetTx.targetUsername);
+    const delSenderCand = cleanUsername(targetTx.senderUsername);
+    const resolvedCancelTargetUsername =
+      (delTargetCand && delTargetCand !== myCleanDelUser ? delTargetCand : '') ||
+      (delContactPeerU && delContactPeerU !== myCleanDelUser ? delContactPeerU : '') ||
+      (delSenderCand && delSenderCand !== myCleanDelUser ? delSenderCand : '') ||
+      '';
+    const counterUser = (
+      resolvedCancelTargetUsername ||
+      targetTx.targetUsername ||
+      targetTx.senderUsername ||
+      targetTx.contactName ||
+      ''
+    ).replace(/^@+/, '');
+
+    const cancelIdempotencyKey = `cancel_${targetTx.id}_${Date.now()}_${generateSecureIdSuffix(4)}`;
+    const expectedTxVersion = typeof targetTx.txVersion === 'number' ? targetTx.txVersion : undefined;
+
+    setCancelModalState((prev) => ({
+      ...prev,
+      isSubmitting: true,
+      error: null,
+    }));
+    addInFlightTxAliases(cancelQueueAliases);
+    pendingVerificationCountRef.current += 1;
+
+    const applyAuthoritativeTransactionState = (
+      srvTx: Transaction | undefined,
+      fallbackRejected: boolean,
+      walletMeta?: { walletCash?: number; walletCashUpdatedAt?: number; walletCashVersion?: number }
+    ) => {
+      const latestTxs = transactionsRef.current || [];
+      const latestContacts = contactsRef.current || [];
+      const cancelActorClean = (authUser.username || activeAccount.name || '').replace(/^@+/, '');
+      const cancelNowIso = new Date().toISOString();
+      const srvAliases = new Set<string>([
+        ...delAliasSet,
+        ...(srvTx?.id ? expandClientTxAliases(srvTx.id) : []),
+        ...(!isSettlementTx && srvTx?.originalTxId ? expandClientTxAliases(srvTx.originalTxId) : []),
+      ]);
+      const matchedAny = latestTxs.some(
+        (t) =>
+          expandClientTxAliases(t.id).some((a) => srvAliases.has(a)) ||
+          (!isSettlementTx && t.originalTxId && expandClientTxAliases(t.originalTxId).some((a) => srvAliases.has(a))) ||
+          (isSettlementTx && t.originalTxId && String(t.originalTxId).startsWith('tx-settle-') && expandClientTxAliases(t.originalTxId).some((a) => srvAliases.has(a)))
+      );
+
+      const mappedTxs = (matchedAny ? latestTxs : (srvTx ? [srvTx, ...latestTxs] : latestTxs)).map((t) => {
+        const tIsSettle =
+          isSettlementTransaction(t) ||
+          t.subType === 'SETTLEMENT' ||
+          Boolean(t.id?.startsWith('tx-settle-')) ||
+          Boolean(t.debtTransactionId);
+        const isTarget =
+          expandClientTxAliases(t.id).some((a) => srvAliases.has(a)) ||
+          (!tIsSettle && t.originalTxId && expandClientTxAliases(t.originalTxId).some((a) => srvAliases.has(a))) ||
+          (tIsSettle && t.originalTxId && String(t.originalTxId).startsWith('tx-settle-') && expandClientTxAliases(t.originalTxId).some((a) => srvAliases.has(a)));
+        if (isTarget) {
+          if (srvTx) {
+            const mergedTx: any = { ...t, ...srvTx, signedAmount: t.signedAmount };
+            if (mergedTx.status === 'CONFIRMED') {
+              delete mergedTx.canceledBy;
+              delete mergedTx.rejectedBy;
+              delete mergedTx.rejectionReason;
+            } else if (mergedTx.status === 'REJECTED' || mergedTx.status === 'CANCELLED') {
+              delete mergedTx.confirmedBy;
+            }
+            return mergedTx as Transaction;
+          }
+          if (fallbackRejected) {
+            const fallbackTx: any = {
+              ...t,
+              status: 'REJECTED' as const,
+              canceledBy: cancelActorClean,
+              rejectedBy: cancelActorClean,
+              rejectionReason: isArabic ? 'ملغاة بواسطة صاحب المعاملة' : 'Cancelled by transaction owner',
+              isImmutable: false,
+              updatedAt: cancelNowIso,
+            };
+            delete fallbackTx.confirmedBy;
+            return fallbackTx as Transaction;
+          }
+        }
+        if (!tIsSettle && t.pendingSettlement && (!srvTx || srvTx.status === 'REJECTED' || srvTx.status === 'CANCELLED' || fallbackRejected)) {
+          const matchesParentDebt = Boolean(
+            targetDebtAliasSet &&
+            (expandClientTxAliases(t.id).some((a) => targetDebtAliasSet.has(a)) ||
+              (t.originalTxId && expandClientTxAliases(t.originalTxId).some((a) => targetDebtAliasSet.has(a))))
+          );
+          const matchesSettleRef = Boolean(
+            t.pendingSettlement.settlementTxId &&
+            expandClientTxAliases(t.pendingSettlement.settlementTxId).some((a) => srvAliases.has(a))
+          );
+          if (matchesParentDebt || matchesSettleRef) {
+            const { pendingSettlement: _removed, ...rest } = t;
+            return rest as Transaction;
+          }
+        }
+        return t;
+      });
+
+      const finalTxs = deduplicateLedgerTransactions(mappedTxs, { skipClientExistingMerge: true });
+      const finalContacts = recalculateContactBalances(latestContacts, finalTxs);
+      transactionsRef.current = finalTxs;
+      contactsRef.current = finalContacts;
+      setTransactions(finalTxs);
+      setContacts(finalContacts);
+      storageService.saveTransactions(finalTxs, activeAccount.id, activeAccount.mode);
+      storageService.saveContacts(finalContacts, activeAccount.id, activeAccount.mode);
+
+      let nextCash = currentWalletCashRef.current;
+      let nextSettings = settingsRef.current;
+      if (typeof walletMeta?.walletCash === 'number' && !isNaN(walletMeta.walletCash) && shouldAcceptServerWalletCash(walletMeta)) {
+        recordAppliedServerWalletCash(walletMeta);
+        nextCash = walletMeta.walletCash;
+        currentWalletCashRef.current = walletMeta.walletCash;
+        lastLocalWalletCashMutationRef.current = Date.now();
+        nextSettings = { ...settingsRef.current, currentWalletCash: walletMeta.walletCash };
+        settingsRef.current = nextSettings;
+        setSettings(nextSettings);
+        storageService.saveSettings(nextSettings, activeAccount.id, activeAccount.mode);
+        storageService.saveWalletCash(walletMeta.walletCash, activeAccount.id, activeAccount.mode);
+        apiService.updateSessionUser({
+          walletCash: walletMeta.walletCash,
+          ...(typeof walletMeta.walletCashUpdatedAt === 'number' ? { walletCashUpdatedAt: walletMeta.walletCashUpdatedAt } : {}),
+          ...(typeof walletMeta.walletCashVersion === 'number' ? { walletCashVersion: walletMeta.walletCashVersion } : {}),
+        });
+        saveRegisteredUser({ ...authUser, walletCash: walletMeta.walletCash });
+      }
+      return { finalTxs, finalContacts, nextCash, nextSettings };
+    };
+
+    const runQueuedCancel = async () => {
+      try {
+        if (mutEpoch !== activeAccountEpochRef.current) return;
+        const resp = await runTrackedMutation(
+          () =>
+            apiService.respondOnlineTransaction({
+              responderUsername: authUser.username,
+              senderUsername: (targetTx.senderUsername || authUser.username).replace(/^@+/, ''),
+              targetUsername: resolvedCancelTargetUsername || undefined,
+              actionType: 'CANCEL',
+              transactionId: targetTx.id,
+              amount: Math.abs(targetTx.originalAmount || targetTx.signedAmount || 0),
+              currency: targetTx.originalCurrency || settingsRef.current.currency || 'USD',
+              reason: isArabic ? 'ملغاة بواسطة صاحب المعاملة' : 'Cancelled by transaction owner',
+              idempotencyKey: cancelIdempotencyKey,
+              ...(typeof expectedTxVersion === 'number' ? { expectedTxVersion } : {}),
+            }),
+          3500
+        );
+        if (mutEpoch !== activeAccountEpochRef.current) return;
+
+        if (resp && (resp.accountDeleted || resp.sessionRevoked)) {
+          setCancelModalState({ isOpen: false, transaction: null, isSubmitting: false, error: null });
+          forcedLogoutHandlerRef.current(resp.error);
+          return;
+        }
+
+        if (resp && resp.conflict) {
+          const authTx = (resp.authoritativeTransaction || resp.transaction) as Transaction | undefined;
+          const authStatus = String(resp.authoritativeStatus || resp.finalStatus || authTx?.status || '').toUpperCase();
+
+          if (authTx?.id) {
+            const stampedAuthTx: Transaction =
+              typeof resp.txVersion === 'number' && typeof authTx.txVersion !== 'number'
+                ? { ...authTx, txVersion: resp.txVersion }
+                : authTx;
+            applyAuthoritativeTransactionState(stampedAuthTx, false, resp);
+          } else {
+            const restored = await apiService
+              .restoreLedger({
+                userId: authUser.id,
+                accountId: activeAccount.id,
+                mode: 'ONLINE',
+              })
+              .catch(() => null);
+            if (mutEpoch === activeAccountEpochRef.current && restored?.success && Array.isArray(restored.transactions)) {
+              const srvMatch = restored.transactions.find(
+                (st) => st && (delAliasSet.has(st.id) || (st.originalTxId && delAliasSet.has(st.originalTxId)))
+              );
+              if (srvMatch) {
+                applyAuthoritativeTransactionState(srvMatch, false, restored);
+              }
+            }
+          }
+
+          const conflictTxIds = [targetTx.id, targetTx.originalTxId, authTx?.id, authTx?.originalTxId].filter(Boolean) as string[];
+          notificationService.removePendingNotifications(targetTx.id, activeAccount.id);
+          if (targetTx.originalTxId) {
+            notificationService.removePendingNotifications(targetTx.originalTxId, activeAccount.id);
+          }
+          notificationService.pruneExpiredPendingRequestNotifications(
+            { pendingTxIds: conflictTxIds, settleTxIds: conflictTxIds },
+            activeAccount.id
+          );
+
+          setCancelModalState({ isOpen: false, transaction: null, isSubmitting: false, error: null });
+          if (authStatus === 'CONFIRMED') {
+            showToast(
+              isArabic
+                ? '⚠️ تعذر الإلغاء: قام الطرف الآخر بتأكيد المعاملة قبل قليل، وتم تحديث السجل'
+                : '⚠️ Cannot cancel: Counterparty confirmed the transaction moments ago, and the log has been updated'
+            );
+          } else if (authStatus === 'REJECTED' || authStatus === 'CANCELLED') {
+            showToast(
+              isArabic
+                ? '⚠️ تم إغلاق أو إلغاء هذه المعاملة مسبقاً، وتم تحديث السجل من السيرفر'
+                : '⚠️ This transaction was already closed or cancelled; ledger refreshed from server'
+            );
+          } else {
+            showToast(
+              translateServerMessage(resp.error || '', settingsRef.current.language) ||
+                (isArabic
+                  ? '⚠️ تم البت في هذه المعاملة مسبقاً بالسجل المالي، تم تحديث حالتها من السيرفر.'
+                  : '⚠️ This transaction was already finalized on the server; state refreshed.')
+            );
+          }
+          broadcastRealtimeSync();
+          return;
+        }
+
+        if (!resp || !resp.success) {
+          const politeErr =
+            translateServerMessage(resp?.error || resp?.message || '', settingsRef.current.language) ||
+            (resp?.offline
+              ? (isArabic ? '⚠️ لا يوجد اتصال بالإنترنت، يرجى التحقق من الشبكة والمحاولة مجدداً' : '⚠️ No internet connection, please check your network and try again.')
+              : resp?.rateLimitExceeded || resp?.statusCode === 429
+              ? (isArabic ? '⚠️ تم تجاوز حد الطلبات مؤقتاً، يرجى الانتظار لحظات ثم المحاولة مجدداً' : '⚠️ Too many requests right now, please wait a moment and try again.')
+              : resp?.timeout
+              ? (isArabic ? '⚠️ انتهت مهلة الاتصال بالخادم، يرجى المحاولة مرة أخرى' : '⚠️ Request timed out, please try again.')
+              : (isArabic ? '⚠️ تعذر إلغاء المعاملة حالياً، يرجى المحاولة مجدداً' : '⚠️ Unable to cancel transaction right now, please try again.'));
+          setCancelModalState((prev) => ({
+            ...prev,
+            isSubmitting: false,
+            error: politeErr,
+          }));
+          showToast(politeErr);
+          return;
+        }
+
+        // Server 200 confirmed atomic cancellation!
+        const srvCancelTx = (resp as any)?.transaction as Transaction | undefined;
+        const stampedSrvTx =
+          srvCancelTx && typeof resp.txVersion === 'number' && typeof srvCancelTx.txVersion !== 'number'
+            ? { ...srvCancelTx, txVersion: resp.txVersion }
+            : srvCancelTx;
+        const { finalTxs, finalContacts, nextCash, nextSettings } = applyAuthoritativeTransactionState(stampedSrvTx, true, resp);
+
+        const cancelTxIds = [targetTx.id, targetTx.originalTxId, srvCancelTx?.id, srvCancelTx?.originalTxId].filter(Boolean) as string[];
+        if (Array.isArray(resp.deletedNotificationIds) && resp.deletedNotificationIds.length > 0) {
+          notificationService.mergeServerNotifications([], activeAccount.id, resp.deletedNotificationIds);
+        }
+        notificationService.removePendingNotifications(targetTx.id, activeAccount.id);
+        if (targetTx.originalTxId) {
+          notificationService.removePendingNotifications(targetTx.originalTxId, activeAccount.id);
+        }
+        notificationService.pruneExpiredPendingRequestNotifications(
+          { pendingTxIds: cancelTxIds, settleTxIds: cancelTxIds },
+          activeAccount.id
+        );
+
+        const isLastCancelInQueue = getTotalPendingTxQueueCount() <= 1;
+        verificationQueueAnyCommittedRef.current = true;
+        if (typeof resp.walletCash === 'number') {
+          verificationQueueLastServerCashRef.current = resp.walletCash;
+        }
+        if (isLastCancelInQueue) {
+          removeInFlightTxAliases(cancelQueueAliases);
+          verificationQueueLastSyncedRef.current = true;
+          syncCurrentLedger(finalContacts, finalTxs, nextCash, nextSettings);
+          if (counterUser) broadcastRealtimeSync();
+        }
+
+        setCancelModalState({ isOpen: false, transaction: null, isSubmitting: false, error: null });
+        showToast(isArabic ? '✓ تم إلغاء المعاملة المعلقة بنجاح' : '✓ Pending transaction cancelled successfully');
+      } catch (err: any) {
+        if (mutEpoch !== activeAccountEpochRef.current) return;
+        const errText =
+          translateServerMessage(err?.message || '', settingsRef.current.language) ||
+          (isArabic ? '⚠️ تعذر إلغاء المعاملة حالياً، يرجى المحاولة مجدداً' : '⚠️ Unable to cancel transaction right now, please try again.');
+        setCancelModalState((prev) => ({
+          ...prev,
+          isSubmitting: false,
+          error: errText,
+        }));
+        showToast(errText);
+      } finally {
+        removeInFlightTxAliases(cancelQueueAliases);
+        pendingVerificationCountRef.current = Math.max(0, pendingVerificationCountRef.current - 1);
+        setCancelModalState((prev) => (prev.isSubmitting ? { ...prev, isSubmitting: false } : prev));
+        if (pendingVerificationCountRef.current === 0 && mutEpoch === activeAccountEpochRef.current) {
+          if (getTotalPendingTxQueueCount() === 0 && verificationQueueAnyCommittedRef.current && !verificationQueueLastSyncedRef.current) {
+            syncCurrentLedger(contactsRef.current, transactionsRef.current, currentWalletCashRef.current, settingsRef.current);
+            if (counterUser) broadcastRealtimeSync();
+          }
+          verificationQueueAnyCommittedRef.current = false;
+          verificationQueueLastSyncedRef.current = false;
+          verificationQueueLastServerCashRef.current = undefined;
+          flushDeferredAutoBackupIfIdle(mutEpoch);
+        }
+      }
+    };
+
+    await new Promise<void>((resolve) => {
+      const wrapped = async () => {
+        try {
+          await runQueuedCancel();
+        } finally {
+          resolve();
+        }
+      };
+      verificationQueueRef.current = verificationQueueRef.current.then(wrapped, wrapped);
+    });
+  };
+
   const handleExecuteVerification = (
     txId: string,
     actionType: 'CONFIRM' | 'REJECT',
@@ -12225,9 +12690,7 @@ export default function App() {
     if (activeAccount.mode === 'ONLINE' && authUser && counterTarget) {
       const mutEpoch = activeAccountEpochRef.current;
       const txAliasSet = new Set<string>(txVerifyAliases);
-      for (const a of txVerifyAliases) {
-        inFlightVerifyTxIdsRef.current.add(a);
-      }
+      addInFlightTxAliases(txVerifyAliases);
       pendingVerificationCountRef.current += 1;
 
       const rollbackVerification = (errMsg?: string, opts?: { silent?: boolean }) => {
@@ -12288,6 +12751,7 @@ export default function App() {
                 amount: Math.abs(targetTx?.originalAmount || targetTx?.signedAmount || 0),
                 currency: targetTx?.originalCurrency || currencyCode,
                 reason: reason || (isSenderCancelling ? (isArabic ? 'ملغاة بواسطة صاحب المعاملة' : 'Cancelled by transaction owner') : undefined),
+                ...(typeof targetTx?.txVersion === 'number' ? { expectedTxVersion: targetTx.txVersion } : {}),
               }),
             3500
           );
@@ -12524,9 +12988,7 @@ export default function App() {
             rollbackVerification();
           }
         } finally {
-          for (const a of txVerifyAliases) {
-            inFlightVerifyTxIdsRef.current.delete(a);
-          }
+          removeInFlightTxAliases(txVerifyAliases);
           pendingVerificationCountRef.current = Math.max(0, pendingVerificationCountRef.current - 1);
           if (pendingVerificationCountRef.current === 0 && mutEpoch === activeAccountEpochRef.current) {
             if (getTotalPendingTxQueueCount() === 0 && verificationQueueAnyCommittedRef.current && !verificationQueueLastSyncedRef.current) {
@@ -15388,6 +15850,8 @@ export default function App() {
                 onEditPendingTransaction={handleEditPendingTransaction}
                 onRespondDebtModification={handleRespondDebtModification}
                 onVerifyTransaction={handleOpenVerifyModal}
+                onRequestCancelPendingTransaction={handleOpenCancelTransactionModal}
+                inFlightTxIds={inFlightTxIds}
                 onOpenNegotiateModal={(tx) => setNegotiateModalTx(tx)}
                 externalEditingTx={externalEditPendingTx}
                 onClearExternalEditingTx={() => setExternalEditPendingTx(null)}
@@ -15762,6 +16226,22 @@ export default function App() {
             lang={lang}
             currentWalletCash={typeof currentWalletCashRef.current === 'number' ? currentWalletCashRef.current : (settings.currentWalletCash ?? 0)}
             walletCurrency={settings.walletCurrency || currencyCode}
+          />
+        </Suspense>
+      )}
+
+      {/* Unified Cancel Pending Transaction Confirmation Modal */}
+      {cancelModalState.isOpen && (
+        <Suspense fallback={null}>
+          <CancelTransactionModal
+            isOpen={cancelModalState.isOpen}
+            onClose={handleCloseCancelTransactionModal}
+            transaction={cancelModalState.transaction}
+            onConfirm={handleExecuteCancelPendingTransaction}
+            currencyCode={currencyCode}
+            lang={lang}
+            isSubmitting={cancelModalState.isSubmitting}
+            errorMessage={cancelModalState.error}
           />
         </Suspense>
       )}

@@ -72,7 +72,7 @@ export const DeleteConfirmModal: React.FC<DeleteConfirmModalProps> = ({
                 : 'bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700'
             } disabled:opacity-50`}
           >
-            {isBlocked ? (lang === 'ar' ? 'فهمت ذلك (إغلاق)' : 'Understood (Close)') : t.cancel}
+            {isBlocked ? (lang === 'ar' ? 'فهمت ذلك (إغلاق)' : 'Understood (Close)') : t.close}
           </button>
           {!isBlocked && (
             <button

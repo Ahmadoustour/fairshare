@@ -813,7 +813,7 @@ describe('Comprehensive Sync, Reload, Cancellation & Concurrency Fixes', () => {
 
       expect(capturedCalls).toHaveLength(5);
       for (const c of capturedCalls) {
-        expect(c.init.keepalive).toBe(true);
+        expect(c.init.keepalive).toBeUndefined();
       }
     } finally {
       (global as any).fetch = originalFetch;

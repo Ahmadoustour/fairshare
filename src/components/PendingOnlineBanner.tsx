@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useState } from 'react';
 import {
   BellRing,
   Clock,
@@ -21,6 +21,7 @@ import { AuthUser } from '../services/apiService';
 import { storageService } from '../services/storageService';
 import { getNegotiationCountInLast24Hours, getPendingEditCountInLast24Hours, getUnifiedLimitReachedMessage, evaluateIncomingDebtModificationWalletSufficiency, isTransactionImmutableHistoryRecord, isSettlementTransaction, hasTransactionDueDate, getRecordedTransactionNoteText } from '../utils/debtMatching';
 import { DEFAULT_AVATAR_COLOR, getAvatarBgClass, resolveTransactionAvatar } from '../utils/avatarColors';
+import { CancelTransactionModal } from './CancelTransactionModal';
 
 interface PendingOnlineBannerProps {
   transactions: Transaction[];
@@ -36,7 +37,9 @@ interface PendingOnlineBannerProps {
   onRespondDebtModification?: (tx: Transaction, action: 'ACCEPT' | 'REJECT' | 'CANCEL') => void;
   onOpenNegotiateModal?: (tx) => void;
   onStartEditPending?: (tx: Transaction) => void;
-  onCancelPendingTransaction?: (tx: Transaction) => void;
+  onCancelPendingTransaction?: (tx: Transaction) => Promise<void> | void;
+  onRequestCancelPendingTransaction?: (tx: Transaction) => void;
+  inFlightTxIds?: ReadonlySet<string> | string[];
   onAcceptExtension?: (txId: string) => void;
   onRejectExtension?: (txId: string) => void;
   onCancelExtension?: (txId: string) => void;
@@ -80,11 +83,30 @@ export const PendingOnlineBanner: React.FC<PendingOnlineBannerProps> = ({
   onOpenNegotiateModal,
   onStartEditPending,
   onCancelPendingTransaction,
+  onRequestCancelPendingTransaction,
+  inFlightTxIds,
   onAcceptExtension,
   onRejectExtension,
   onCancelExtension,
 }) => {
   const isArabic = lang === 'ar';
+  const [localCancelTx, setLocalCancelTx] = useState<Transaction | null>(null);
+  const [isLocalCancelSubmitting, setIsLocalCancelSubmitting] = useState(false);
+  const [localCancelError, setLocalCancelError] = useState<string | null>(null);
+
+  const isTxInFlight = (tx: Transaction): boolean => {
+    if (!inFlightTxIds) return false;
+    const hasId = (id?: string) => {
+      if (!id) return false;
+      const mirror = id.startsWith('tx_mirror_') ? id : `tx_mirror_${id}`;
+      const base = id.startsWith('tx_mirror_') ? id.slice('tx_mirror_'.length) : id;
+      if (Array.isArray(inFlightTxIds)) {
+        return inFlightTxIds.includes(id) || inFlightTxIds.includes(mirror) || inFlightTxIds.includes(base);
+      }
+      return inFlightTxIds.has(id) || inFlightTxIds.has(mirror) || inFlightTxIds.has(base);
+    };
+    return hasId(tx.id) || hasId(tx.originalTxId);
+  };
 
   // Strict identifier sets for current user (NEVER treat display name as an online @username)
   const myUsernames = new Set(
@@ -674,65 +696,75 @@ export const PendingOnlineBanner: React.FC<PendingOnlineBannerProps> = ({
                 </div>
 
                 {/* Action Buttons: For settlement claims & request cashflows, Accept / Reject buttons */}
-                {isSettlementClaim || tx.isRequestCashflow ? (
-                  <div className="grid grid-cols-2 gap-2">
-                    <button
-                      type="button"
-                      onClick={() => onVerifyTransaction(tx, 'CONFIRM')}
-                      className="py-2.5 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 active:scale-[0.98] text-white font-bold text-xs flex items-center justify-center gap-1.5 shadow-sm transition-all cursor-pointer whitespace-nowrap"
-                    >
-                      <CheckCircle2 className="w-4 h-4 flex-shrink-0" />
-                      <span>{isArabic ? 'قبول' : 'Accept'}</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => onVerifyTransaction(tx, 'REJECT')}
-                      className="py-2.5 px-3 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-700 dark:bg-rose-500/10 dark:hover:bg-rose-500/20 dark:text-rose-300 font-bold text-xs flex items-center justify-center gap-1.5 border border-rose-200 dark:border-rose-500/30 transition-all cursor-pointer whitespace-nowrap"
-                    >
-                      <XCircle className="w-4 h-4 flex-shrink-0" />
-                      <span>{isArabic ? 'رفض' : 'Reject'}</span>
-                    </button>
-                  </div>
-                ) : (
-                  <div className="grid grid-cols-3 gap-1.5 sm:gap-2">
-                    <button
-                      type="button"
-                      onClick={() => onVerifyTransaction(tx, 'CONFIRM')}
-                      className="py-2 px-1.5 sm:px-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 active:scale-[0.98] text-white font-bold text-[11px] sm:text-xs flex items-center justify-center gap-1 shadow-sm transition-all cursor-pointer whitespace-nowrap"
-                    >
-                      <CheckCircle2 className="w-3.5 h-3.5 flex-shrink-0" />
-                      <span>{isArabic ? 'قبول' : 'Accept'}</span>
-                    </button>
+                {(() => {
+                  const txInFlight = isTxInFlight(tx);
+                  if (isSettlementClaim || tx.isRequestCashflow) {
+                    return (
+                      <div className="grid grid-cols-2 gap-2">
+                        <button
+                          type="button"
+                          disabled={txInFlight}
+                          onClick={() => { if (!txInFlight) onVerifyTransaction(tx, 'CONFIRM'); }}
+                          className="py-2.5 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 active:scale-[0.98] text-white font-bold text-xs flex items-center justify-center gap-1.5 shadow-sm transition-all cursor-pointer whitespace-nowrap disabled:opacity-50 disabled:cursor-not-allowed"
+                        >
+                          <CheckCircle2 className="w-4 h-4 flex-shrink-0" />
+                          <span>{isArabic ? 'قبول' : 'Accept'}</span>
+                        </button>
+                        <button
+                          type="button"
+                          disabled={txInFlight}
+                          onClick={() => { if (!txInFlight) onVerifyTransaction(tx, 'REJECT'); }}
+                          className="py-2.5 px-3 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-700 dark:bg-rose-500/10 dark:hover:bg-rose-500/20 dark:text-rose-300 font-bold text-xs flex items-center justify-center gap-1.5 border border-rose-200 dark:border-rose-500/30 transition-all cursor-pointer whitespace-nowrap disabled:opacity-50 disabled:cursor-not-allowed"
+                        >
+                          <XCircle className="w-4 h-4 flex-shrink-0" />
+                          <span>{isArabic ? 'رفض' : 'Reject'}</span>
+                        </button>
+                      </div>
+                    );
+                  }
+                  return (
+                    <div className="grid grid-cols-3 gap-1.5 sm:gap-2">
+                      <button
+                        type="button"
+                        disabled={txInFlight}
+                        onClick={() => { if (!txInFlight) onVerifyTransaction(tx, 'CONFIRM'); }}
+                        className="py-2 px-1.5 sm:px-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 active:scale-[0.98] text-white font-bold text-[11px] sm:text-xs flex items-center justify-center gap-1 shadow-sm transition-all cursor-pointer whitespace-nowrap disabled:opacity-50 disabled:cursor-not-allowed"
+                      >
+                        <CheckCircle2 className="w-3.5 h-3.5 flex-shrink-0" />
+                        <span>{isArabic ? 'قبول' : 'Accept'}</span>
+                      </button>
 
-                    <button
-                      type="button"
-                      onClick={() => onOpenNegotiateModal?.(tx)}
-                      disabled={!canNegotiate}
-                      title={
-                        canNegotiate
-                          ? (isArabic ? 'اقتراح تعديل المبلغ' : 'Negotiate amount')
-                          : getUnifiedLimitReachedMessage(isArabic)
-                      }
-                      className={`py-2 px-1.5 sm:px-3 rounded-xl font-bold text-[11px] sm:text-xs flex items-center justify-center gap-1 border transition-all whitespace-nowrap ${
-                        canNegotiate
-                          ? 'bg-blue-50 hover:bg-blue-100 text-blue-700 dark:bg-blue-500/10 dark:hover:bg-blue-500/20 dark:text-blue-300 border-blue-200 dark:border-blue-500/30 cursor-pointer'
-                          : 'bg-slate-100 text-slate-400 dark:bg-zinc-800 dark:text-zinc-500 border-slate-200 dark:border-zinc-700 cursor-not-allowed opacity-60'
-                      }`}
-                    >
-                      <Scale className="w-3.5 h-3.5 flex-shrink-0" />
-                      <span>{isArabic ? 'مفاوضة' : 'Negotiate'}</span>
-                    </button>
+                      <button
+                        type="button"
+                        onClick={() => { if (!txInFlight && canNegotiate) onOpenNegotiateModal?.(tx); }}
+                        disabled={txInFlight || !canNegotiate}
+                        title={
+                          canNegotiate
+                            ? (isArabic ? 'اقتراح تعديل المبلغ' : 'Negotiate amount')
+                            : getUnifiedLimitReachedMessage(isArabic)
+                        }
+                        className={`py-2 px-1.5 sm:px-3 rounded-xl font-bold text-[11px] sm:text-xs flex items-center justify-center gap-1 border transition-all whitespace-nowrap ${
+                          !txInFlight && canNegotiate
+                            ? 'bg-blue-50 hover:bg-blue-100 text-blue-700 dark:bg-blue-500/10 dark:hover:bg-blue-500/20 dark:text-blue-300 border-blue-200 dark:border-blue-500/30 cursor-pointer'
+                            : 'bg-slate-100 text-slate-400 dark:bg-zinc-800 dark:text-zinc-500 border-slate-200 dark:border-zinc-700 cursor-not-allowed opacity-60'
+                        }`}
+                      >
+                        <Scale className="w-3.5 h-3.5 flex-shrink-0" />
+                        <span>{isArabic ? 'مفاوضة' : 'Negotiate'}</span>
+                      </button>
 
-                    <button
-                      type="button"
-                      onClick={() => onVerifyTransaction(tx, 'REJECT')}
-                      className="py-2 px-1.5 sm:px-3 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-700 dark:bg-rose-500/10 dark:hover:bg-rose-500/20 dark:text-rose-300 font-bold text-[11px] sm:text-xs flex items-center justify-center gap-1 border border-rose-200 dark:border-rose-500/30 transition-all cursor-pointer whitespace-nowrap"
-                    >
-                      <XCircle className="w-3.5 h-3.5 flex-shrink-0" />
-                      <span>{isArabic ? 'رفض' : 'Reject'}</span>
-                    </button>
-                  </div>
-                )}
+                      <button
+                        type="button"
+                        disabled={txInFlight}
+                        onClick={() => { if (!txInFlight) onVerifyTransaction(tx, 'REJECT'); }}
+                        className="py-2 px-1.5 sm:px-3 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-700 dark:bg-rose-500/10 dark:hover:bg-rose-500/20 dark:text-rose-300 font-bold text-[11px] sm:text-xs flex items-center justify-center gap-1 border border-rose-200 dark:border-rose-500/30 transition-all cursor-pointer whitespace-nowrap disabled:opacity-50 disabled:cursor-not-allowed"
+                      >
+                        <XCircle className="w-3.5 h-3.5 flex-shrink-0" />
+                        <span>{isArabic ? 'رفض' : 'Reject'}</span>
+                      </button>
+                    </div>
+                  );
+                })()}
                 {!isSettlementClaim && !canNegotiate && (
                   <div className="p-2 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-700 dark:text-rose-300 text-[11px] font-bold flex items-center gap-1.5 leading-snug">
                     <AlertCircle className="w-3.5 h-3.5 flex-shrink-0 text-rose-500" />
@@ -849,19 +881,20 @@ export const PendingOnlineBanner: React.FC<PendingOnlineBannerProps> = ({
 
                 {(() => {
                   const isPendingEditLimitReached = !isSettlementClaim && getPendingEditCountInLast24Hours(tx) >= 3;
+                  const txInFlight = isTxInFlight(tx);
                   return (
                     <>
                       <div className={`grid gap-2 ${isSettlementClaim ? 'grid-cols-1' : 'grid-cols-2'}`}>
                         {!isSettlementClaim && (
                           <button
                             type="button"
-                            disabled={isPendingEditLimitReached}
+                            disabled={txInFlight || isPendingEditLimitReached}
                             onClick={() => {
-                              if (!isPendingEditLimitReached) onStartEditPending?.(tx);
+                              if (!txInFlight && !isPendingEditLimitReached) onStartEditPending?.(tx);
                             }}
                             title={isPendingEditLimitReached ? getUnifiedLimitReachedMessage(isArabic) : undefined}
                             className={`w-full py-2 px-3 rounded-xl font-bold text-xs flex items-center justify-center gap-1.5 border transition-all whitespace-nowrap ${
-                              isPendingEditLimitReached
+                              txInFlight || isPendingEditLimitReached
                                 ? 'bg-slate-100 text-slate-400 dark:bg-zinc-800 dark:text-zinc-500 border-slate-200 dark:border-zinc-700 cursor-not-allowed opacity-60'
                                 : 'bg-blue-50 hover:bg-blue-100 text-blue-700 dark:bg-blue-500/10 dark:hover:bg-blue-500/20 dark:text-blue-300 border-blue-200 dark:border-blue-500/30 cursor-pointer'
                             }`}
@@ -872,8 +905,17 @@ export const PendingOnlineBanner: React.FC<PendingOnlineBannerProps> = ({
                         )}
                         <button
                           type="button"
-                          onClick={() => onCancelPendingTransaction?.(tx)}
-                          className="w-full py-2 px-3 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-700 dark:bg-rose-500/10 dark:hover:bg-rose-500/20 dark:text-rose-300 font-bold text-xs flex items-center justify-center gap-1.5 border border-rose-200 dark:border-rose-500/30 transition-all cursor-pointer whitespace-nowrap"
+                          disabled={txInFlight}
+                          onClick={() => {
+                            if (txInFlight) return;
+                            if (onRequestCancelPendingTransaction) {
+                              onRequestCancelPendingTransaction(tx);
+                            } else {
+                              setLocalCancelError(null);
+                              setLocalCancelTx(tx);
+                            }
+                          }}
+                          className="w-full py-2 px-3 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-700 dark:bg-rose-500/10 dark:hover:bg-rose-500/20 dark:text-rose-300 font-bold text-xs flex items-center justify-center gap-1.5 border border-rose-200 dark:border-rose-500/30 transition-all cursor-pointer whitespace-nowrap disabled:opacity-50 disabled:cursor-not-allowed"
                         >
                           <XCircle className="w-3.5 h-3.5" />
                           <span>{isArabic ? 'إلغاء الطلب' : 'Cancel Request'}</span>
@@ -1050,6 +1092,38 @@ export const PendingOnlineBanner: React.FC<PendingOnlineBannerProps> = ({
           return null;
         })}
       </div>
+
+      {!onRequestCancelPendingTransaction && localCancelTx && (
+        <CancelTransactionModal
+          isOpen={Boolean(localCancelTx)}
+          onClose={() => {
+            if (isLocalCancelSubmitting) return;
+            setLocalCancelTx(null);
+            setLocalCancelError(null);
+          }}
+          transaction={localCancelTx}
+          currencyCode={currencyCode}
+          lang={lang}
+          isSubmitting={isLocalCancelSubmitting}
+          errorMessage={localCancelError}
+          onConfirm={async (txToCancel) => {
+            if (!onCancelPendingTransaction) {
+              setLocalCancelTx(null);
+              return;
+            }
+            setIsLocalCancelSubmitting(true);
+            setLocalCancelError(null);
+            try {
+              await onCancelPendingTransaction(txToCancel);
+              setLocalCancelTx(null);
+            } catch (err: any) {
+              setLocalCancelError(err?.message || (isArabic ? 'تعذر إلغاء المعاملة، حاول مجدداً' : 'Failed to cancel transaction. Please try again.'));
+            } finally {
+              setIsLocalCancelSubmitting(false);
+            }
+          }}
+        />
+      )}
     </section>
   );
 };

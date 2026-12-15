@@ -226,13 +226,49 @@ async function safeParseJsonResponse(res: Response | null | undefined): Promise<
   }
 }
 
+const INTERACTIVE_MUTATION_TIMEOUT_MS = 20000;
+
+async function fetchWithInteractiveTimeout(
+  url: string,
+  init: RequestInit,
+  timeoutMs: number = INTERACTIVE_MUTATION_TIMEOUT_MS
+): Promise<Response> {
+  if (typeof AbortController === 'undefined' || init.signal) {
+    return fetch(url, init);
+  }
+  const controller = new AbortController();
+  const timerId = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(url, { ...init, signal: controller.signal });
+  } finally {
+    clearTimeout(timerId);
+  }
+}
+
+function isOfflineNetworkFastFail(): boolean {
+  return typeof navigator !== 'undefined' && navigator.onLine === false;
+}
+
+function getOfflineFastFailMessage(): string {
+  return getActiveAppLanguage() !== 'en'
+    ? 'لا يوجد اتصال بالإنترنت، يرجى التحقق من الشبكة والمحاولة مجدداً'
+    : 'No internet connection, please check your network and try again.';
+}
+
+function isAbortTimeoutError(err: unknown): boolean {
+  return Boolean(err && typeof err === 'object' && ((err as any).name === 'AbortError' || String((err as any).message || '').toLowerCase().includes('abort')));
+}
+
 function isTransientHttpOrPayloadError(status: number, data: any, isNonJson: boolean): boolean {
+  if (status === 429 || (status >= 400 && status < 500)) {
+    return false;
+  }
   return (
     status === 502 ||
     status === 503 ||
     status === 504 ||
     Boolean(data?.retryable) ||
-    (isNonJson && status >= 500)
+    Boolean(isNonJson && (status === 0 || status >= 500 || status === 200))
   );
 }
 
@@ -1263,7 +1299,6 @@ export const apiService = {
         method: 'POST',
         headers: getAuthHeadersSnapshot(),
         credentials: 'include',
-        keepalive: true,
       });
     } catch {}
     this.clearSession();
@@ -2345,12 +2380,11 @@ export const apiService = {
     try {
       const executeUpdate = async (tok?: string) => {
         const bodyStr = JSON.stringify({ ...params, ...(tok ? { stepUpToken: tok } : {}) });
-        const r = await fetch('/api/auth/update-profile', {
+        const r = await fetchWithInteractiveTimeout('/api/auth/update-profile', {
           method: 'POST',
           headers: getAuthHeadersSnapshot(tok ? { 'x-step-up-token': tok } : undefined),
           credentials: 'include',
           body: bodyStr,
-          ...(utf8ByteLength(bodyStr) <= 60 * 1024 ? { keepalive: true } : {}),
         });
         const { data: d } = await safeParseJsonResponse(r);
         return { res: r, data: d };
@@ -2432,14 +2466,12 @@ export const apiService = {
         return { success: false, error: 'Backup cancelled' };
       }
       const bodyStr = JSON.stringify(payloadParams);
-      const canKeepAlive = utf8ByteLength(bodyStr) <= 60 * 1024;
-      const attemptFetch = async (withKeepAlive: boolean): Promise<{ result: SyncResponse; transient: boolean }> => {
-        const res = await fetch('/api/sync/backup', {
+      const attemptFetch = async (): Promise<{ result: SyncResponse; transient: boolean }> => {
+        const res = await fetchWithInteractiveTimeout('/api/sync/backup', {
           method: 'POST',
           headers: getAuthHeadersSnapshot(),
           credentials: 'include',
           body: bodyStr,
-          ...(withKeepAlive ? { keepalive: true } : {}),
         });
         const { data, isNonJson } = await safeParseJsonResponse(res);
         if (res.status === 401 && (data?.accountDeleted || data?.sessionRevoked || data?.forceLogout)) {
@@ -2481,13 +2513,12 @@ export const apiService = {
       };
 
       const maxAttempts = 2;
-      let useKeepAlive = canKeepAlive;
       for (let attempt = 0; attempt < maxAttempts; attempt++) {
         if (isBackupScopeCancelled(payloadParams.userId, payloadParams.accountId, queuedAt)) {
           return { success: false, error: 'Backup cancelled' };
         }
         try {
-          const { result, transient } = await attemptFetch(useKeepAlive);
+          const { result, transient } = await attemptFetch();
           if (transient && attempt + 1 < maxAttempts && !pendingBackups.has(queueKey)) {
             await new Promise((r) => setTimeout(r, 320));
             continue;
@@ -2498,7 +2529,6 @@ export const apiService = {
             return { success: false, error: 'Backup cancelled' };
           }
           if (attempt + 1 < maxAttempts && !pendingBackups.has(queueKey)) {
-            useKeepAlive = false;
             await new Promise((r) => setTimeout(r, 320));
             continue;
           }
@@ -2612,12 +2642,11 @@ export const apiService = {
     mode?: AppSyncMode;
   }): Promise<{ success: boolean; walletCash?: number; walletCashUpdatedAt?: number; walletCashVersion?: number; walletCurrency?: CurrencyCode; error?: string }> {
     const execSync = async () => {
-      const res = await fetch('/api/sync/wallet-cash', {
+      const res = await fetchWithInteractiveTimeout('/api/sync/wallet-cash', {
         method: 'POST',
         headers: getAuthHeadersSnapshot(),
         credentials: 'include',
         body: JSON.stringify(params),
-        keepalive: true,
       });
       const { data, isNonJson } = await safeParseJsonResponse(res);
       return { res, data, isNonJson };
@@ -2796,7 +2825,6 @@ export const apiService = {
     let delayMs = 300;
     let activeStepUpToken = params.stepUpToken;
 
-    const canKeepAliveCreate = sizeCheck.size <= 60 * 1024;
     while (attempt < maxAttempts) {
       try {
         const headers = getAuthHeadersSnapshot({
@@ -2804,12 +2832,11 @@ export const apiService = {
           ...(activeStepUpToken ? { 'x-step-up-token': activeStepUpToken } : {}),
         });
         const bodyStr = JSON.stringify(activeStepUpToken ? { ...params, stepUpToken: activeStepUpToken } : params);
-        const res = await fetch('/api/transactions/create-online', {
+        const res = await fetchWithInteractiveTimeout('/api/transactions/create-online', {
           method: 'POST',
           headers,
           credentials: 'include',
           body: bodyStr,
-          ...(canKeepAliveCreate ? { keepalive: true } : {}),
         });
         const { data, isNonJson } = await safeParseJsonResponse(res);
         if (res.status === 403 && data?.stepUpRequired && !activeStepUpToken) {
@@ -2884,10 +2911,55 @@ export const apiService = {
     reason?: string;
     skipSenderRefund?: boolean;
     stepUpToken?: string;
-  }): Promise<{ success: boolean; message?: string; finalStatus?: string; conflict?: boolean; error?: string; walletCash?: number; walletCashUpdatedAt?: number; walletCashVersion?: number; transaction?: Transaction; updatedDebts?: Transaction[]; deletedNotificationIds?: string[]; stepUpRequired?: boolean; accountDeleted?: boolean; sessionRevoked?: boolean; retryable?: boolean }> {
+    idempotencyKey?: string;
+    expectedTxVersion?: number;
+  }): Promise<{
+    success: boolean;
+    message?: string;
+    finalStatus?: string;
+    conflict?: boolean;
+    authoritativeTransaction?: Transaction;
+    authoritativeStatus?: string;
+    txVersion?: number;
+    statusCode?: number;
+    error?: string;
+    walletCash?: number;
+    walletCashUpdatedAt?: number;
+    walletCashVersion?: number;
+    transaction?: Transaction;
+    updatedDebts?: Transaction[];
+    deletedNotificationIds?: string[];
+    stepUpRequired?: boolean;
+    accountDeleted?: boolean;
+    sessionRevoked?: boolean;
+    retryable?: boolean;
+    rateLimitExceeded?: boolean;
+    offline?: boolean;
+    timeout?: boolean;
+  }> {
     const lang = getActiveAppLanguage();
     const isAr = lang !== 'en';
+    if (isOfflineNetworkFastFail()) {
+      const offlineMsg = getOfflineFastFailMessage();
+      return {
+        success: false,
+        offline: true,
+        retryable: false,
+        error: offlineMsg,
+        message: offlineMsg,
+      };
+    }
+
+    const effIdempKey =
+      params.idempotencyKey ||
+      `resp_${params.actionType}_${params.transactionId}_${Date.now()}_${getSecureRandomHex(4)}`;
+
     const sanitizeRespondErr = (rawErr: unknown, statusCode: number): string => {
+      if (statusCode === 429) {
+        return isAr
+          ? 'تم تجاوز حد الطلبات مؤقتاً، يرجى الانتظار لحظات ثم المحاولة مجدداً.'
+          : 'Too many requests right now, please wait a moment and try again.';
+      }
       const msg = typeof rawErr === 'string' ? rawErr.trim() : '';
       const lower = msg.toLowerCase();
       const looksInternalOrRaw =
@@ -2898,6 +2970,8 @@ export const apiService = {
         lower.includes('unexpected token') ||
         lower.includes('econn') ||
         lower.includes('vercel') ||
+        lower.includes('<!doctype') ||
+        lower.includes('<html') ||
         msg.startsWith('<') ||
         statusCode >= 500;
       if (looksInternalOrRaw) {
@@ -2915,13 +2989,22 @@ export const apiService = {
 
     try {
       const executeRespond = async (tok?: string) => {
-        const bodyStr = JSON.stringify(tok ? { ...params, stepUpToken: tok, lang } : { ...params, lang });
-        const res = await fetch('/api/transactions/respond-online', {
+        const bodyPayload = {
+          ...params,
+          idempotencyKey: effIdempKey,
+          ...(typeof params.expectedTxVersion === 'number' ? { expectedTxVersion: params.expectedTxVersion } : {}),
+          ...(tok ? { stepUpToken: tok } : {}),
+          lang,
+        };
+        const bodyStr = JSON.stringify(bodyPayload);
+        const res = await fetchWithInteractiveTimeout('/api/transactions/respond-online', {
           method: 'POST',
-          headers: getAuthHeadersSnapshot(tok ? { 'x-step-up-token': tok } : undefined),
+          headers: getAuthHeadersSnapshot({
+            'x-idempotency-key': effIdempKey,
+            ...(tok ? { 'x-step-up-token': tok } : {}),
+          }),
           credentials: 'include',
           body: bodyStr,
-          ...(utf8ByteLength(bodyStr) <= 60 * 1024 ? { keepalive: true } : {}),
         });
         const { data, isNonJson } = await safeParseJsonResponse(res);
         return { res, data, isNonJson };
@@ -2930,12 +3013,18 @@ export const apiService = {
       const runRespondWithOneTransientRetry = async (tok?: string): Promise<{ res: Response; data: any; isNonJson: boolean }> => {
         try {
           const first = await executeRespond(tok);
+          if (first.res.status === 429) {
+            return first;
+          }
           if ((!first.res.ok || first.isNonJson) && isTransientHttpOrPayloadError(first.res.status, first.data, first.isNonJson)) {
             await new Promise((r) => setTimeout(r, 320));
             return await executeRespond(tok);
           }
           return first;
-        } catch {
+        } catch (err) {
+          if (isAbortTimeoutError(err) || isOfflineNetworkFastFail()) {
+            throw err;
+          }
           await new Promise((r) => setTimeout(r, 320));
           return await executeRespond(tok);
         }
@@ -2959,29 +3048,66 @@ export const apiService = {
         };
       }
       if (res.status === 409 || data?.conflict) {
+        const authTx = (data?.authoritativeTransaction || data?.transaction) as Transaction | undefined;
+        const authStatus = (data?.authoritativeStatus || data?.finalStatus || authTx?.status) as string | undefined;
+        const resolvedVer =
+          typeof data?.txVersion === 'number'
+            ? data.txVersion
+            : typeof authTx?.txVersion === 'number'
+            ? authTx.txVersion
+            : undefined;
         return {
           ...data,
           success: false,
           conflict: true,
-          statusCode: res.status,
+          statusCode: 409,
+          ...(authTx ? { authoritativeTransaction: authTx, transaction: authTx } : {}),
+          ...(authStatus ? { authoritativeStatus: authStatus, finalStatus: authStatus } : {}),
+          ...(typeof resolvedVer === 'number' ? { txVersion: resolvedVer } : {}),
+          ...(typeof data?.walletCash === 'number' ? { walletCash: data.walletCash } : {}),
+          ...(typeof data?.walletCashUpdatedAt === 'number' ? { walletCashUpdatedAt: data.walletCashUpdatedAt } : {}),
+          ...(typeof data?.walletCashVersion === 'number' ? { walletCashVersion: data.walletCashVersion } : {}),
           error: sanitizeRespondErr(data?.error || (isAr ? 'تم البت في هذه المعاملة مسبقاً' : 'Conflict'), res.status),
           message: sanitizeRespondErr(data?.error || data?.message, res.status),
         };
       }
       if (!res.ok || isNonJson) {
+        const is429 = res.status === 429;
         const safeErr = sanitizeRespondErr(data?.error || data?.message, res.status);
         return {
           ...data,
           success: false,
           statusCode: res.status,
-          retryable: isTransientHttpOrPayloadError(res.status, data, isNonJson),
-          rateLimitExceeded: Boolean(data?.rateLimitExceeded || res.status === 429),
+          retryable: is429 ? false : isTransientHttpOrPayloadError(res.status, data, isNonJson),
+          rateLimitExceeded: Boolean(data?.rateLimitExceeded || is429),
           error: safeErr,
           message: safeErr,
         };
       }
       return data;
-    } catch {
+    } catch (err) {
+      if (isAbortTimeoutError(err)) {
+        const timeoutMsg = isAr
+          ? 'انتهت مهلة انتظار رد السيرفر، يرجى المحاولة مرة أخرى.'
+          : 'Request timed out waiting for server response, please try again.';
+        return {
+          success: false,
+          timeout: true,
+          retryable: true,
+          message: timeoutMsg,
+          error: timeoutMsg,
+        };
+      }
+      if (isOfflineNetworkFastFail()) {
+        const offMsg = getOfflineFastFailMessage();
+        return {
+          success: false,
+          offline: true,
+          retryable: false,
+          message: offMsg,
+          error: offMsg,
+        };
+      }
       const msg = isAr
         ? 'الخادم مشغول حالياً أو الاتصال غير مستقر، يرجى المحاولة مرة أخرى بعد لحظات.'
         : 'Server is temporarily busy or unreachable, please try again shortly.';
@@ -3010,6 +3136,8 @@ export const apiService = {
     modId?: string;
     modifiedAt?: string;
     stepUpToken?: string;
+    idempotencyKey?: string;
+    expectedTxVersion?: number;
   }): Promise<{
     success: boolean;
     message?: string;
@@ -3024,15 +3152,21 @@ export const apiService = {
     retryable?: boolean;
     rateLimitExceeded?: boolean;
   }> {
+    if (isOfflineNetworkFastFail()) {
+      return { success: false, offline: true, retryable: false, error: getOfflineFastFailMessage() } as any;
+    }
+    const effEditPendKey = params.idempotencyKey || params.modId || `ep_${params.transactionId}_${Date.now()}_${getSecureRandomHex(4)}`;
     try {
       const executeEditPend = async (tok?: string) => {
-        const bodyStr = JSON.stringify(tok ? { ...params, stepUpToken: tok } : params);
-        const res = await fetch('/api/transactions/edit-pending', {
+        const bodyStr = JSON.stringify({ ...params, idempotencyKey: effEditPendKey, ...(tok ? { stepUpToken: tok } : {}) });
+        const res = await fetchWithInteractiveTimeout('/api/transactions/edit-pending', {
           method: 'POST',
-          headers: getAuthHeadersSnapshot(tok ? { 'x-step-up-token': tok } : undefined),
+          headers: getAuthHeadersSnapshot({
+            'x-idempotency-key': effEditPendKey,
+            ...(tok ? { 'x-step-up-token': tok } : {}),
+          }),
           credentials: 'include',
           body: bodyStr,
-          ...(utf8ByteLength(bodyStr) <= 60 * 1024 ? { keepalive: true } : {}),
         });
         const { data, isNonJson } = await safeParseJsonResponse(res);
         return { res, data, isNonJson };
@@ -3117,12 +3251,11 @@ export const apiService = {
         const extraHeaders: Record<string, string> = { 'x-idempotency-key': idempKey };
         if (stepUpToken) extraHeaders['x-step-up-token'] = stepUpToken;
         const bodyStr = JSON.stringify(stepUpToken ? { ...params, stepUpToken } : params);
-        const res = await fetch('/api/transactions/delete-direct', {
+        const res = await fetchWithInteractiveTimeout('/api/transactions/delete-direct', {
           method: 'POST',
           headers: getAuthHeadersSnapshot(extraHeaders),
           credentials: 'include',
           body: bodyStr,
-          ...(utf8ByteLength(bodyStr) <= 60 * 1024 ? { keepalive: true } : {}),
         });
         const { data, isNonJson } = await safeParseJsonResponse(res);
         return { res, status: res.status, data, isNonJson };
@@ -3214,12 +3347,11 @@ export const apiService = {
       const sendReq = async (tok?: string) => {
         const bodyStr = JSON.stringify(tok ? { ...params, stepUpToken: tok } : params);
         const extraHeaders = tok ? { 'x-step-up-token': tok } : undefined;
-        const res = await fetch('/api/transactions/edit-direct', {
+        const res = await fetchWithInteractiveTimeout('/api/transactions/edit-direct', {
           method: 'POST',
           headers: getAuthHeadersSnapshot(extraHeaders),
           credentials: 'include',
           body: bodyStr,
-          ...(utf8ByteLength(bodyStr) <= 60 * 1024 ? { keepalive: true } : {}),
         });
         const { data, isNonJson } = await safeParseJsonResponse(res);
         return { res, data, isNonJson };
@@ -3320,12 +3452,11 @@ export const apiService = {
       const sendReq = async (tok?: string) => {
         const bodyStr = JSON.stringify(tok ? { ...params, stepUpToken: tok } : params);
         const extraHeaders = tok ? { 'x-step-up-token': tok } : undefined;
-        const res = await fetch('/api/transactions/modify-debt', {
+        const res = await fetchWithInteractiveTimeout('/api/transactions/modify-debt', {
           method: 'POST',
           headers: getAuthHeadersSnapshot(extraHeaders),
           credentials: 'include',
           body: bodyStr,
-          ...(utf8ByteLength(bodyStr) <= 60 * 1024 ? { keepalive: true } : {}),
         });
         const { data, isNonJson } = await safeParseJsonResponse(res);
         return { res, data, isNonJson };
@@ -3426,12 +3557,11 @@ export const apiService = {
           'x-idempotency-key': effClientRepaymentId,
           ...(tok ? { 'x-step-up-token': tok } : {}),
         };
-        const res = await fetch('/api/transactions/partial-repayment', {
+        const res = await fetchWithInteractiveTimeout('/api/transactions/partial-repayment', {
           method: 'POST',
           headers: getAuthHeadersSnapshot(extraHeaders),
           credentials: 'include',
           body: bodyStr,
-          ...(utf8ByteLength(bodyStr) <= 60 * 1024 ? { keepalive: true } : {}),
         });
         const { data, isNonJson } = await safeParseJsonResponse(res);
         return { res, data, isNonJson };
@@ -3519,12 +3649,11 @@ export const apiService = {
       const sendReq = async (tok?: string) => {
         const bodyStr = JSON.stringify(tok ? { ...params, stepUpToken: tok } : params);
         const extraHeaders = tok ? { 'x-step-up-token': tok } : undefined;
-        const res = await fetch('/api/transactions/create-direct', {
+        const res = await fetchWithInteractiveTimeout('/api/transactions/create-direct', {
           method: 'POST',
           headers: getAuthHeadersSnapshot(extraHeaders),
           credentials: 'include',
           body: bodyStr,
-          ...(utf8ByteLength(bodyStr) <= 60 * 1024 ? { keepalive: true } : {}),
         });
         const { data, isNonJson } = await safeParseJsonResponse(res);
         return { res, data, isNonJson };
@@ -3774,12 +3903,11 @@ export const apiService = {
           'x-idempotency-key': idempHeader,
           ...(tok ? { 'x-step-up-token': tok } : {}),
         };
-        const res = await fetch('/api/transactions/settle-direct', {
+        const res = await fetchWithInteractiveTimeout('/api/transactions/settle-direct', {
           method: 'POST',
           headers: getAuthHeadersSnapshot(extraHeaders),
           credentials: 'include',
           body: bodyStr,
-          ...(utf8ByteLength(bodyStr) <= 60 * 1024 ? { keepalive: true } : {}),
         });
         const { data, isNonJson } = await safeParseJsonResponse(res);
         return { res, data, isNonJson };
@@ -3846,12 +3974,11 @@ export const apiService = {
     try {
       const sendReq = async (tok?: string) => {
         const bodyStr = JSON.stringify({ userId, accounts, ...(tok ? { stepUpToken: tok } : {}) });
-        const res = await fetch('/api/sync/accounts', {
+        const res = await fetchWithInteractiveTimeout('/api/sync/accounts', {
           method: 'POST',
           headers: getAuthHeadersSnapshot(tok ? { 'x-step-up-token': tok } : undefined),
           credentials: 'include',
           body: bodyStr,
-          ...(utf8ByteLength(bodyStr) <= 60 * 1024 ? { keepalive: true } : {}),
         });
         const { data, isNonJson } = await safeParseJsonResponse(res);
         return { res, data, isNonJson };
@@ -4083,12 +4210,11 @@ export const apiService = {
           'x-idempotency-key': effExtId,
           ...(tok ? { 'x-step-up-token': tok } : {}),
         };
-        const res = await fetch('/api/transactions/extend-debt', {
+        const res = await fetchWithInteractiveTimeout('/api/transactions/extend-debt', {
           method: 'POST',
           headers: getAuthHeadersSnapshot(extraHeaders),
           credentials: 'include',
           body: bodyStr,
-          ...(utf8ByteLength(bodyStr) <= 60 * 1024 ? { keepalive: true } : {}),
         });
         const { data, isNonJson } = await safeParseJsonResponse(res);
         return { res, data, isNonJson };
@@ -4153,14 +4279,12 @@ export const apiService = {
     customMessage?: string;
   }): Promise<{ success: boolean; message?: string; error?: string; emailSent?: boolean; statusCode?: number; retryable?: boolean; accountDeleted?: boolean; sessionRevoked?: boolean }> {
     const bodyStr = JSON.stringify(params);
-    const useKeepAlive = utf8ByteLength(bodyStr) <= 60 * 1024;
     const execReminder = async () => {
-      const res = await fetch('/api/transactions/send-debt-reminder', {
+      const res = await fetchWithInteractiveTimeout('/api/transactions/send-debt-reminder', {
         method: 'POST',
         headers: getAuthHeadersSnapshot(),
         credentials: 'include',
         body: bodyStr,
-        ...(useKeepAlive ? { keepalive: true } : {}),
       });
       const { data, isNonJson } = await safeParseJsonResponse(res);
       return { res, data, isNonJson };
@@ -4241,12 +4365,11 @@ export const apiService = {
           'x-idempotency-key': effMultiId,
           ...(stepUpToken ? { 'x-step-up-token': stepUpToken } : {}),
         };
-        const res = await fetch('/api/transactions/settle-multi-debt', {
+        const res = await fetchWithInteractiveTimeout('/api/transactions/settle-multi-debt', {
           method: 'POST',
           headers: getAuthHeadersSnapshot(extraHeaders),
           credentials: 'include',
           body: bodyStr,
-          ...(utf8ByteLength(bodyStr) <= 60 * 1024 ? { keepalive: true } : {}),
         });
         const { data, isNonJson } = await safeParseJsonResponse(res);
         return { res, status: res.status, data, isNonJson };
@@ -4338,12 +4461,11 @@ export const apiService = {
           'x-idempotency-key': effNetId,
           ...(stepUpToken ? { 'x-step-up-token': stepUpToken } : {}),
         };
-        const res = await fetch('/api/debts/netting', {
+        const res = await fetchWithInteractiveTimeout('/api/debts/netting', {
           method: 'POST',
           headers: getAuthHeadersSnapshot(extraHeaders),
           credentials: 'include',
           body: bodyStr,
-          ...(utf8ByteLength(bodyStr) <= 60 * 1024 ? { keepalive: true } : {}),
         });
         const { data, isNonJson } = await safeParseJsonResponse(res);
         return { res, status: res.status, data, isNonJson };
@@ -4787,12 +4909,11 @@ export const apiService = {
     const resolvedLang = params.lang || getActiveAppLanguage();
     const doSend = async () => {
       const bodyStr = JSON.stringify({ ...params, lang: resolvedLang });
-      const res = await fetch('/api/friends/send-request', {
+      const res = await fetchWithInteractiveTimeout('/api/friends/send-request', {
         method: 'POST',
         headers: getAuthHeadersSnapshot({ 'x-lang': resolvedLang }),
         credentials: 'include',
         body: bodyStr,
-        ...(utf8ByteLength(bodyStr) <= 60 * 1024 ? { keepalive: true } : {}),
       });
       const { data, isNonJson } = await safeParseJsonResponse(res);
       return { res, data, isNonJson };
@@ -4945,12 +5066,11 @@ export const apiService = {
     const resolvedLang = params.lang || getActiveAppLanguage();
     const doRespond = async () => {
       const bodyStr = JSON.stringify({ ...params, lang: resolvedLang });
-      const res = await fetch('/api/friends/respond', {
+      const res = await fetchWithInteractiveTimeout('/api/friends/respond', {
         method: 'POST',
         headers: getAuthHeadersSnapshot({ 'x-lang': resolvedLang }),
         credentials: 'include',
         body: bodyStr,
-        ...(utf8ByteLength(bodyStr) <= 60 * 1024 ? { keepalive: true } : {}),
       });
       const { data, isNonJson } = await safeParseJsonResponse(res);
       return { res, data, isNonJson };
@@ -5155,12 +5275,11 @@ export const apiService = {
     const maxAttempts = 2;
     for (let attempt = 0; attempt < maxAttempts; attempt++) {
       try {
-        const res = await fetch('/api/notifications/read', {
+        const res = await fetchWithInteractiveTimeout('/api/notifications/read', {
           method: 'POST',
           headers: getAuthHeadersSnapshot(),
           credentials: 'include',
           body: bodyStr,
-          ...(utf8ByteLength(bodyStr) <= 60 * 1024 ? { keepalive: true } : {}),
         });
         const { data, isNonJson } = await safeParseJsonResponse(res);
         if (attempt + 1 < maxAttempts && (!res.ok || isNonJson) && isTransientHttpOrPayloadError(res.status, data, isNonJson)) {
@@ -5192,12 +5311,11 @@ export const apiService = {
     const maxAttempts = 2;
     for (let attempt = 0; attempt < maxAttempts; attempt++) {
       try {
-        const res = await fetch('/api/notifications/delete', {
+        const res = await fetchWithInteractiveTimeout('/api/notifications/delete', {
           method: 'POST',
           headers: getAuthHeadersSnapshot(),
           credentials: 'include',
           body: bodyStr,
-          ...(utf8ByteLength(bodyStr) <= 60 * 1024 ? { keepalive: true } : {}),
         });
         const { data, isNonJson } = await safeParseJsonResponse(res);
         if (attempt + 1 < maxAttempts && (!res.ok || isNonJson) && isTransientHttpOrPayloadError(res.status, data, isNonJson)) {
@@ -5244,12 +5362,11 @@ export const apiService = {
       const sendReq = async (tok?: string) => {
         const bodyStr = JSON.stringify(tok ? { ...params, stepUpToken: tok } : params);
         const extraHeaders = tok ? { 'x-step-up-token': tok } : undefined;
-        const res = await fetch('/api/friends/remove', {
+        const res = await fetchWithInteractiveTimeout('/api/friends/remove', {
           method: 'POST',
           headers: getAuthHeadersSnapshot(extraHeaders),
           credentials: 'include',
           body: bodyStr,
-          ...(utf8ByteLength(bodyStr) <= 60 * 1024 ? { keepalive: true } : {}),
         });
         const { data, isNonJson } = await safeParseJsonResponse(res);
         return { res, data, isNonJson };

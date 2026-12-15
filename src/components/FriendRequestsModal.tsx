@@ -589,7 +589,7 @@ export const FriendRequestsModal: React.FC<FriendRequestsModalProps> = ({
             onClick={onClose}
             className="py-1.5 px-3 rounded-xl bg-slate-200 hover:bg-slate-300 dark:bg-zinc-800 dark:hover:bg-zinc-700 text-slate-700 dark:text-zinc-200 text-xs font-semibold transition-colors cursor-pointer"
           >
-            {t.cancel}
+            {t.close}
           </button>
         </div>
       </div>

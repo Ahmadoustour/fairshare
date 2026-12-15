@@ -75,6 +75,7 @@ export interface Transaction {
   targetUserId?: string;
   userId?: string;
   isImmutable?: boolean; // In online mode, confirmed transactions cannot be deleted!
+  txVersion?: number; // Monotonic server CAS version for atomic concurrency verification
   rejectionReason?: string;
   dueDate?: string; // Optional due date & time ISO string (for debts only)
   dueDateReminderSent?: boolean;

@@ -2019,7 +2019,7 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
                     onClick={() => setIsEditingProfile(false)}
                     className="px-4 py-2 rounded-xl bg-slate-200 dark:bg-slate-800 text-slate-700 dark:text-slate-300 text-xs font-semibold"
                   >
-                    {isArabic ? 'إلغاء' : 'Cancel'}
+                    {isArabic ? 'إغلاق' : 'Close'}
                   </button>
                 </div>
               </form>
@@ -2342,7 +2342,7 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
                             }}
                             className="px-3 py-2 rounded-xl bg-slate-200 dark:bg-slate-700 text-slate-700 dark:text-slate-300 text-xs font-semibold cursor-pointer"
                           >
-                            {isArabic ? 'إلغاء' : 'Cancel'}
+                            {isArabic ? 'إغلاق' : 'Close'}
                           </button>
                         </div>
 
@@ -2728,7 +2728,7 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
                             onClick={() => setIsEditingPassword(false)}
                             className="px-3 py-2 rounded-xl bg-slate-200 dark:bg-slate-700 text-slate-700 dark:text-slate-300 text-xs font-semibold"
                           >
-                            {isArabic ? 'إلغاء' : 'Cancel'}
+                            {isArabic ? 'إغلاق' : 'Close'}
                           </button>
                         </div>
                       </form>
@@ -3232,7 +3232,7 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
                     onClick={() => setAccountToDelete(null)}
                     className="flex-1 py-2.5 px-4 rounded-xl text-xs font-semibold bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700 transition-colors cursor-pointer"
                   >
-                    {isArabic ? 'إلغاء' : 'Cancel'}
+                    {isArabic ? 'إغلاق' : 'Close'}
                   </button>
                   <button
                     type="button"
@@ -3431,7 +3431,7 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
                       }}
                       className="px-2.5 py-1.5 rounded-xl bg-slate-200 dark:bg-slate-800 text-slate-700 dark:text-slate-300 text-xs font-semibold cursor-pointer"
                     >
-                      {isArabic ? 'إلغاء' : 'Cancel'}
+                      {isArabic ? 'إغلاق' : 'Close'}
                     </button>
                   </div>
                   {lockSyncPasswordError && (
@@ -3667,7 +3667,7 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
                             }}
                             className="px-2.5 py-1.5 rounded-xl bg-slate-200 dark:bg-slate-800 text-slate-700 dark:text-slate-300 text-xs font-semibold cursor-pointer"
                           >
-                            {isArabic ? 'إلغاء' : 'Cancel'}
+                            {isArabic ? 'إغلاق' : 'Close'}
                           </button>
                         </div>
                         {bioPasswordError && (
@@ -3714,7 +3714,7 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
                 onClick={() => setSecurityStep('main')}
                 className="text-xs text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white"
               >
-                {isArabic ? 'إلغاء' : 'Cancel'}
+                {isArabic ? 'إغلاق' : 'Close'}
               </button>
             </div>
           ) : (
@@ -3748,7 +3748,7 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
                 }}
                 className="text-xs text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white"
               >
-                {isArabic ? 'إلغاء' : 'Cancel'}
+                {isArabic ? 'إغلاق' : 'Close'}
               </button>
             </div>
           )}

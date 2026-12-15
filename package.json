@@ -47,6 +47,8 @@
   "overrides": {
     "vite-plugin-pwa": {
       "vite": "$vite"
-    }
+    },
+    "@babel/core": "7.29.19",
+    "@babel/helpers": "7.29.19"
   }
 }
