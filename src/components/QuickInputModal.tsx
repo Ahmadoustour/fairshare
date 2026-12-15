@@ -55,7 +55,7 @@ interface QuickInputModalProps {
   onClose: () => void;
   contacts: Contact[];
   transactions: Transaction[];
-  onAddTransaction: (tx: Omit<Transaction, 'id'>, newContactName?: string) => boolean | void | Promise<boolean | void>;
+  onAddTransaction: (tx: Omit<Transaction, 'id'>, newContactName?: string) => boolean | void | { ok?: boolean; error?: string } | Promise<boolean | void | { ok?: boolean; error?: string }>;
   currencyCode: CurrencyCode;
   lang: Language;
   initialContactName?: string;
@@ -209,6 +209,22 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
       document.removeEventListener('keydown', handleKeyDown);
     };
   }, [showTxTypeDropdown]);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    const handleEsc = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        if (isSubmitting) {
+          e.preventDefault();
+          e.stopPropagation();
+        } else if (!showTxTypeDropdown) {
+          onClose();
+        }
+      }
+    };
+    window.addEventListener('keydown', handleEsc);
+    return () => window.removeEventListener('keydown', handleEsc);
+  }, [isOpen, isSubmitting, showTxTypeDropdown, onClose]);
 
   // Standard category options including "Other" (أخرى)
   const categories = useMemo<{ key: string; name: string; icon: string }[]>(() => [
@@ -941,8 +957,10 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
 
     lastSubmitTimeRef.current = Date.now();
 
-    let addResult: boolean | void = true;
+    let addResult: boolean | void | { ok?: boolean; error?: string } = true;
     try {
+      setShowDropdown(false);
+      setShowTxTypeDropdown(false);
       if (isRequestCashflow) {
         addResult = await onAddTransaction(
           {
@@ -999,8 +1017,11 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
         );
       }
 
-      if (addResult === false) {
+      if (addResult === false || (addResult && typeof addResult === 'object' && addResult.ok === false)) {
         lastSubmitTimeRef.current = 0;
+        if (addResult && typeof addResult === 'object' && addResult.error) {
+          setDuplicateWarning(addResult.error);
+        }
         return;
       }
 
@@ -1088,8 +1109,9 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
               <span>{isArabic ? '📝 تم استعادة مسودة غير مكتملة' : '📝 Incomplete draft restored'}</span>
               <button
                 type="button"
+                disabled={isSubmitting}
                 onClick={clearDraft}
-                className="underline font-semibold hover:text-amber-900 dark:hover:text-amber-200 transition-colors"
+                className="underline font-semibold hover:text-amber-900 dark:hover:text-amber-200 transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
               >
                 {isArabic ? 'مسح المسودة' : 'Clear draft'}
               </button>
@@ -1119,9 +1141,9 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
               <div className="grid grid-cols-2 gap-1.5">
                 <button
                   type="button"
-                  disabled={!effectiveNetworkOnline}
+                  disabled={!effectiveNetworkOnline || isSubmitting}
                   onClick={() => {
-                    if (!effectiveNetworkOnline) return;
+                    if (!effectiveNetworkOnline || isSubmitting) return;
                     setOnlineCashflowType('REQUEST');
                     setOnlineDebtType('REQUEST');
                     setDuplicateWarning(null);
@@ -1131,7 +1153,7 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
                     }
                   }}
                   className={`py-2 px-2.5 rounded-lg text-xs font-bold transition-all flex items-center justify-center gap-1.5 border ${
-                    !effectiveNetworkOnline
+                    !effectiveNetworkOnline || isSubmitting
                       ? 'bg-slate-200/40 dark:bg-zinc-950/50 text-slate-400 dark:text-zinc-600 border-slate-200/60 dark:border-zinc-800/60 cursor-not-allowed opacity-60'
                       : onlineCashflowType === 'REQUEST'
                       ? 'bg-white dark:bg-zinc-800 text-blue-700 dark:text-blue-300 border-blue-400 dark:border-blue-500/50 shadow-xs ring-1 ring-blue-500/20 cursor-pointer'
@@ -1148,7 +1170,9 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
 
                 <button
                   type="button"
+                  disabled={isSubmitting}
                   onClick={() => {
+                    if (isSubmitting) return;
                     setOnlineCashflowType('LOCAL');
                     setOnlineDebtType('DIRECT');
                     setDuplicateWarning(null);
@@ -1228,9 +1252,9 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
               <div className="grid grid-cols-2 gap-1.5">
                 <button
                   type="button"
-                  disabled={!effectiveNetworkOnline}
+                  disabled={!effectiveNetworkOnline || isSubmitting}
                   onClick={() => {
-                    if (!effectiveNetworkOnline) return;
+                    if (!effectiveNetworkOnline || isSubmitting) return;
                     setOnlineDebtType('REQUEST');
                     setOnlineCashflowType('REQUEST');
                     setDuplicateWarning(null);
@@ -1250,7 +1274,7 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
                     }
                   }}
                   className={`py-2 px-2.5 rounded-lg text-xs font-bold transition-all flex items-center justify-center gap-1.5 border ${
-                    !effectiveNetworkOnline
+                    !effectiveNetworkOnline || isSubmitting
                       ? 'bg-slate-200/40 dark:bg-zinc-950/50 text-slate-400 dark:text-zinc-600 border-slate-200/60 dark:border-zinc-800/60 cursor-not-allowed opacity-60'
                       : onlineDebtType === 'REQUEST'
                       ? 'bg-white dark:bg-zinc-800 text-blue-700 dark:text-blue-300 border-blue-400 dark:border-blue-500/50 shadow-xs ring-1 ring-blue-500/20 cursor-pointer'
@@ -1263,7 +1287,9 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
 
                 <button
                   type="button"
+                  disabled={isSubmitting}
                   onClick={() => {
+                    if (isSubmitting) return;
                     setOnlineDebtType('DIRECT');
                     setOnlineCashflowType('LOCAL');
                     setDuplicateWarning(null);
@@ -1327,11 +1353,13 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
                   {isFriendTargetRequired && onOpenFriendRequests ? (
                     <button
                       type="button"
+                      disabled={isSubmitting}
                       onClick={() => {
+                        if (isSubmitting) return;
                         onClose();
                         onOpenFriendRequests();
                       }}
-                      className={`text-[10px] font-bold px-2 py-0.5 rounded-md transition-colors cursor-pointer ${
+                      className={`text-[10px] font-bold px-2 py-0.5 rounded-md transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed ${
                         isRequestMode
                           ? 'text-blue-600 dark:text-blue-400 bg-blue-500/10 hover:bg-blue-500/20'
                           : 'text-emerald-600 dark:text-emerald-400 bg-emerald-500/10 hover:bg-emerald-500/20'
@@ -1342,11 +1370,13 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
                   ) : onOpenAddContact ? (
                     <button
                       type="button"
+                      disabled={isSubmitting}
                       onClick={() => {
+                        if (isSubmitting) return;
                         onClose();
                         onOpenAddContact(contactInput.trim() || undefined);
                       }}
-                      className="text-[10px] font-bold text-emerald-600 dark:text-emerald-400 bg-emerald-500/10 hover:bg-emerald-500/20 px-2.5 py-0.5 rounded-md transition-colors cursor-pointer flex items-center gap-1"
+                      className="text-[10px] font-bold text-emerald-600 dark:text-emerald-400 bg-emerald-500/10 hover:bg-emerald-500/20 px-2.5 py-0.5 rounded-md transition-colors cursor-pointer flex items-center gap-1 disabled:opacity-50 disabled:cursor-not-allowed"
                     >
                       <Plus className="w-3 h-3 stroke-[2.5]" />
                       <span>{isArabic ? 'إضافة جهة اتصال' : 'Add Contact'}</span>
@@ -1358,6 +1388,7 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
                   <User className={`absolute ${isArabic ? 'right-3.5' : 'left-3.5'} w-4 h-4 text-slate-400 dark:text-zinc-400 pointer-events-none`} />
                   <input
                     type="text"
+                    disabled={isSubmitting}
                     value={contactInput}
                     onChange={(e) => {
                       setContactInput(e.target.value);
@@ -1366,14 +1397,14 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
                       setDuplicateWarning(null);
                     }}
                     onFocus={() => {
-                      setShowDropdown(true);
+                      if (!isSubmitting) setShowDropdown(true);
                     }}
                     placeholder={
                       isFriendTargetRequired
                         ? (isArabic ? 'اختر من الأصدقاء المقبولين (@username)...' : 'Select accepted friend (@username)...')
                         : (isArabic ? 'اختر أو اكتب اسم جهة الاتصال...' : 'Select or enter contact name...')
                     }
-                    className={`w-full ${isArabic ? 'pr-10 pl-10' : 'pl-10 pr-10'} py-2.5 bg-slate-50 dark:bg-zinc-950 border border-slate-300 dark:border-zinc-800 rounded-xl text-slate-900 dark:text-zinc-100 placeholder-slate-400 dark:placeholder-zinc-500 text-sm focus:outline-none transition-all font-medium ${
+                    className={`w-full ${isArabic ? 'pr-10 pl-10' : 'pl-10 pr-10'} py-2.5 bg-slate-50 dark:bg-zinc-950 border border-slate-300 dark:border-zinc-800 rounded-xl text-slate-900 dark:text-zinc-100 placeholder-slate-400 dark:placeholder-zinc-500 text-sm focus:outline-none transition-all font-medium disabled:opacity-60 disabled:cursor-not-allowed ${
                       isRequestMode ? 'focus:border-blue-500 dark:focus:border-blue-400' : 'focus:border-emerald-500 dark:focus:border-zinc-700'
                     } ${
                       isFriendTargetRequired ? 'font-mono' : ''
@@ -1382,8 +1413,9 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
                   />
                   <button
                     type="button"
-                    onClick={() => setShowDropdown(!showDropdown)}
-                    className={`absolute ${isArabic ? 'left-3' : 'right-3'} text-slate-400 dark:text-zinc-400 hover:text-slate-700 dark:hover:text-zinc-200 cursor-pointer`}
+                    disabled={isSubmitting}
+                    onClick={() => !isSubmitting && setShowDropdown(!showDropdown)}
+                    className={`absolute ${isArabic ? 'left-3' : 'right-3'} text-slate-400 dark:text-zinc-400 hover:text-slate-700 dark:hover:text-zinc-200 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed`}
                   >
                     <ChevronDown className="w-4 h-4" />
                   </button>
@@ -1575,10 +1607,11 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
               <input
                 type="text"
                 inputMode="decimal"
+                disabled={isSubmitting}
                 value={rawAmountValue}
                 onChange={(e) => handleAmountChange(e.target.value)}
                 placeholder="0.00"
-                className={`w-full ${isArabic ? 'pr-10 pl-28 text-right' : 'pl-10 pr-28 text-left'} py-3.5 bg-slate-50 dark:bg-zinc-950 border rounded-2xl text-xl sm:text-2xl font-mono font-bold text-slate-900 dark:text-white placeholder-slate-400 dark:placeholder-zinc-600 focus:outline-none transition-all tabular-nums ${
+                className={`w-full ${isArabic ? 'pr-10 pl-28 text-right' : 'pl-10 pr-28 text-left'} py-3.5 bg-slate-50 dark:bg-zinc-950 border rounded-2xl text-xl sm:text-2xl font-mono font-bold text-slate-900 dark:text-white placeholder-slate-400 dark:placeholder-zinc-600 focus:outline-none transition-all tabular-nums disabled:opacity-60 disabled:cursor-not-allowed ${
                   isGreenAmount
                     ? 'border-emerald-300 dark:border-emerald-500/30 focus:border-emerald-500'
                     : 'border-rose-300 dark:border-rose-500/30 focus:border-rose-500'
@@ -1590,8 +1623,9 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
               <div className={`absolute ${isArabic ? 'left-2' : 'right-2'} flex items-center`}>
                 <select
                   value={txCurrency}
+                  disabled={isSubmitting}
                   onChange={(e) => setTxCurrency(e.target.value as CurrencyCode)}
-                  className={`bg-white dark:bg-zinc-900 border border-slate-300 dark:border-zinc-700 text-[11px] font-mono font-bold text-slate-800 dark:text-zinc-200 py-1 px-1.5 rounded-lg focus:outline-none cursor-pointer shadow-xs ${
+                  className={`bg-white dark:bg-zinc-900 border border-slate-300 dark:border-zinc-700 text-[11px] font-mono font-bold text-slate-800 dark:text-zinc-200 py-1 px-1.5 rounded-lg focus:outline-none cursor-pointer shadow-xs disabled:opacity-60 disabled:cursor-not-allowed ${
                     isRequestMode ? 'focus:border-blue-500' : 'focus:border-emerald-500'
                   }`}
                   title={t.txCurrencyLabel}
@@ -1686,8 +1720,9 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
                 <button
                   key={val}
                   type="button"
-                  onClick={() => setRawAmountValue(val.toString())}
-                  className="px-2.5 py-1 rounded-lg text-xs font-mono font-medium bg-slate-100 dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 text-slate-700 dark:text-zinc-300 hover:bg-slate-200 dark:hover:bg-zinc-800 transition-colors whitespace-nowrap tabular-nums"
+                  disabled={isSubmitting}
+                  onClick={() => !isSubmitting && setRawAmountValue(val.toString())}
+                  className="px-2.5 py-1 rounded-lg text-xs font-mono font-medium bg-slate-100 dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 text-slate-700 dark:text-zinc-300 hover:bg-slate-200 dark:hover:bg-zinc-800 transition-colors whitespace-nowrap tabular-nums disabled:opacity-50 disabled:cursor-not-allowed"
                 >
                   {val.toLocaleString(isArabic ? 'ar-SA' : 'en-US')} {CURRENCY_CONFIG[txCurrency]?.[isArabic ? 'symbolAr' : 'symbolEn']}
                 </button>
@@ -1722,9 +1757,11 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
                 <>
                   <button
                     type="button"
+                    disabled={isSubmitting}
                     aria-haspopup="listbox"
                     aria-expanded={showTxTypeDropdown}
                     onClick={(e) => {
+                      if (isSubmitting) return;
                       e.stopPropagation();
                       const nextOpen = !showTxTypeDropdown;
                       setShowTxTypeDropdown(nextOpen);
@@ -1836,7 +1873,9 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
                   <button
                     key={cat.key}
                     type="button"
+                    disabled={isSubmitting}
                     onClick={() => {
+                      if (isSubmitting) return;
                       if (isSelected) {
                         if (selectedCategoryKeys.length > 1) {
                           setSelectedCategoryKeys(selectedCategoryKeys.filter((k) => k !== cat.key));
@@ -1845,7 +1884,7 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
                         setSelectedCategoryKeys([...selectedCategoryKeys, cat.key]);
                       }
                     }}
-                    className={`py-2 px-2.5 rounded-xl text-xs font-medium flex items-center gap-2 border transition-all text-start cursor-pointer ${
+                    className={`py-2 px-2.5 rounded-xl text-xs font-medium flex items-center gap-2 border transition-all text-start cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed ${
                       isSelected
                         ? 'bg-slate-900 text-white border-slate-900 dark:bg-zinc-800 dark:border-zinc-700 dark:text-white shadow-xs'
                         : 'bg-slate-100/70 dark:bg-zinc-900/60 border-slate-200 dark:border-zinc-800/80 text-slate-700 dark:text-zinc-400 hover:bg-slate-200 dark:hover:bg-zinc-800'
@@ -1867,10 +1906,11 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
                 </label>
                 <input
                   type="text"
+                  disabled={isSubmitting}
                   value={customCategoryText}
                   onChange={(e) => setCustomCategoryText(e.target.value)}
                   placeholder={t.customCategoryPlaceholder}
-                  className={`w-full px-3 py-2 bg-white dark:bg-zinc-950 border border-slate-300 dark:border-zinc-800 rounded-lg text-slate-900 dark:text-white text-xs placeholder-slate-400 dark:placeholder-zinc-500 focus:outline-none ${
+                  className={`w-full px-3 py-2 bg-white dark:bg-zinc-950 border border-slate-300 dark:border-zinc-800 rounded-lg text-slate-900 dark:text-white text-xs placeholder-slate-400 dark:placeholder-zinc-500 focus:outline-none disabled:opacity-60 disabled:cursor-not-allowed ${
                     isRequestMode ? 'focus:border-blue-500' : 'focus:border-emerald-500'
                   }`}
                   autoFocus
@@ -1888,8 +1928,9 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
               <div className="grid grid-cols-2 gap-2">
                 <button
                   type="button"
-                  onClick={() => setSettlementRateType('FIXED_AT_CREATION')}
-                  className={`p-2.5 rounded-xl border text-xs font-bold transition-all text-right flex flex-col gap-1 cursor-pointer ${
+                  disabled={isSubmitting}
+                  onClick={() => !isSubmitting && setSettlementRateType('FIXED_AT_CREATION')}
+                  className={`p-2.5 rounded-xl border text-xs font-bold transition-all text-right flex flex-col gap-1 cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed ${
                     settlementRateType === 'FIXED_AT_CREATION'
                       ? isRequestMode
                         ? 'bg-blue-50 text-blue-800 border-blue-300 dark:bg-blue-500/10 dark:text-blue-300 dark:border-blue-500/40 shadow-xs'
@@ -1906,8 +1947,9 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
                 </button>
                 <button
                   type="button"
-                  onClick={() => setSettlementRateType('FLOATING_MARKET_RATE')}
-                  className={`p-2.5 rounded-xl border text-xs font-bold transition-all text-right flex flex-col gap-1 cursor-pointer ${
+                  disabled={isSubmitting}
+                  onClick={() => !isSubmitting && setSettlementRateType('FLOATING_MARKET_RATE')}
+                  className={`p-2.5 rounded-xl border text-xs font-bold transition-all text-right flex flex-col gap-1 cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed ${
                     settlementRateType === 'FLOATING_MARKET_RATE'
                       ? isRequestMode
                         ? 'bg-blue-50 text-blue-800 border-blue-300 dark:bg-blue-500/10 dark:text-blue-300 dark:border-blue-500/40 shadow-xs'
@@ -1942,8 +1984,9 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
               {debtDueDate && (
                 <button
                   type="button"
-                  onClick={() => setDebtDueDate('')}
-                  className="text-[11px] text-rose-500 hover:underline font-medium cursor-pointer"
+                  disabled={isSubmitting}
+                  onClick={() => !isSubmitting && setDebtDueDate('')}
+                  className="text-[11px] text-rose-500 hover:underline font-medium cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
                 >
                   {isArabic ? 'إلغاء الموعد' : 'Cancel Date'}
                 </button>
@@ -1954,8 +1997,9 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
               <div className="grid grid-cols-5 gap-1.5">
                 <button
                   type="button"
-                  onClick={() => setDebtDueDate('')}
-                  className={`py-1.5 px-1 rounded-xl text-[11px] font-semibold border transition-all text-center cursor-pointer ${
+                  disabled={isSubmitting}
+                  onClick={() => !isSubmitting && setDebtDueDate('')}
+                  className={`py-1.5 px-1 rounded-xl text-[11px] font-semibold border transition-all text-center cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed ${
                     !debtDueDate
                       ? 'bg-amber-500/15 text-amber-700 dark:text-amber-300 border-amber-500/30'
                       : 'bg-white dark:bg-zinc-900 text-slate-600 dark:text-zinc-400 border-slate-200 dark:border-zinc-800'
@@ -1965,45 +2009,53 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
                 </button>
                 <button
                   type="button"
+                  disabled={isSubmitting}
                   onClick={() => {
+                    if (isSubmitting) return;
                     const d = new Date(Date.now() + 3 * 3600 * 1000);
                     const iso = new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
                     setDebtDueDate(iso);
                   }}
-                  className="py-1.5 px-1 rounded-xl text-[11px] font-semibold bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 text-slate-700 dark:text-zinc-300 hover:bg-slate-100 transition-all text-center cursor-pointer"
+                  className="py-1.5 px-1 rounded-xl text-[11px] font-semibold bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 text-slate-700 dark:text-zinc-300 hover:bg-slate-100 transition-all text-center cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed"
                 >
                   {isArabic ? '+3 ساعات' : '+3 Hours'}
                 </button>
                 <button
                   type="button"
+                  disabled={isSubmitting}
                   onClick={() => {
+                    if (isSubmitting) return;
                     const d = new Date(Date.now() + 24 * 3600 * 1000);
                     const iso = new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
                     setDebtDueDate(iso);
                   }}
-                  className="py-1.5 px-1 rounded-xl text-[11px] font-semibold bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 text-slate-700 dark:text-zinc-300 hover:bg-slate-100 transition-all text-center cursor-pointer"
+                  className="py-1.5 px-1 rounded-xl text-[11px] font-semibold bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 text-slate-700 dark:text-zinc-300 hover:bg-slate-100 transition-all text-center cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed"
                 >
                   {isArabic ? '+يوم' : '+1 Day'}
                 </button>
                 <button
                   type="button"
+                  disabled={isSubmitting}
                   onClick={() => {
+                    if (isSubmitting) return;
                     const d = new Date(Date.now() + 7 * 24 * 3600 * 1000);
                     const iso = new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
                     setDebtDueDate(iso);
                   }}
-                  className="py-1.5 px-1 rounded-xl text-[11px] font-semibold bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 text-slate-700 dark:text-zinc-300 hover:bg-slate-100 transition-all text-center cursor-pointer"
+                  className="py-1.5 px-1 rounded-xl text-[11px] font-semibold bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 text-slate-700 dark:text-zinc-300 hover:bg-slate-100 transition-all text-center cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed"
                 >
                   {isArabic ? '+أسبوع' : '+1 Week'}
                 </button>
                 <button
                   type="button"
+                  disabled={isSubmitting}
                   onClick={() => {
+                    if (isSubmitting) return;
                     const d = new Date(Date.now() + 30 * 24 * 3600 * 1000);
                     const iso = new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
                     setDebtDueDate(iso);
                   }}
-                  className="py-1.5 px-1 rounded-xl text-[11px] font-semibold bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 text-slate-700 dark:text-zinc-300 hover:bg-slate-100 transition-all text-center cursor-pointer"
+                  className="py-1.5 px-1 rounded-xl text-[11px] font-semibold bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 text-slate-700 dark:text-zinc-300 hover:bg-slate-100 transition-all text-center cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed"
                 >
                   {isArabic ? '+شهر' : '+1 Month'}
                 </button>
@@ -2012,10 +2064,11 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
               {/* DateTime Picker */}
               <input
                 type="datetime-local"
+                disabled={isSubmitting}
                 value={debtDueDate}
                 min={new Date(Date.now() + 3 * 3600 * 1000 - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 16)}
                 onChange={(e) => setDebtDueDate(e.target.value)}
-                className="w-full px-3 py-2 bg-white dark:bg-zinc-900 border border-slate-300 dark:border-zinc-800 rounded-xl text-xs text-slate-800 dark:text-zinc-200 focus:outline-none focus:border-amber-500 font-mono"
+                className="w-full px-3 py-2 bg-white dark:bg-zinc-900 border border-slate-300 dark:border-zinc-800 rounded-xl text-xs text-slate-800 dark:text-zinc-200 focus:outline-none focus:border-amber-500 font-mono disabled:opacity-60 disabled:cursor-not-allowed"
               />
             </div>
 
@@ -2026,10 +2079,11 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
             </label>
             <input
               type="text"
+              disabled={isSubmitting}
               value={note}
               onChange={(e) => setNote(e.target.value)}
               placeholder={t.notePlaceholder}
-              className={`w-full px-3.5 py-2.5 bg-slate-50 dark:bg-zinc-950 border border-slate-300 dark:border-zinc-800 rounded-xl text-slate-900 dark:text-white placeholder-slate-400 dark:placeholder-zinc-500 text-sm focus:outline-none ${
+              className={`w-full px-3.5 py-2.5 bg-slate-50 dark:bg-zinc-950 border border-slate-300 dark:border-zinc-800 rounded-xl text-slate-900 dark:text-white placeholder-slate-400 dark:placeholder-zinc-500 text-sm focus:outline-none disabled:opacity-60 disabled:cursor-not-allowed ${
                 isRequestMode ? 'focus:border-blue-500' : 'focus:border-emerald-500'
               }`}
             />

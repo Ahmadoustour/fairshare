@@ -64,14 +64,14 @@ interface ContactCardListProps {
   transactions: Transaction[];
   currencyCode: CurrencyCode;
   lang: Language;
-  onQuickSettle: (contact: Contact, netBalance: NetBalance, customAmount?: number, paymentMeta?: RepaymentPaymentMeta) => void;
+  onQuickSettle: (contact: Contact, netBalance: NetBalance, customAmount?: number, paymentMeta?: RepaymentPaymentMeta) => Promise<{ ok: boolean; error?: string } | void> | void;
   onShareWhatsApp: (contact: Contact, netBalance: NetBalance) => void;
   onOpenQuickInputForContact: (contactName: string, defaultSign: '+' | '-', contactId?: string, isFriend?: boolean) => void;
   onUpdateContact: (updatedContact: Contact) => void;
   onAddContact?: (newContact: { name: string; phone?: string; notes?: string; avatarColor?: string; avatarImage?: string }) => void;
   onOpenAddContactModal?: () => void;
   onArchiveContact?: (id: string) => void;
-  onDeleteContact?: (id: string) => void;
+  onDeleteContact?: (id: string) => void | Promise<void | { ok: boolean; error?: string }>;
   onUnfriendPeer?: (contact: Contact) => Promise<{ success: boolean; error?: string; blockers?: any } | void> | void;
   onOpenFriendRequests?: () => void;
   friendRequestsCount?: number;
@@ -1088,11 +1088,14 @@ export const ContactCardList: React.FC<ContactCardListProps> = ({
           walletCurrency={walletCurrency}
           transactions={transactions}
           onClose={() => setSettleTarget(null)}
-          onConfirm={(customAmount, paymentMeta) => {
-            if (settleTarget) {
-              onQuickSettle(settleTarget.contact, settleTarget.netBalance, customAmount, paymentMeta);
-              setSettleTarget(null);
+          onConfirm={async (customAmount, paymentMeta) => {
+            if (!settleTarget) return { ok: false };
+            const res = await onQuickSettle(settleTarget.contact, settleTarget.netBalance, customAmount, paymentMeta);
+            if (res && typeof res === 'object' && res.ok === false) {
+              return res;
             }
+            setSettleTarget(null);
+            return res ?? { ok: true };
           }}
         />
       )}
@@ -1119,11 +1122,9 @@ export const ContactCardList: React.FC<ContactCardListProps> = ({
       <DeleteConfirmModal
         isOpen={Boolean(contactToDelete)}
         onClose={() => setContactToDelete(null)}
-        onConfirm={() => {
-          if (contactToDelete && onDeleteContact) {
-            onDeleteContact(contactToDelete.id);
-          }
-          setContactToDelete(null);
+        onConfirm={async () => {
+          if (!contactToDelete || !onDeleteContact) return false;
+          return await onDeleteContact(contactToDelete.id);
         }}
         lang={lang}
         itemTitle={contactToDelete?.name}

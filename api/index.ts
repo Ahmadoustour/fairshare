@@ -10415,6 +10415,58 @@ function markRecentlySettledAliases(aliases: string[], ttlMs = 60000, originTxId
   }
 }
 
+function hasAnyRecentlyResolvedOrEditedAlias(aliases: string[]): boolean {
+  for (const a of aliases) {
+    if (recentlyResolvedTransactions.has(a) || recentlyEditedTransactions.has(a)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function markRecentlyResolvedOrEditedAliases(
+  targetMap: Map<string, number>,
+  aliases: string[],
+  ttlMs = 120000
+): void {
+  const now = Date.now();
+  for (const a of aliases) {
+    if (!a) continue;
+    targetMap.set(a, now);
+    const t = setTimeout(() => {
+      if (targetMap.get(a) === now) {
+        targetMap.delete(a);
+      }
+    }, ttlMs);
+    if (typeof (t as any)?.unref === 'function') (t as any).unref();
+  }
+}
+
+function getBackupProtectedTxAliases(tx: any): string[] {
+  if (!tx) return [];
+  const rawIds = [tx.id, tx.originalTxId]
+    .map((id) => String(id || '').trim())
+    .filter(Boolean);
+  if (rawIds.length === 0) return [];
+  const expanded = new Set<string>();
+  for (const id of rawIds) {
+    for (const a of expandServerTxAliases(id)) {
+      if (a) expanded.add(a);
+    }
+  }
+  return Array.from(expanded);
+}
+
+function isTxProtectedFromBackupSync(tx: any): boolean {
+  const aliases = getBackupProtectedTxAliases(tx);
+  if (aliases.length === 0) return false;
+  return (
+    hasAnyActiveTxAlias(aliases) ||
+    hasAnyRecentlySettledAlias(aliases) ||
+    hasAnyRecentlyResolvedOrEditedAlias(aliases)
+  );
+}
+
 type CloudflareTxLockHandle = {
   lockKeys: string[];
   holder?: string;
@@ -19588,7 +19640,7 @@ app.post(['/api/sync/backup', '/sync/backup', '/api/sync-ledgers', '/sync-ledger
     }
     if (!enforceSensitiveActionFreeze(req, res, auth.authUser, isAr)) return;
 
-    return await withUserLocks([String(userId), String(req.body?.username || ''), String(accountId || '')].filter(Boolean), async () => {
+    return await withExpandedUserLocks([String(userId), String(req.body?.username || ''), String(accountId || '')].filter(Boolean), async ({ requestRelock }) => {
     const currentMode = 'ONLINE';
     const safeAccountId = accountId || userId;
     const ledgerKey = `${userId}_${safeAccountId}_${currentMode}`;
@@ -19599,14 +19651,6 @@ app.post(['/api/sync/backup', '/sync/backup', '/api/sync-ledgers', '/sync-ledger
 
     const user = await getUserRecord(String(userId), { forceCloud: true });
     const resolvedCallerUsername = String(user?.username || callerUsernameForSub || '').trim().toLowerCase().replace(/^@+/, '');
-    const backupLookupKeys = Array.from(
-      new Set([String(userId), user?.id, resolvedCallerUsername, callerUsernameForSub, accountId].filter(Boolean) as string[])
-    );
-    const ledgers = await getUserLedgers(backupLookupKeys);
-    await getUserFriendRequests(backupLookupKeys);
-    const dirtyLedgerKeys = new Set<string>();
-
-    const existingSameMode = ledgers[ledgerKey];
     const isSpecificSubAccount = Boolean(
       accountId &&
       cleanAccSubLower !== cleanUidSubLower &&
@@ -19621,6 +19665,16 @@ app.post(['/api/sync/backup', '/sync/backup', '/api/sync-ledgers', '/sync-ledger
       ? await resolveOwnedSubAccountLockTargetServer(req, auth.authUser, String(accountId))
       : null;
     const backupSubUname = backupSubLockObj?.username ? String(backupSubLockObj.username) : undefined;
+    const backupLookupKeys = Array.from(
+      new Set([String(userId), user?.id, resolvedCallerUsername, callerUsernameForSub, accountId, backupSubLockObj?.id, backupSubUname].filter(Boolean) as string[])
+    );
+    const backupRelock = requestRelock(backupLookupKeys);
+    if (backupRelock) return backupRelock;
+    const ledgers = await getUserLedgers(backupLookupKeys, { forceRefresh: true, requireCloud: true });
+    await getUserFriendRequests(backupLookupKeys);
+    const dirtyLedgerKeys = new Set<string>();
+
+    const existingSameMode = ledgers[ledgerKey];
 
     const cleanCurrReq = currency ? String(currency).trim().toUpperCase() : undefined;
     const cleanWalletCurrReq = walletCurrency ? String(walletCurrency).trim().toUpperCase() : undefined;
@@ -19947,21 +20001,27 @@ app.post(['/api/sync/backup', '/sync/backup', '/api/sync-ledgers', '/sync-ledger
       }
     }
     const immutableTxIdsForPreFilter = new Set<string>();
+    const protectedTxAliasesInBackup = new Set<string>();
     for (const t of [...serverExistingTxs, ...sanitizedTransactions]) {
       if (isServerImmutableHistoryTx(t)) {
         if (t?.id) immutableTxIdsForPreFilter.add(String(t.id).trim());
         if (t?.originalTxId) immutableTxIdsForPreFilter.add(String(t.originalTxId).trim());
       }
+      if (isTxProtectedFromBackupSync(t)) {
+        for (const a of getBackupProtectedTxAliases(t)) {
+          protectedTxAliasesInBackup.add(a);
+        }
+      }
     }
     const rawReqDeletedTxSet = new Set<string>(
       rawReqDeletedTxIds
         .flatMap((id) => expandServerTxAliases(id))
-        .filter((id) => id && !immutableTxIdsForPreFilter.has(id))
+        .filter((id) => id && !immutableTxIdsForPreFilter.has(id) && !protectedTxAliasesInBackup.has(id))
     );
     const serverDeletedTxSet = new Set<string>(
       existingServerDeletedTxIds
         .flatMap((id) => expandServerTxAliases(id))
-        .filter((id) => id && !immutableTxIdsForPreFilter.has(id))
+        .filter((id) => id && !immutableTxIdsForPreFilter.has(id) && !protectedTxAliasesInBackup.has(id))
     );
     const reqClientUpdatedMs = parseIsoMsServer(req.body?.clientUpdatedAt || req.body?.updatedAt);
     const serverLedgerUpdatedMs = Math.max(0, ...sameModeKeys.map((k) => parseIsoMsServer(ledgers[k]?.updatedAt)));
@@ -19985,6 +20045,7 @@ app.post(['/api/sync/backup', '/sync/backup', '/api/sync-ledgers', '/sync-ledger
     const preMergeDeletedTxSet = new Set<string>([...rawReqDeletedTxSet, ...serverDeletedTxSet]);
     const isClientTxPreMergeDeleted = (tx: any): boolean => {
       if (!tx) return false;
+      if (isTxProtectedFromBackupSync(tx)) return false;
       return isTxDeletedBySetServer(tx, preMergeDeletedTxSet);
     };
     const explicitReaddedDirectIds = new Set<string>();
@@ -19998,6 +20059,10 @@ app.post(['/api/sync/backup', '/sync/backup', '/api/sync-ledgers', '/sync-ledger
       }
       const serverMatch = findSameServerTxInIndex(serverExistingIndex, clientTx);
       if (serverMatch) {
+        if (isTxProtectedFromBackupSync(serverMatch) || isTxProtectedFromBackupSync(clientTx)) {
+          mergedTransactions.push({ ...serverMatch });
+          continue;
+        }
         // Immutable Counterparty Deleted Snapshot Shield: never overwrite deleted-peer snapshots from stale client payloads
         if (serverMatch.isDeletedPeerSnapshot) {
           mergedTransactions.push({ ...serverMatch, isArchived: true });
@@ -20355,6 +20420,9 @@ app.post(['/api/sync/backup', '/sync/backup', '/api/sync-ledgers', '/sync-ledger
         mergedTransactions.push(mergedClientDefault);
         continue;
       }
+      if (isTxProtectedFromBackupSync(clientTx)) {
+        continue;
+      }
       const isNewUnverifiedPeerTx = Boolean(!isDirectTxServer(clientTx) && (clientTx.targetUsername || clientTx.senderUsername || clientTx.senderUserId || clientTx.targetUserId));
       if (isNewUnverifiedPeerTx) {
         if (
@@ -20405,7 +20473,7 @@ app.post(['/api/sync/backup', '/sync/backup', '/api/sync-ledgers', '/sync-ledger
       }
     }
 
-    const deletedTxIds: string[] = rawReqDeletedTxIds;
+    const deletedTxIds: string[] = rawReqDeletedTxIds.filter((id) => !protectedTxAliasesInBackup.has(id));
     const deletedTxSet = preMergeDeletedTxSet;
     const isTxDeletedInBackup = (t: any): boolean => isClientTxPreMergeDeleted(t);
 
@@ -20623,6 +20691,7 @@ app.post(['/api/sync/backup', '/sync/backup', '/api/sync-ledgers', '/sync-ledger
     }
     if (closedOrDeletedSettleIds.size > 0) {
       for (const ct of cleanMergedTransactions) {
+        if (!ct || isTxProtectedFromBackupSync(ct)) continue;
         const psId = ct?.pendingSettlement?.settlementTxId;
         if (psId && expandServerTxAliases(psId).some((a) => closedOrDeletedSettleIds.has(a))) {
           delete ct.pendingSettlement;
@@ -20801,9 +20870,9 @@ app.post(['/api/sync/backup', '/sync/backup', '/api/sync-ledgers', '/sync-ledger
       }
     }
 
-    const immutableTxIdsSet = new Set<string>();
+    const immutableTxIdsSet = new Set<string>(protectedTxAliasesInBackup);
     for (const t of [...serverExistingTxs, ...mergedTransactions]) {
-      if (isServerImmutableHistoryTx(t)) {
+      if (isServerImmutableHistoryTx(t) || isTxProtectedFromBackupSync(t)) {
         if (t?.id) immutableTxIdsSet.add(String(t.id).trim());
         if (t?.originalTxId) immutableTxIdsSet.add(String(t.originalTxId).trim());
       }
@@ -23921,6 +23990,17 @@ app.post(['/api/friends/respond', '/friends/respond'], async (req, res) => {
       });
     }
 
+    if (reqItem.status && reqItem.status !== 'PENDING') {
+      return res.status(409).json({
+        success: false,
+        conflict: true,
+        authoritativeStatus: reqItem.status,
+        error: isAr
+          ? 'تمت معالجة طلب الصداقة هذا مسبقاً في طلب متزامن أو من الطرف الآخر'
+          : 'This friend request has already been processed',
+      });
+    }
+
     if (action === 'ACCEPT') {
       const senderClean = sanitizeUsername(reqItem.senderUsername);
       const targetClean = sanitizeUsername(reqItem.targetUsername);
@@ -23957,18 +24037,8 @@ app.post(['/api/friends/respond', '/friends/respond'], async (req, res) => {
       const senderUser = users.find((u) => sanitizeUsername(u.username) === senderClean);
       const targetUser = users.find((u) => sanitizeUsername(u.username) === targetClean);
 
-      // Push persistent online notification to sender that their friend request was accepted
       const accepterClean = String(reqItem.targetUsername || '').trim().replace(/^@+/, '');
-      await pushServerNotification(reqItem.senderUsername, {
-        id: `freq_acc_${reqItem.id}`,
-        type: 'FRIEND_REQUEST_ACCEPTED',
-        title: '✓ تم قبول طلب الصداقة',
-        message: accepterClean ? `وافق @${accepterClean} على طلب صداقتك` : 'تم قبول طلب الصداقة',
-        meta: {
-          counterUsername: reqItem.targetUsername,
-          contactName: `@${reqItem.targetUsername}`,
-        },
-      });
+      let friendAccNotifSent = false;
 
       // Bilateral Ledger Auto-Sync: ensure mutual contact exists in server ledgers (including initializing default ONLINE ledgers)
       try {
@@ -24092,6 +24162,19 @@ app.post(['/api/friends/respond', '/friends/respond'], async (req, res) => {
         ensureOnlineFriendContact(senderUser, reqItem.targetUsername, targetUser?.phone || '', targetUser?.avatarColor || 'bg-indigo-500', targetUser?.avatarImage, false);
         await saveLedgerKeys(dirtyRespondLedgers);
 
+        // Push persistent online notification strictly AFTER bilateral ledger commit succeeds
+        await pushServerNotification(reqItem.senderUsername, {
+          id: `freq_acc_${reqItem.id}`,
+          type: 'FRIEND_REQUEST_ACCEPTED',
+          title: '✓ تم قبول طلب الصداقة',
+          message: accepterClean ? `وافق @${accepterClean} على طلب صداقتك` : 'تم قبول طلب الصداقة',
+          meta: {
+            counterUsername: reqItem.targetUsername,
+            contactName: `@${reqItem.targetUsername}`,
+          },
+        });
+        friendAccNotifSent = true;
+
         return res.json({
           success: true,
           action: 'ACCEPTED',
@@ -24113,6 +24196,20 @@ app.post(['/api/friends/respond', '/friends/respond'], async (req, res) => {
           },
         });
       } catch {
+        if (!friendAccNotifSent) {
+          try {
+            await pushServerNotification(reqItem.senderUsername, {
+              id: `freq_acc_${reqItem.id}`,
+              type: 'FRIEND_REQUEST_ACCEPTED',
+              title: '✓ تم قبول طلب الصداقة',
+              message: accepterClean ? `وافق @${accepterClean} على طلب صداقتك` : 'تم قبول طلب الصداقة',
+              meta: {
+                counterUsername: reqItem.targetUsername,
+                contactName: `@${reqItem.targetUsername}`,
+              },
+            });
+          } catch {}
+        }
         return res.json({
           success: true,
           action: 'ACCEPTED',
@@ -26676,14 +26773,30 @@ app.post(['/api/transactions/respond-online', '/transactions/respond-online', '/
       }
 
       if (confirmedCopy) {
-        const txSenderNorm = sanitizeUsername(confirmedCopy.senderUsername || '');
+        const authRefCopy =
+          primaryFound && !String(primaryFound.id || '').startsWith('tx_mirror_')
+            ? primaryFound
+            : confirmedCopy;
+        const txSenderNorm = sanitizeUsername(authRefCopy.senderUsername || confirmedCopy.senderUsername || '');
+        const txTargetNorm = sanitizeUsername(authRefCopy.targetUsername || confirmedCopy.targetUsername || '');
         const isActualSender = !txSenderNorm || txSenderNorm === cleanResponder;
+        const isParticipantByFields =
+          !txSenderNorm ||
+          !txTargetNorm ||
+          cleanResponder === txSenderNorm ||
+          cleanResponder === txTargetNorm;
         const isSenderWithdrawCancel =
           actionType === 'CANCEL' &&
           cleanSender === cleanResponder &&
           isActualSender;
+        const isValidConcurrentReject =
+          actionType === 'REJECT' &&
+          isParticipantByFields &&
+          (!txTargetNorm || cleanResponder === txTargetNorm || cleanSender !== cleanResponder);
         const isImmutabilityProbe =
-          !isSenderWithdrawCancel && (
+          !isSenderWithdrawCancel &&
+          !isValidConcurrentReject &&
+          (
             actionType === 'CANCEL' ||
             actionType === 'DELETE' ||
             actionType === 'REVOKE' ||
@@ -26692,14 +26805,30 @@ app.post(['/api/transactions/respond-online', '/transactions/respond-online', '/
             !isConfirmed
           );
 
-        if (isImmutabilityProbe) {
+        if (isImmutabilityProbe || !isParticipantByFields) {
           return {
             inspection,
             errorResponse: {
               status: 403,
               body: {
                 success: false,
-                error: 'لا يمكن تعديل أو إلغاء معاملة موثقة بالفعل بالسجل المالي (Immutable Transaction)',
+                error: !isParticipantByFields
+                  ? 'لا تملك صلاحية الرد على معاملة لست طرفاً فيها'
+                  : 'لا يمكن تعديل أو إلغاء معاملة موثقة بالفعل بالسجل المالي (Immutable Transaction)',
+              },
+            },
+          };
+        }
+
+        if (inspection.immutableHistoryCopy || isServerImmutableHistoryTx(authRefCopy)) {
+          return {
+            inspection,
+            errorResponse: {
+              status: 403,
+              body: {
+                success: false,
+                immutableError: true,
+                error: 'هذه المعاملة جزء من سجل مالي تاريخي مغلق ولا يمكن تعديلها أو التلاعب بها.',
               },
             },
           };
@@ -28578,6 +28707,7 @@ app.post(['/api/transactions/extend-debt', '/transactions/extend-debt'], async (
     for (const a of extTxAliases) activeResolvingTransactions.add(a);
     const extCloudLockHandle: CloudflareTxLockHandle = { lockKeys: [] };
     let extCloudLockAcquired = false;
+    let didCommitExtend = false;
     try {
     return await withExpandedUserLocks([cleanActor, cleanCounter, ...extTxAliases].filter(Boolean), async ({ requestRelock }) => {
     if (!extCloudLockAcquired) {
@@ -28594,7 +28724,7 @@ app.post(['/api/transactions/extend-debt', '/transactions/extend-debt'], async (
     }
     const extLoadKeys = [cleanActor, cleanCounter, auth.authUser.id].filter(Boolean);
     await getUsersByKeys(extLoadKeys);
-    const ledgers = await loadLedgersByTxOrUserKeys(cleanTxId, extLoadKeys);
+    const ledgers = await loadLedgersByTxOrUserKeys(cleanTxId, extLoadKeys, { requireCloud: true });
     if (scopedExtKey) {
       const persistedExtOp = findPersistedLedgerIdempotencyOp(ledgers, scopedExtKey);
       if (persistedExtOp) {
@@ -29136,6 +29266,7 @@ app.post(['/api/transactions/extend-debt', '/transactions/extend-debt'], async (
     }
 
     await saveChangedLedgerKeys(ledgers, beforeSnap);
+    didCommitExtend = true;
 
     // Push persistent in-app notification for Request debt extension ONLY (never for Direct transactions)
     if (actionType !== 'CANCEL' && !isDirectTxExt && resolvedCounter && resolvedCounter !== cleanActor) {
@@ -29217,6 +29348,9 @@ app.post(['/api/transactions/extend-debt', '/transactions/extend-debt'], async (
     });
     } finally {
       await releaseCloudflareTxLocks(extCloudLockHandle);
+      if (didCommitExtend) {
+        markRecentlyResolvedOrEditedAliases(recentlyEditedTransactions, extTxAliases, 120000);
+      }
       for (const a of extTxAliases) activeResolvingTransactions.delete(a);
     }
   } catch (err: any) {
@@ -29716,7 +29850,7 @@ app.post('/api/transactions/edit-pending', async (req, res) => {
           error: 'تعارض لحظي: المعاملة قيد البت أو التصفية من الطرف المقابل في هذه اللحظة (409 Conflict: Simultaneous Edit vs Settle Race Detected)',
         });
       }
-      const ledgers = await loadLedgersByTxOrUserKeys(cleanTxId, [cleanSender, hintTargetPend, req.body?.accountId ? String(req.body.accountId) : ''].filter(Boolean));
+      const ledgers = await loadLedgersByTxOrUserKeys(cleanTxId, [cleanSender, hintTargetPend, req.body?.accountId ? String(req.body.accountId) : ''].filter(Boolean), { requireCloud: true });
       if (scopedEditPendKey) {
         const persistedEditPend = findPersistedLedgerIdempotencyOp(ledgers, scopedEditPendKey);
         if (persistedEditPend) {
@@ -30464,8 +30598,41 @@ app.post('/api/transactions/create-direct', async (req, res) => {
       }
     }
 
-    const lockKeys = [cleanUid, cleanUsername, cleanAccId, cleanTxId, String(auth.authUser.id || '')].filter(Boolean);
-    return await withUserLocks(lockKeys, async () => {
+    const createDirectTxAliases = expandTxLockAliases(cleanTxId);
+    if (hasAnyActiveTxAlias(createDirectTxAliases)) {
+      return res.status(409).json({
+        success: false,
+        conflict: true,
+        error: isArCreate
+          ? 'طلب متزامن قيد المعالجة لهذه المعاملة المباشرة بالفعل (409 Conflict)'
+          : 'Concurrent request already processing this direct transaction (409 Conflict)',
+      });
+    }
+    const lockKeys = [
+      cleanUid,
+      cleanUsername,
+      cleanAccId,
+      String(auth.authUser.id || ''),
+      sanitizeUsername(auth.authUser.username),
+      ...createDirectTxAliases,
+    ].filter(Boolean);
+    for (const a of createDirectTxAliases) activeResolvingTransactions.add(a);
+    const createDirectCloudHandle: CloudflareTxLockHandle = { lockKeys: [] };
+    let createDirectCloudLockAcquired = false;
+    try {
+    return await withExpandedUserLocks(lockKeys, async ({ requestRelock }) => {
+      if (!createDirectCloudLockAcquired) {
+        if (!(await acquireCloudflareTxLocks(createDirectTxAliases, { action: 'CREATE_DIRECT' }, createDirectCloudHandle))) {
+          return res.status(409).json({
+            success: false,
+            conflict: true,
+            error: isArCreate
+              ? 'طلب متزامن قيد المعالجة لهذه المعاملة المباشرة بالفعل (409 Conflict)'
+              : 'Concurrent request already processing this direct transaction (409 Conflict)',
+          });
+        }
+        createDirectCloudLockAcquired = true;
+      }
       const lookupKeys = [cleanUid, cleanUsername, cleanAccId, String(auth.authUser.id || '')].filter(Boolean);
       await getUsersByKeys(lookupKeys);
       const users = getUsers();
@@ -30479,11 +30646,17 @@ app.post('/api/transactions/create-direct', async (req, res) => {
       const callerMode = mode === 'LOCAL' ? 'LOCAL' : 'ONLINE';
       const safeAccId = isSubAccCreateTarget ? cleanAccId : effectiveUserId;
 
-      const ledgers = await getUserLedgers([effectiveUserId, cleanUid, effectiveUsername, cleanAccId].filter(Boolean));
-      const beforeSnap = snapshotLedgerEntries(ledgers);
-
       const subLockObj = isSubAccCreateTarget ? await resolveOwnedSubAccountLockTargetServer(req, auth.authUser, cleanAccId) : null;
       const subUname = subLockObj?.username ? String(subLockObj.username) : undefined;
+      const createDirectRelock = requestRelock([effectiveUserId, effectiveUsername, subUname || ''].filter(Boolean));
+      if (createDirectRelock) return createDirectRelock;
+
+      const ledgers = await getUserLedgers(
+        [effectiveUserId, cleanUid, effectiveUsername, cleanAccId].filter(Boolean),
+        { forceRefresh: true, requireCloud: true }
+      );
+      const beforeSnap = snapshotLedgerEntries(ledgers);
+
       const callerIsSub = isUserRecordSubAccountServer(callerUser) || (isSubAccCreateTarget && Boolean(callerUser && String(callerUser.id || '').toLowerCase() === cleanAccId.toLowerCase()));
       const canUseCallerWallet = !isSubAccCreateTarget || callerIsSub;
       const walletOwnerUser = canUseCallerWallet ? callerUser : undefined;
@@ -30818,6 +30991,10 @@ app.post('/api/transactions/create-direct', async (req, res) => {
         serverWalletCurrency: walletCurr,
       });
     });
+    } finally {
+      await releaseCloudflareTxLocks(createDirectCloudHandle);
+      for (const a of createDirectTxAliases) activeResolvingTransactions.delete(a);
+    }
   } catch (err: any) {
     const status = err?.statusCode || 500;
     return res.status(status).json({
@@ -30916,8 +31093,53 @@ app.post(['/api/transactions/sync-direct-batch', '/transactions/sync-direct-batc
       return;
     }
 
-    const lockKeys = [cleanUid, cleanUsername, defaultAccId, String(auth.authUser.id || ''), ...Array.from(subAccSet)].filter(Boolean);
-    return await withUserLocks(lockKeys, async () => {
+    const batchTxLockAliases = Array.from(
+      new Set(
+        items.flatMap((it: any) => {
+          const tid = String(it?.transaction?.id || '').trim();
+          return tid && tid.length <= 128 ? expandTxLockAliases(tid) : [];
+        })
+      )
+    );
+    if (batchTxLockAliases.length > 0 && hasAnyActiveTxAlias(batchTxLockAliases)) {
+      return res.status(409).json({
+        success: false,
+        conflict: true,
+        error: isArBatch
+          ? 'طلب مزامنة متزامن قيد المعالجة لإحدى هذه المعاملات المباشرة بالفعل (409 Conflict)'
+          : 'Concurrent sync batch already processing one of these direct transactions (409 Conflict)',
+      });
+    }
+    const lockKeys = [
+      cleanUid,
+      cleanUsername,
+      defaultAccId,
+      String(auth.authUser.id || ''),
+      sanitizeUsername(auth.authUser.username),
+      ...Array.from(subAccSet),
+      ...batchTxLockAliases,
+    ].filter(Boolean);
+    const cfBatchUserLockKey = `sync_direct_batch_${String(auth.authUser.id || cleanUid || cleanUsername || 'user').trim().toLowerCase()}`;
+    const cfBatchLockTargets = items.length <= 20 && batchTxLockAliases.length > 0
+      ? [cfBatchUserLockKey, ...batchTxLockAliases]
+      : [cfBatchUserLockKey];
+    for (const a of batchTxLockAliases) activeResolvingTransactions.add(a);
+    const batchDirectCloudHandle: CloudflareTxLockHandle = { lockKeys: [] };
+    let batchDirectCloudLockAcquired = false;
+    try {
+    return await withExpandedUserLocks(lockKeys, async ({ requestRelock }) => {
+      if (!batchDirectCloudLockAcquired) {
+        if (!(await acquireCloudflareTxLocks(cfBatchLockTargets, { action: 'SYNC_DIRECT_BATCH' }, batchDirectCloudHandle))) {
+          return res.status(409).json({
+            success: false,
+            conflict: true,
+            error: isArBatch
+              ? 'طلب مزامنة متزامن قيد المعالجة بالفعل (409 Conflict)'
+              : 'Concurrent direct batch sync already in progress (409 Conflict)',
+          });
+        }
+        batchDirectCloudLockAcquired = true;
+      }
       const lookupKeys = [cleanUid, cleanUsername, defaultAccId, String(auth.authUser.id || ''), ...Array.from(subAccSet)].filter(Boolean);
       await getUsersByKeys(lookupKeys);
       const users = getUsers();
@@ -30930,7 +31152,13 @@ app.post(['/api/transactions/sync-direct-batch', '/transactions/sync-direct-batc
       const effectiveUsername = sanitizeUsername(callerUser?.username || cleanUsername || auth.authUser.username);
       const callerMode = mode === 'LOCAL' ? 'LOCAL' : 'ONLINE';
 
-      const ledgers = await getUserLedgers(lookupKeys);
+      const batchRelock = requestRelock([effectiveUserId, effectiveUsername].filter(Boolean));
+      if (batchRelock) return batchRelock;
+
+      const ledgers = await getUserLedgers(
+        Array.from(new Set([...lookupKeys, effectiveUserId, effectiveUsername].filter(Boolean))),
+        { forceRefresh: true, requireCloud: true }
+      );
       const beforeSnap = snapshotLedgerEntries(ledgers);
       const nowMs = Date.now();
       const nowIso = new Date(nowMs).toISOString();
@@ -31496,6 +31724,10 @@ app.post(['/api/transactions/sync-direct-batch', '/transactions/sync-direct-batc
         rejectedCount,
       });
     });
+    } finally {
+      await releaseCloudflareTxLocks(batchDirectCloudHandle);
+      for (const a of batchTxLockAliases) activeResolvingTransactions.delete(a);
+    }
   } catch (err: any) {
     const status = err?.statusCode || 500;
     return res.status(status).json({
@@ -32510,6 +32742,7 @@ app.post('/api/transactions/edit-direct', async (req, res) => {
     for (const a of editDirectAliases) activeEditingTransactions.add(a);
     const editDirectLockHandle: CloudflareTxLockHandle = { lockKeys: [] };
     let editDirectCloudAcquired = false;
+    let didCommitEditDirect = false;
     try {
     return await withExpandedUserLocks([cleanUid, cleanUsername, cleanAccId, ...editDirectAliases].filter(Boolean), async ({ requestRelock }) => {
     if (!editDirectCloudAcquired) {
@@ -32522,7 +32755,7 @@ app.post('/api/transactions/edit-direct', async (req, res) => {
       }
       editDirectCloudAcquired = true;
     }
-    const ledgers = await loadLedgersByTxOrUserKeys(cleanTxId, [cleanUid, cleanUsername, cleanAccId].filter(Boolean));
+    const ledgers = await loadLedgersByTxOrUserKeys(cleanTxId, [cleanUid, cleanUsername, cleanAccId].filter(Boolean), { requireCloud: true });
     if (scopedEditDirKey) {
       const persistedEditDir = findPersistedLedgerIdempotencyOp(ledgers, scopedEditDirKey);
       if (persistedEditDir) {
@@ -33286,6 +33519,7 @@ app.post('/api/transactions/edit-direct', async (req, res) => {
       recordPersistedLedgerIdempotencyOp(ledgers, scopedEditDirKey, 200, editDirResponsePayload);
     }
     await saveChangedLedgerKeys(ledgers, beforeSnap);
+    didCommitEditDirect = true;
 
     if (locatedTx?.isRequestCashflow && locatedTx?.status === 'PENDING_APPROVAL') {
       try {
@@ -33319,6 +33553,9 @@ app.post('/api/transactions/edit-direct', async (req, res) => {
     });
     } finally {
       await releaseCloudflareTxLocks(editDirectLockHandle);
+      if (didCommitEditDirect) {
+        markRecentlyResolvedOrEditedAliases(recentlyEditedTransactions, editDirectAliases, 120000);
+      }
       for (const a of editDirectAliases) activeEditingTransactions.delete(a);
     }
   } catch (err: any) {
@@ -33418,6 +33655,7 @@ app.post('/api/transactions/modify-debt', async (req, res) => {
     const modCloudLockHandle: CloudflareTxLockHandle = { lockKeys: [] };
     let modCloudLockAcquired = false;
     let modYieldDone = false;
+    let didCommitMod = false;
     try {
     return await withExpandedUserLocks([cleanActor, cleanCounter, rawModAccId, ...modTxAliases].filter(Boolean), async ({ requestRelock }) => {
     if (!modCloudLockAcquired) {
@@ -33444,7 +33682,7 @@ app.post('/api/transactions/modify-debt', async (req, res) => {
     }
     const modLoadKeys = [cleanActor, cleanCounter, rawModAccId, auth.authUser.id].filter(Boolean);
     await getUsersByKeys(modLoadKeys);
-    const ledgers = await loadLedgersByTxOrUserKeys(cleanTxId, modLoadKeys);
+    const ledgers = await loadLedgersByTxOrUserKeys(cleanTxId, modLoadKeys, { requireCloud: true });
     if (scopedModDebtKey) {
       const persistedModDebt = findPersistedLedgerIdempotencyOp(ledgers, scopedModDebtKey);
       if (persistedModDebt) {
@@ -34167,6 +34405,7 @@ app.post('/api/transactions/modify-debt', async (req, res) => {
           }
 
           await saveChangedLedgerKeys(ledgers, beforeSnap);
+          didCommitMod = true;
 
           let deletedCaseASupNotifIds: string[] = [];
           if (supersededModInfo) {
@@ -34282,6 +34521,7 @@ app.post('/api/transactions/modify-debt', async (req, res) => {
         }
 
         await saveChangedLedgerKeys(ledgers, beforeSnap);
+        didCommitMod = true;
 
         let deletedCaseBSupNotifIds: string[] = [];
         if (supersededModInfo) {
@@ -34712,6 +34952,7 @@ app.post('/api/transactions/modify-debt', async (req, res) => {
         }
 
         await saveChangedLedgerKeys(ledgers, beforeSnap);
+        didCommitMod = true;
         let deletedModAccNotifIds: string[] = [];
         try {
           const accModId = pendingMod?.modId ? String(pendingMod.modId) : '';
@@ -34861,6 +35102,7 @@ app.post('/api/transactions/modify-debt', async (req, res) => {
         }
 
         await saveChangedLedgerKeys(ledgers, beforeSnap);
+        didCommitMod = true;
         let deletedModRejNotifIds: string[] = [];
         try {
           const rejCanModId = pendingMod?.modId ? String(pendingMod.modId) : '';
@@ -34933,6 +35175,9 @@ app.post('/api/transactions/modify-debt', async (req, res) => {
     });
     } finally {
       await releaseCloudflareTxLocks(modCloudLockHandle);
+      if (didCommitMod) {
+        markRecentlyResolvedOrEditedAliases(recentlyEditedTransactions, modTxAliases, 120000);
+      }
       for (const a of modTxAliases) activeEditingTransactions.delete(a);
     }
   } catch (err: any) {
@@ -35135,7 +35380,7 @@ app.post('/api/transactions/partial-repayment', async (req, res) => {
       });
     }
     await getUsersByKeys(prLockKeys);
-    const ledgers = await loadLedgersByTxOrUserKeys(cleanPrTxId, prLockKeys);
+    const ledgers = await loadLedgersByTxOrUserKeys(cleanPrTxId, prLockKeys, { requireCloud: true });
     if (scopedPrKey) {
       const persistedPrHit = findPersistedLedgerIdempotencyOp(ledgers, scopedPrKey);
       if (persistedPrHit) {
@@ -35810,6 +36055,8 @@ app.post('/api/transactions/partial-repayment', async (req, res) => {
     }
     if (newRemaining <= 0) {
       markRecentlySettledAliases(prAliases, 60000, cleanPrTxId);
+    } else if (prAliases.length > 0) {
+      markRecentlyResolvedOrEditedAliases(recentlyEditedTransactions, prAliases, 120000);
     }
 
     if (isCreditorWaiver) {
@@ -35972,7 +36219,7 @@ app.post(['/api/ledger/settle', '/api/transactions/settle'], async (req, res) =>
       req.body?.creditorUsername ? sanitizeUsername(String(req.body.creditorUsername)) : '',
     ]);
     await getUsersByKeys(settleLoadKeys);
-    const ledgers = await loadLedgersByTxOrUserKeys(cleanTxId, settleLoadKeys);
+    const ledgers = await loadLedgersByTxOrUserKeys(cleanTxId, settleLoadKeys, { requireCloud: true });
     if (scopedSettleIdemKey) {
       const persistedSettleHit = findPersistedLedgerIdempotencyOp(ledgers, scopedSettleIdemKey);
       if (persistedSettleHit) {
@@ -36547,18 +36794,22 @@ app.post('/api/transactions/settle-multi-debt', async (req, res) => {
       ...multiTxLockKeys,
     ]);
 
-    return await withUserLocks(multiLockKeys, async () => {
     const acquiredMultiCandidateAliases: string[] = [];
     const multiCloudLockHandle: CloudflareTxLockHandle = { lockKeys: [] };
     const multiCandLockHandles: CloudflareTxLockHandle[] = [];
+    let multiCloudLockAcquired = false;
     for (const lk of multiTxLockKeys) activeResolvingTransactions.add(lk);
     try {
-    if (!(await acquireCloudflareTxLocks(multiTxLockKeys, { action: 'MULTI_SETTLE' }, multiCloudLockHandle))) {
-      return res.status(409).json({
-        success: false,
-        conflict: true,
-        error: 'طلب تصفية متعدد متزامن قيد المعالجة بالفعل (409 Conflict)',
-      });
+    return await withExpandedUserLocks(multiLockKeys, async ({ requestRelock }) => {
+    if (!multiCloudLockAcquired) {
+      if (!(await acquireCloudflareTxLocks(multiTxLockKeys, { action: 'MULTI_SETTLE' }, multiCloudLockHandle))) {
+        return res.status(409).json({
+          success: false,
+          conflict: true,
+          error: 'طلب تصفية متعدد متزامن قيد المعالجة بالفعل (409 Conflict)',
+        });
+      }
+      multiCloudLockAcquired = true;
     }
     const rawUserScopedKeys = [cleanPayer, cleanRecipient].filter(Boolean);
     const fetchedScopedUsers = rawUserScopedKeys.length > 0
@@ -36583,7 +36834,7 @@ app.post('/api/transactions/settle-multi-debt', async (req, res) => {
       : {};
     if (requestedDebtIds.length > 0) {
       for (const reqDebtId of requestedDebtIds) {
-        const extra = await loadLedgersByTxOrUserKeys(String(reqDebtId), userScopedKeys);
+        const extra = await loadLedgersByTxOrUserKeys(String(reqDebtId), userScopedKeys, { requireCloud: true });
         Object.assign(ledgers, extra);
       }
     }
@@ -36617,7 +36868,9 @@ app.post('/api/transactions/settle-multi-debt', async (req, res) => {
           if (u?.id) discoveredMultiPeerKeys.add(String(u.id).trim().toLowerCase());
           if (u?.username) discoveredMultiPeerKeys.add(sanitizeUsername(u.username));
         }
-        const extraPeerLedgers = await getUserLedgers(Array.from(discoveredMultiPeerKeys));
+        const multiPeerRelock = requestRelock(Array.from(discoveredMultiPeerKeys));
+        if (multiPeerRelock) return multiPeerRelock;
+        const extraPeerLedgers = await getUserLedgers(Array.from(discoveredMultiPeerKeys), { forceRefresh: true, requireCloud: true });
         Object.assign(ledgers, extraPeerLedgers);
         for (const reqDebtId of requestedDebtIds) {
           for (const lid of resolveLinkedDebtIdsServer(reqDebtId, ledgers)) {
@@ -36853,26 +37106,31 @@ app.post('/api/transactions/settle-multi-debt', async (req, res) => {
       )
     );
     if (candidateLockAliases.length > 0) {
-      if (hasAnyActiveTxAlias(candidateLockAliases) || hasAnyRecentlySettledAlias(candidateLockAliases)) {
-        return res.status(409).json({
-          success: false,
-          conflict: true,
-          error: 'إحدى المعاملات قيد التصفية في طلب متزامن آخر بالفعل (409 Conflict)',
-        });
+      const candRelock = requestRelock(candidateLockAliases);
+      if (candRelock) return candRelock;
+      const unlockedCandAliases = candidateLockAliases.filter((ck) => !acquiredMultiCandidateAliases.includes(ck));
+      if (unlockedCandAliases.length > 0) {
+        if (hasAnyActiveTxAlias(unlockedCandAliases) || hasAnyRecentlySettledAlias(unlockedCandAliases)) {
+          return res.status(409).json({
+            success: false,
+            conflict: true,
+            error: 'إحدى المعاملات قيد التصفية في طلب متزامن آخر بالفعل (409 Conflict)',
+          });
+        }
+        for (const ck of unlockedCandAliases) {
+          activeResolvingTransactions.add(ck);
+          acquiredMultiCandidateAliases.push(ck);
+        }
+        const candLockHandle: CloudflareTxLockHandle = { lockKeys: [] };
+        if (!(await acquireCloudflareTxLocks(unlockedCandAliases, { action: 'MULTI_SETTLE_CANDIDATE' }, candLockHandle))) {
+          return res.status(409).json({
+            success: false,
+            conflict: true,
+            error: 'إحدى المعاملات قيد التصفية في طلب متزامن آخر بالفعل (409 Conflict)',
+          });
+        }
+        multiCandLockHandles.push(candLockHandle);
       }
-      for (const ck of candidateLockAliases) {
-        activeResolvingTransactions.add(ck);
-        acquiredMultiCandidateAliases.push(ck);
-      }
-      const candLockHandle: CloudflareTxLockHandle = { lockKeys: [] };
-      if (!(await acquireCloudflareTxLocks(candidateLockAliases, { action: 'MULTI_SETTLE_CANDIDATE' }, candLockHandle))) {
-        return res.status(409).json({
-          success: false,
-          conflict: true,
-          error: 'إحدى المعاملات قيد التصفية في طلب متزامن آخر بالفعل (409 Conflict)',
-        });
-      }
-      multiCandLockHandles.push(candLockHandle);
     }
 
     const poolCurrency = explicitPayCurr || String(candidates[0]?.originalCurrency || 'USD').trim().toUpperCase();
@@ -37285,6 +37543,7 @@ app.post('/api/transactions/settle-multi-debt', async (req, res) => {
     }
 
     return res.json(multiResponsePayload);
+    });
     } finally {
       await releaseCloudflareTxLocks(multiCloudLockHandle);
       for (const ch of multiCandLockHandles) {
@@ -37297,7 +37556,6 @@ app.post('/api/transactions/settle-multi-debt', async (req, res) => {
         activeResolvingTransactions.delete(ck);
       }
     }
-    });
   } catch (err: any) {
     const status = err?.statusCode || 500;
     return res.status(status).json({
@@ -37409,6 +37667,9 @@ app.post(['/api/debts/netting', '/api/transactions/netting'], async (req, res) =
     try {
     return await withExpandedUserLocks(netLockKeys, async ({ requestRelock }) => {
     for (const lid of lockIdsToCheck) activeResolvingTransactions.add(lid);
+    const touchedNetTxAliases = new Set<string>();
+    const settledNetTxAliases = new Set<string>();
+    let didCommitNetting = false;
     try {
     await getUsersByKeys([cleanA, cleanB]);
     const netUsers = getUsers();
@@ -37434,7 +37695,7 @@ app.post(['/api/debts/netting', '/api/transactions/netting'], async (req, res) =
 
     let ledgers = await getUserLedgers(netQueryKeys, { forceRefresh: true, requireCloud: true });
     if (Object.keys(ledgers).length === 0 && Array.isArray(debtTransactionIds) && debtTransactionIds.length > 0) {
-      ledgers = await loadLedgersByTxOrUserKeys(String(debtTransactionIds[0]), netQueryKeys);
+      ledgers = await loadLedgersByTxOrUserKeys(String(debtTransactionIds[0]), netQueryKeys, { requireCloud: true });
     }
     const beforeSnap = snapshotLedgerEntries(ledgers);
     if (scopedNetKey) {
@@ -37732,6 +37993,10 @@ app.post(['/api/debts/netting', '/api/transactions/netting'], async (req, res) =
           const ownsNetB = isNetLedgerFor(lKey, entry, cleanB, userBObj);
           for (const tx of entry.transactions) {
             if (isSameDebt(tx, d)) {
+              for (const alias of getBackupProtectedTxAliases(tx)) {
+                touchedNetTxAliases.add(alias);
+                if (updatedRem <= 0) settledNetTxAliases.add(alias);
+              }
               tx.remainingAmount = updatedRem;
               if (updatedRem <= 0) {
                 tx.settled = true;
@@ -37787,9 +38052,18 @@ app.post(['/api/debts/netting', '/api/transactions/netting'], async (req, res) =
     }
 
     await saveChangedLedgerKeys(ledgers, beforeSnap);
+    didCommitNetting = true;
 
     return res.json(netResponsePayload);
     } finally {
+      if (didCommitNetting) {
+        if (touchedNetTxAliases.size > 0) {
+          markRecentlyResolvedOrEditedAliases(recentlyEditedTransactions, Array.from(touchedNetTxAliases), 120000);
+        }
+        if (settledNetTxAliases.size > 0) {
+          markRecentlySettledAliases(Array.from(settledNetTxAliases), 60000);
+        }
+      }
       for (const lid of lockIdsToCheck) {
         activeResolvingTransactions.delete(lid);
       }
@@ -37909,7 +38183,7 @@ app.post('/api/transactions/tri-currency-settle', async (req, res) => {
       triCloudLockAcquired = true;
     }
     await getUsersByKeys(triLockKeys);
-    const ledgers = await loadLedgersByTxOrUserKeys(cleanTriTxId, triLockKeys);
+    const ledgers = await loadLedgersByTxOrUserKeys(cleanTriTxId, triLockKeys, { requireCloud: true });
     const beforeSnap = snapshotLedgerEntries(ledgers);
     if (scopedTriKey) {
       const persistedTriOp = findPersistedLedgerIdempotencyOp(ledgers, scopedTriKey);
@@ -38421,6 +38695,8 @@ app.post('/api/transactions/tri-currency-settle', async (req, res) => {
     }
     if (isSettled && triAliases.length > 0) {
       markRecentlySettledAliases(triAliases);
+    } else if (triAliases.length > 0) {
+      markRecentlyResolvedOrEditedAliases(recentlyEditedTransactions, triAliases, 120000);
     }
 
     return res.json(triResponsePayload);
@@ -38513,10 +38789,20 @@ app.post('/api/sync/backup-merge', async (req, res) => {
     }
 
     const preMergeUser = (await getUserRecord(targetId, { forceCloud: true })) || getUsers().find((u) => u.id === targetId || sanitizeUsername(u.username) === sanitizeUsername(targetId));
-    const mergeLockKeys = Array.from(new Set([targetId, preMergeUser?.id, preMergeUser?.username].filter(Boolean) as string[]));
+    const initialMergeLockKeys = Array.from(new Set([targetId, accountId ? String(accountId).trim() : '', preMergeUser?.id, preMergeUser?.username].filter(Boolean) as string[]));
 
-    return await withUserLocks(mergeLockKeys, async () => {
-    const ledgers = await getUserLedgers(mergeLockKeys);
+    return await withExpandedUserLocks(initialMergeLockKeys, async ({ requestRelock }) => {
+    const subMergeUserObj = isSubLedgerMerge && accountId ? await getUserRecord(String(accountId), { forceCloud: true }) : undefined;
+    const mergeLockKeys = Array.from(
+      new Set([
+        ...initialMergeLockKeys,
+        subMergeUserObj?.id,
+        subMergeUserObj?.username,
+      ].filter(Boolean) as string[])
+    );
+    const mergeRelock = requestRelock(mergeLockKeys);
+    if (mergeRelock) return mergeRelock;
+    const ledgers = await getUserLedgers(mergeLockKeys, { forceRefresh: true, requireCloud: true });
     await pruneExpiredPendingRequestsForLedgers(ledgers);
     const mergeBeforeSnap = snapshotLedgerEntries(ledgers);
     const compositeKey = `${targetId}_${accountId || targetId}_${mode || 'ONLINE'}`;
@@ -38525,7 +38811,6 @@ app.post('/api/sync/backup-merge', async (req, res) => {
       : (ledgers[compositeKey] || ledgers[targetId]);
     const ledgerExistedWithWallet = Boolean(userLedger && typeof userLedger.walletCash === 'number');
 
-    const subMergeUserObj = isSubLedgerMerge && accountId ? await getUserRecord(String(accountId), { forceCloud: true }) : undefined;
     const isSubOrSubUserMerge = isSubLedgerMerge || isUserRecordSubAccountServer(preMergeUser);
     if (!userLedger) {
       const mergeCanonWallet = resolveCanonicalOnlineWalletServer(
@@ -38708,8 +38993,11 @@ app.post('/api/sync/backup-merge', async (req, res) => {
         const existingIdx = foundMergeMatch ? mergedTransactionsMerge.indexOf(foundMergeMatch) : -1;
 
         if (existingIdx !== -1) {
-          // Conflict resolution: NEVER allow backup-merge to overwrite deleted-peer snapshot or locked former-friend tx
+          // Conflict resolution: NEVER allow backup-merge to overwrite active/recent resolving/editing/settled txs, deleted-peer snapshot, or locked former-friend tx
           const existing = mergedTransactionsMerge[existingIdx];
+          if (isTxProtectedFromBackupSync(existing) || isTxProtectedFromBackupSync(incTx)) {
+            continue;
+          }
           if (existing.isDeletedPeerSnapshot) {
             continue;
           }
@@ -38868,6 +39156,9 @@ app.post('/api/sync/backup-merge', async (req, res) => {
           mergedTransactionsMerge[existingIdx] = mergedObj;
           conflictsResolved++;
         } else {
+          if (isTxProtectedFromBackupSync(incTx)) {
+            continue;
+          }
           const incIdStr = String(incTx.id || '').trim();
           const incOrigStr = String(incTx.originalTxId || '').trim();
           if (
@@ -39835,7 +40126,7 @@ app.post('/api/transactions/sync-batch', async (req, res) => {
 
       if (effectiveUserId) {
         const cleanBatchUid = String(effectiveUserId);
-        const batchResult = await withUserLocks([cleanBatchUid, cleanBatchAcc].filter(Boolean), async () => {
+        const batchResult = await withExpandedUserLocks([cleanBatchUid, cleanBatchAcc].filter(Boolean), async ({ requestRelock }) => {
           const batchOwnerUser = await getUserRecord(cleanBatchUid, { forceCloud: true });
           const cleanBatchAccLow = cleanBatchAcc.toLowerCase();
           const isSubBatchAccount = Boolean(
@@ -39846,7 +40137,19 @@ app.post('/api/transactions/sync-batch', async (req, res) => {
             isUserRecordSubAccountServer(batchOwnerUser)
           );
           const subBatchUserObj = isSubBatchAccount ? await getUserRecord(cleanBatchAcc || cleanBatchUid, { forceCloud: true }) : undefined;
-          const ledgers = await getUserLedgers([cleanBatchUid, cleanBatchAcc, batchOwnerUser?.username || ''].filter(Boolean));
+          const resolvedBatchKeys = Array.from(
+            new Set([
+              cleanBatchUid,
+              cleanBatchAcc,
+              batchOwnerUser?.id,
+              batchOwnerUser?.username,
+              subBatchUserObj?.id,
+              subBatchUserObj?.username,
+            ].filter(Boolean) as string[])
+          );
+          const batchRelock = requestRelock(resolvedBatchKeys);
+          if (batchRelock) return batchRelock;
+          const ledgers = await getUserLedgers(resolvedBatchKeys, { forceRefresh: true, requireCloud: true });
           const beforeSnapBatch = snapshotLedgerEntries(ledgers);
           const allBatchUsers = getUsers();
           const lKey = `${cleanBatchUid}_${accountId || 'acc_current'}_ONLINE`;
@@ -39915,6 +40218,7 @@ app.post('/api/transactions/sync-batch', async (req, res) => {
             if (!t || !t.id) continue;
             const existingTx = existingMap.get(t.id);
             if (existingTx) {
+              if (isTxProtectedFromBackupSync(existingTx) || isTxProtectedFromBackupSync(t)) continue;
               if (existingTx.isDeletedPeerSnapshot || existingTx.isFormerFriendTx) continue;
               const batchMaxVer = Math.max(getTxVersionServer(existingTx), getTxVersionServer(t));
               const isStaleBatchVer = getTxVersionServer(t) < getTxVersionServer(existingTx);
@@ -39951,6 +40255,9 @@ app.post('/api/transactions/sync-batch', async (req, res) => {
               else delete nextUnprotBatchTx.unarchivedAt;
               existingMap.set(t.id, nextUnprotBatchTx);
             } else {
+              if (isTxProtectedFromBackupSync(t)) {
+                continue;
+              }
               if (deletedTxSetBatch.has(String(t.id).trim()) || (t.originalTxId && deletedTxSetBatch.has(String(t.originalTxId).trim()))) {
                 continue;
               }
