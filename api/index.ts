@@ -35870,7 +35870,7 @@ app.post('/api/transactions/settle-multi-debt', async (req, res) => {
 
     if (
       hasAnyActiveTxAlias(multiTxLockKeys) ||
-      (requestedDebtIds.length > 0 && hasAnyRecentlySettledAlias(multiTxLockKeys))
+      (!rawMultiIdemp && requestedDebtIds.length > 0 && hasAnyRecentlySettledAlias(multiTxLockKeys))
     ) {
       return res.status(409).json({
         success: false,
@@ -36727,7 +36727,7 @@ app.post(['/api/debts/netting', '/api/transactions/netting'], async (req, res) =
 
     if (
       hasAnyActiveTxAlias(lockIdsToCheck) ||
-      (expandedNettingDebtAliases.length > 0 && hasAnyRecentlySettledAlias(expandedNettingDebtAliases))
+      (!rawNetIdemp && expandedNettingDebtAliases.length > 0 && hasAnyRecentlySettledAlias(expandedNettingDebtAliases))
     ) {
       return res.status(409).json({
         success: false,
