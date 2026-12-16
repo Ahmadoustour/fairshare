@@ -10367,6 +10367,9 @@ export function expandTxLockAliases(txId: string, ledgersOverride?: Record<strin
 
 export function isTxResolvingOrEditing(txId: string): boolean {
   if (!txId) return false;
+  if (activeResolvingTransactions.size === 0 && activeEditingTransactions.size === 0) {
+    return false;
+  }
   const aliases = expandTxLockAliases(txId);
   for (const clean of aliases) {
     for (const id of activeResolvingTransactions) {
@@ -26883,7 +26886,7 @@ app.post(['/api/transactions/respond-online', '/transactions/respond-online', '/
         const isValidConcurrentReject =
           actionType === 'REJECT' &&
           isParticipantByFields &&
-          (!txTargetNorm || cleanResponder === txTargetNorm || cleanSender !== cleanResponder);
+          (!txTargetNorm || cleanResponder === txTargetNorm);
         const isImmutabilityProbe =
           !isSenderWithdrawCancel &&
           !isValidConcurrentReject &&

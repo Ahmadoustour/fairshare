@@ -1294,7 +1294,8 @@ async function deleteAllDirectTxsOnline(owner: TestUser, txsToDelete: Transactio
   return latestCash;
 }
 
-describe('Comprehensive 70 Offline-Direct & 70 Contacts E2E Verification (With and Without +3 Friend / +3 Direct)', () => {
+export function registerOfflineDirect70ScenariosSuite(part: 1 | 2) {
+describe(`Comprehensive 70 Offline-Direct & 70 Contacts E2E Verification (Part ${part}/2 - With and Without +3 Friend / +3 Direct)`, () => {
   const baseSeed = Date.now() % 1_000_000;
 
   beforeAll(async () => {
@@ -1544,6 +1545,7 @@ describe('Comprehensive 70 Offline-Direct & 70 Contacts E2E Verification (With a
     }
   }
 
+  if (part === 1) {
   // --- PART A: Pure 70 Offline Direct Transactions Scenarios (1 through 6) ---
   it('Scenario 1: creates 70 direct transactions offline, restores internet, syncs all 70 with zero drift (15s stability)', async () => {
     await runScenarioCore('sc1', { scenario: 'CREATE_ONLY', withFriendAndDirectMix: false });
@@ -1593,6 +1595,7 @@ describe('Comprehensive 70 Offline-Direct & 70 Contacts E2E Verification (With a
   it('Scenario 6B (+3 friend & +3 direct): edits 3x, partial+full settle, then deletes all 70 alongside +3 friend & +3 direct (15s stability)', async () => {
     await runScenarioCore('sc6b', { scenario: 'EDIT_SETTLE_DELETE', withFriendAndDirectMix: true });
   }, TEST_TIMEOUT_MS);
+  }
 
   // --- PART C: Scenario 7 (70 Contacts + 70 Direct Debts + Lifecycle Modes + Archive x2 + Restore + Delete Variants) ---
   async function run70ContactsLifecycle(
@@ -2215,6 +2218,7 @@ describe('Comprehensive 70 Offline-Direct & 70 Contacts E2E Verification (With a
     }
   }
 
+  if (part === 1) {
   it('Scenario 5-OfflineDelete: creates 70 offline -> 3x offline reloads -> deletes 35 while still offline -> 3x offline reloads -> syncs remaining -> 3x online reloads', async () => {
     await runOfflineOnlyDeleteScenario('nomix', false);
   }, TEST_TIMEOUT_MS);
@@ -2242,7 +2246,9 @@ describe('Comprehensive 70 Offline-Direct & 70 Contacts E2E Verification (With a
   it('Scenario 7E (No Mix): 70 contacts + 70 debts -> 3x reload -> sync -> delete 70 txs -> archive empty contacts 2x -> restore -> delete contacts -> 15s stability', async () => {
     await run70ContactsLifecycle('7e', 'DELETE_CONTACTS_AFTER_RESTORE', false, 'DELETE_TXS_BEFORE_ARCHIVE');
   }, TEST_TIMEOUT_MS);
+  }
 
+  if (part === 2) {
   it('Scenario 7A-Mix (+3 friend & +3 direct): 70 contacts + 70 debts + mix -> 3x reload -> edit 3x -> settle -> archive 2x -> restore -> delete contacts -> 15s stability', async () => {
     await run70ContactsLifecycle('7amix', 'DELETE_CONTACTS_AFTER_RESTORE', true, 'EDIT_SETTLE_ARCHIVE');
   }, TEST_TIMEOUT_MS);
@@ -2262,6 +2268,7 @@ describe('Comprehensive 70 Offline-Direct & 70 Contacts E2E Verification (With a
   it('Scenario 7E-Mix (+3 friend & +3 direct): 70 contacts + 70 debts + mix -> 3x reload -> delete 70 txs -> archive 2x -> restore -> delete contacts -> 15s stability', async () => {
     await run70ContactsLifecycle('7emix', 'DELETE_CONTACTS_AFTER_RESTORE', true, 'DELETE_TXS_BEFORE_ARCHIVE');
   }, TEST_TIMEOUT_MS);
+  }
 
   async function run70ContactsOfflineDeleteScenario(tag: string, withFriendAndDirectMix: boolean) {
     const ls = installMemoryLocalStorage();
@@ -2466,6 +2473,7 @@ describe('Comprehensive 70 Offline-Direct & 70 Contacts E2E Verification (With a
     }
   }
 
+  if (part === 2) {
   it('Scenario 7-OfflineDelete (No Mix): 70 contacts + 70 debts offline -> 3x reload -> deletes 35 offline before reconnect -> 3x reload -> syncs 35 -> 3x online reload', async () => {
     await run70ContactsOfflineDeleteScenario('nomix', false);
   }, TEST_TIMEOUT_MS);
@@ -2473,4 +2481,6 @@ describe('Comprehensive 70 Offline-Direct & 70 Contacts E2E Verification (With a
   it('Scenario 7-OfflineDelete-Mix (+3 friend & +3 direct): 70 contacts + 70 debts offline delete alongside +3 friend & +3 direct with 3x pre/post reloads', async () => {
     await run70ContactsOfflineDeleteScenario('mix', true);
   }, TEST_TIMEOUT_MS);
+  }
 });
+}

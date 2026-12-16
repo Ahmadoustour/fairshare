@@ -24,6 +24,7 @@ module.exports = {
   },
   testMatch: ['**/tests/**/*.test.ts', '**/*.spec.ts'],
   testTimeout: 30000,
+  testSequencer: '<rootDir>/jest.sequencer.cjs',
   verbose: true,
   reporters: [['default', { summaryThreshold: 0 }], 'github-actions'],
 };
