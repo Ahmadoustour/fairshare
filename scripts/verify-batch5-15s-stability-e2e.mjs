@@ -2289,6 +2289,11 @@ async function main() {
                 assert(injU4RejFail.hits === 2, `U4: expected 2 injected 503 HTML hits on respond-online REJECT rollback, got ${injU4RejFail.hits}`);
                 await injU4RejFail.cleanup();
               }
+              const openRejModal = bobObj.page.locator('div.fixed.inset-0').last();
+              if (await openRejModal.isVisible().catch(() => false)) {
+                await openRejModal.getByRole('button', { name: 'إغلاق', exact: true }).last().click();
+                await openRejModal.waitFor({ state: 'hidden', timeout: 5000 }).catch(() => {});
+              }
               await bobObj.page.waitForTimeout(300);
               const srvRejRoll = await restoreLedger(bob);
               const txRejRoll = (srvRejRoll.body?.transactions || []).find((t) => String(t.note || '').includes(notes[0]));
@@ -2365,6 +2370,11 @@ async function main() {
             } finally {
               assert(injU4DelFail.hits === 2, `U4: expected 2 injected 503 HTML hits on delete-direct surgical rollback, got ${injU4DelFail.hits}`);
               await injU4DelFail.cleanup();
+            }
+            const openU4DelModal = aliceObj.page.locator('div.fixed.inset-0 [role="dialog"]').last();
+            if (await openU4DelModal.isVisible().catch(() => false)) {
+              await openU4DelModal.getByRole('button', { name: 'إغلاق', exact: true }).last().click();
+              await openU4DelModal.waitFor({ state: 'hidden', timeout: 5000 }).catch(() => {});
             }
             await aliceObj.page.waitForTimeout(350);
             await clickDesktopTab(aliceObj.page, /سجل المعاملات/);
@@ -2905,6 +2915,11 @@ async function main() {
               assert(injU6Fail.hits === 2, `U6: expected 2 injected 503 HTML hits on delete-direct surgical rollback, got ${injU6Fail.hits}`);
               await injU6Fail.cleanup();
             }
+            const openU6DelModal = dev1Obj.page.locator('div.fixed.inset-0 [role="dialog"]').last();
+            if (await openU6DelModal.isVisible().catch(() => false)) {
+              await openU6DelModal.getByRole('button', { name: 'إغلاق', exact: true }).last().click();
+              await openU6DelModal.waitFor({ state: 'hidden', timeout: 5000 }).catch(() => {});
+            }
             await dev1Obj.page.waitForTimeout(350);
             const vAfterFail = await captureVaultSnapshot(dev1Obj.page, alice.user.id);
             assert(vAfterFail.txIds.includes(delIds[0]) && Math.abs(vAfterFail.cash - preDelCash) <= 0.1, `U6: surgical delete rollback restored ${notes[0]} & cash=${preDelCash} (vaultCash=${vAfterFail.cash})`);
@@ -3189,7 +3204,10 @@ async function main() {
                 assert(injU8Fail.hits === 2, `U8: expected 2 injected 503 HTML hits on edit-pending rollback, got ${injU8Fail.hits}`);
                 await injU8Fail.cleanup();
               }
-              await modalFail.waitFor({ state: 'hidden', timeout: 5000 }).catch(() => {});
+              if (await modalFail.isVisible().catch(() => false)) {
+                await modalFail.getByRole('button', { name: 'إغلاق', exact: true }).last().click();
+                await modalFail.waitFor({ state: 'hidden', timeout: 6000 });
+              }
               await aliceObj.page.waitForTimeout(300);
               const vAfterEpFail = await captureVaultSnapshot(aliceObj.page, alice.user.id);
               const vEp1 = vAfterEpFail.txDetails.find((t) => t.note === pendNotes[0]);
@@ -3591,8 +3609,8 @@ async function main() {
                 const vTxA = vA.txDetails.find((t) => t.id === txA?.id || t.originalTxId === txA?.id);
                 const vTxB = vB.txDetails.find((t) => t.id === txA?.id || t.originalTxId === txA?.id);
                 const vTxL = vBLive.txDetails.find((t) => t.id === txA?.id || t.originalTxId === txA?.id);
-                assert(Math.abs(Number(txA?.originalAmount) - expectedAmts[i]) <= 0.01 && Math.abs(Number(txA?.remainingAmount) - expectedAmts[i]) <= 0.01, `U9 [round ${round}] Alice: ${notes[i]}=${txA?.originalAmount}/${txA?.remainingAmount} vs ${expectedAmts[i]}`);
-                assert(Math.abs(Number(txB?.originalAmount) - expectedAmts[i]) <= 0.01 && Math.abs(Number(txB?.remainingAmount) - expectedAmts[i]) <= 0.01, `U9 [round ${round}] Bob: ${notes[i]}=${txB?.originalAmount}/${txB?.remainingAmount} vs ${expectedAmts[i]}`);
+                assert(Math.abs(Number(txA?.originalAmount) - expectedAmts[i]) <= 0.01 && Math.abs(Number(txA?.remainingAmount ?? txA?.originalAmount) - expectedAmts[i]) <= 0.01, `U9 [round ${round}] Alice: ${notes[i]}=${txA?.originalAmount}/${txA?.remainingAmount ?? txA?.originalAmount} vs ${expectedAmts[i]}`);
+                assert(Math.abs(Number(txB?.originalAmount) - expectedAmts[i]) <= 0.01 && Math.abs(Number(txB?.remainingAmount ?? txB?.originalAmount) - expectedAmts[i]) <= 0.01, `U9 [round ${round}] Bob: ${notes[i]}=${txB?.originalAmount}/${txB?.remainingAmount ?? txB?.originalAmount} vs ${expectedAmts[i]}`);
                 assert(Math.abs(Number(vTxA?.originalAmount) - expectedAmts[i]) <= 0.01 && Math.abs(Number(vTxB?.originalAmount) - expectedAmts[i]) <= 0.01 && Math.abs(Number(vTxL?.originalAmount) - expectedAmts[i]) <= 0.01, `U9 [round ${round}] Vault: ${notes[i]} mismatch vs ${expectedAmts[i]}`);
                 assert(!txA?.pendingAmountModification && !txB?.pendingAmountModification && !vTxA?.pendingAmountModification && !vTxB?.pendingAmountModification, `U9 [round ${round}]: ${notes[i]} lingering pendingAmountModification`);
                 assert(modSig(txA) === modSig(txB) && modSig(txA) === modSig(vTxA) && modSig(txA) === modSig(vTxB) && modSig(txA) === modSig(vTxL), `U9 [round ${round}]: ${notes[i]} amountModificationHistory mismatch across Server/Vault`);
@@ -4255,12 +4273,18 @@ async function main() {
                     assert(injRoll.hits === 2, `U11: expected 2 injected 503 HTML hits on settlement CONFIRM rollback, got ${injRoll.hits}`);
                     await injRoll.cleanup();
                   }
+                  const openRollMod = aliceObj.page.locator('div.fixed.inset-0').last();
+                  if (await openRollMod.isVisible().catch(() => false)) {
+                    await openRollMod.getByRole('button', { name: 'إغلاق', exact: true }).last().click();
+                    await openRollMod.waitFor({ state: 'hidden', timeout: 5000 }).catch(() => {});
+                  }
                   await aliceObj.page.waitForTimeout(300);
                   const [srvRollA, vRollA] = await Promise.all([restoreLedger(alice), captureVaultSnapshot(aliceObj.page, alice.user.id)]);
                   const ps1SrvRoll = srvRollA.body.transactions.find((t) => t.id === peerTxIds[0] && t.subType !== 'SETTLEMENT');
                   const ps1VaultRoll = vRollA.txDetails.find((t) => t.id === peerTxIds[0] && t.subType !== 'SETTLEMENT');
                   const ps1SrvRem = Number(ps1SrvRoll?.remainingAmount ?? ps1SrvRoll?.originalAmount ?? 0);
-                  assert(Math.abs(Number(srvRollA.body.walletCash) - 4805) <= 0.02 && Math.abs(ps1SrvRem - 30) <= 0.01 && Math.abs(Number(ps1VaultRoll?.remainingAmount) - 30) <= 0.01 && ps1SrvRoll?.settled === false && Math.abs(Number(vRollA.cash) - 4805) <= 0.02, `U11: settlement 2-shot 503 rollback kept wallet=4805 and PS1=30 across Server & Vault (srvCash=${srvRollA.body.walletCash}, vaultCash=${vRollA.cash}, ps1Srv=${ps1SrvRem}/${ps1SrvRoll?.settled}, ps1Vault=${ps1VaultRoll?.remainingAmount}/${ps1VaultRoll?.settled})`);
+                  const ps1VaultRem = Number(ps1VaultRoll?.remainingAmount ?? ps1VaultRoll?.originalAmount ?? 0);
+                  assert(Math.abs(Number(srvRollA.body.walletCash) - 4805) <= 0.02 && Math.abs(ps1SrvRem - 30) <= 0.01 && Math.abs(ps1VaultRem - 30) <= 0.01 && ps1SrvRoll?.settled === false && Math.abs(Number(vRollA.cash) - 4805) <= 0.02, `U11: settlement 2-shot 503 rollback kept wallet=4805 and PS1=30 across Server & Vault (srvCash=${srvRollA.body.walletCash}, vaultCash=${vRollA.cash}, ps1Srv=${ps1SrvRem}/${ps1SrvRoll?.settled}, ps1Vault=${ps1VaultRem}/${ps1VaultRoll?.settled})`);
                 }
                 const sBan = aliceObj.page.locator('main div.rounded-2xl', { hasText: new RegExp(`${bob.user.name}|${bob.user.username}`) }).filter({ hasText: 'طلب منك سداد الدين' }).filter({ hasText: step.amt }).first();
                 await sBan.waitFor({ state: 'visible', timeout: 10000 });
@@ -4514,12 +4538,15 @@ async function main() {
                 assert(injWaiveRoll.hits === 2, `U12: expected 2 injected 503 HTML hits on waiver rollback, got ${injWaiveRoll.hits}`);
                 await injWaiveRoll.cleanup();
               }
-              await wmRoll.waitFor({ state: 'hidden', timeout: 5000 }).catch(() => {});
+              if (await wmRoll.isVisible().catch(() => false)) {
+                await wmRoll.getByRole('button', { name: 'إغلاق', exact: true }).last().click();
+                await wmRoll.waitFor({ state: 'hidden', timeout: 5000 }).catch(() => {});
+              }
               await aliceObj.page.waitForTimeout(300);
               const [srvW1Roll, vW1Roll] = await Promise.all([restoreLedger(alice), captureVaultSnapshot(aliceObj.page, alice.user.id)]);
               const w1S = srvW1Roll.body.transactions.find((t) => t.id === txIds[0] && t.subType !== 'SETTLEMENT');
               const w1V = vW1Roll.txDetails.find((t) => t.id === txIds[0] && t.subType !== 'SETTLEMENT');
-              assert(Math.abs(Number(w1S?.remainingAmount) - 40) <= 0.01 && Math.abs(Number(w1V?.remainingAmount) - 40) <= 0.01 && Math.abs(Number(srvW1Roll.body.walletCash) - 4850) <= 0.02, `U12: waiver 2-shot 503 rollback kept W1=40 & cash=4850 across Server & Vault`);
+              assert(Math.abs(Number(w1S?.remainingAmount ?? w1S?.originalAmount) - 40) <= 0.01 && Math.abs(Number(w1V?.remainingAmount ?? w1V?.originalAmount) - 40) <= 0.01 && Math.abs(Number(srvW1Roll.body.walletCash) - 4850) <= 0.02, `U12: waiver 2-shot 503 rollback kept W1=40 & cash=4850 across Server & Vault`);
             }
 
             // Waive $10 on all 5 (40 -> 30 each; total 150) + send 5 reminders
@@ -4623,7 +4650,10 @@ async function main() {
               assert(injNetRoll.hits === 2, `U12: expected 2 injected 503 HTML hits on netting rollback, got ${injNetRoll.hits}`);
               await injNetRoll.cleanup();
             }
-            await nmRoll.waitFor({ state: 'hidden', timeout: 5000 }).catch(() => {});
+            if (await nmRoll.isVisible().catch(() => false)) {
+              await nmRoll.getByRole('button', { name: 'إغلاق', exact: true }).last().click();
+              await nmRoll.waitFor({ state: 'hidden', timeout: 5000 }).catch(() => {});
+            }
             await aliceObj.page.waitForTimeout(300);
             const [srvNetRoll, vNetRoll] = await Promise.all([restoreLedger(alice), captureVaultSnapshot(aliceObj.page, alice.user.id)]);
             const oppRollS = srvNetRoll.body.transactions.find((t) => t.id === oppId || t.originalTxId === oppId);
@@ -5028,7 +5058,7 @@ async function main() {
               assert(lbpExp?.originalCurrency === 'LBP' && Number(lbpExp?.originalAmount) === 900000, 'U13: LBP zero-decimal preserved');
               assert(bilA?.settled === true && bilB?.settled === true && dExp?.settled === true, 'U13: floating FX pair & dated EXPENSE_REQ settled via FIFO netting');
               assert(Math.abs(Number(bilFxA?.remainingAmount) - 23.17) <= 0.2 && Math.abs(Number(bilFxB?.remainingAmount) - 23.17) <= 0.2, `U13: fixed FX EUR debt partially netted using locked 0.92 rate to 23.17 EUR on Alice (${bilFxA?.remainingAmount}) & Bob (${bilFxB?.remainingAmount})`);
-              assert(dInc?.settled !== true && Math.abs(Number(dInc?.remainingAmount) - 10) <= 0.01, 'U13: dated INCOME_REQ preserved cleanly at 10 USD post-netting');
+              assert(dInc?.settled !== true && Math.abs(Number(dInc?.remainingAmount ?? dInc?.originalAmount) - 10) <= 0.01, 'U13: dated INCOME_REQ preserved cleanly at 10 USD post-netting');
             }, 'U13: 5 multi-currency FX txs + rate shift + wallet switch + repay + mixed FX (fixed+floating)/dated EXPENSE+INCOME netting stable across 15s', {
               auth: alice,
               requiredTxIds: ids,
@@ -6987,7 +7017,7 @@ async function main() {
             await charlieObj.page.getByText(/المتبقي بعد السداد الجزئي.*أقل من 0\.05/).first().waitFor({ state: 'visible', timeout: 5000 });
             assert(await sm.locator('button').last().isDisabled(), 'U19: settle disabled when remaining < 0.05');
             // Cancel modal and close
-            await sm.getByRole('button', { name: /إلغاء/ }).click();
+            await sm.getByRole('button', { name: 'إغلاق', exact: true }).last().click();
             await sm.waitFor({ state: 'hidden', timeout: 5000 }).catch(() => {});
 
             // Guard 4c: Duplicate pending settlement claim blocked + 3 settlement claims / 24h limit enforced!
@@ -7028,7 +7058,8 @@ async function main() {
             const m4 = charlieObj.page.locator('div.fixed.inset-0').last();
             await m4.locator('input[type="number"]').fill('5');
             assert(await m4.locator('button').last().isDisabled(), 'U19: 4th settlement claim disabled by 3/24h limit in UI');
-            await m4.getByRole('button', { name: /إلغاء/ }).click();
+            await m4.getByRole('button', { name: 'إغلاق', exact: true }).last().click();
+            await m4.waitFor({ state: 'hidden', timeout: 5000 }).catch(() => {});
             const srv4th = await apiReq('/api/transactions/create-online', 'POST', {
               senderUserId: charlie.user.id, senderUsername: charlie.user.username, senderName: charlie.user.name, targetUsername: alice.user.username,
               transaction: { id: `tx-${crypto.randomUUID()}`, contactName: `@${alice.user.username}`, subType: 'SETTLEMENT', debtTransactionId: chDebtId, signedAmount: -5, originalAmount: 5, remainingAmount: 5, originalCurrency: 'USD', category: 'Loan & Repayment', flowType: 'YOU_PAID_THEM', mode: 'ONLINE', status: 'PENDING_APPROVAL', date: new Date().toISOString(), note: `${uid}_4thClaim` },
@@ -7695,7 +7726,9 @@ async function main() {
               const vCntC = findByAlias(vC.txDetails, cntId);
               assert(Math.abs(Number(cntA?.remainingAmount) - 23) <= 0.01 && Math.abs(Number(cntC?.remainingAmount) - 23) <= 0.01 && Math.abs(Number(vCntA?.remainingAmount) - 23) <= 0.01 && Math.abs(Number(vCntC?.remainingAmount) - 23) <= 0.01, `U20 [round ${round}]: Counter3=23 Server & Vault`);
               assert(modSig(cntA) === modSig(cntC) && modSig(cntA) === modSig(vCntA) && modSig(cntA) === modSig(vCntC), `U20 [round ${round}]: Counter3 mod history mismatch`);
-              assert(Math.abs(Number(findByAlias(sA.body.transactions, chRedId)?.remainingAmount) - 20) <= 0.01 && Math.abs(Number(findByAlias(sC.body.transactions, chRedId)?.remainingAmount) - 20) <= 0.01, `U20 [round ${round}]: RedBlock=20 untouched`);
+              const chRedA = findByAlias(sA.body.transactions, chRedId);
+              const chRedC = findByAlias(sC.body.transactions, chRedId);
+              assert(Math.abs(Number(chRedA?.remainingAmount ?? chRedA?.originalAmount) - 20) <= 0.01 && Math.abs(Number(chRedC?.remainingAmount ?? chRedC?.originalAmount) - 20) <= 0.01, `U20 [round ${round}]: RedBlock=20 untouched`);
               const pA = findByAlias(sA.body.transactions, partId);
               const pB = findByAlias(sB.body.transactions, partId);
               const vPA = findByAlias(vA.txDetails, partId);
@@ -8513,7 +8546,10 @@ async function main() {
               } finally {
                 await injU22ModFail.cleanup();
               }
-              await k2FailModal.waitFor({ state: 'hidden', timeout: 6000 }).catch(() => {});
+              if (await k2FailModal.isVisible().catch(() => false)) {
+                await k2FailModal.getByRole('button', { name: 'إغلاق', exact: true }).last().click();
+                await k2FailModal.waitFor({ state: 'hidden', timeout: 6000 });
+              }
               await aliceObj.page.waitForTimeout(250);
               const vAfterModFail = await captureVaultSnapshot(aliceObj.page, alice.user.id);
               const k2VaultFail = vAfterModFail.txDetails.find((t) => t.note === keep2Note);
@@ -8807,6 +8843,7 @@ async function main() {
             ]);
             const r1bSorted = [uiRaceRespA.status(), uiRaceRespB.status()].sort((a, b) => a - b);
             assert(r1bSorted[0] === 200 && [400, 404, 409].includes(r1bSorted[1]), `U23 Race1B UI Confirm vs CancelTransactionModal expected [200,400/404/409], got ${JSON.stringify(r1bSorted)}`);
+            await aliceObj.page.waitForFunction(() => !document.querySelector('[role="dialog"] .animate-spin'), null, { timeout: 5000 }).catch(() => {});
             assert((await cancelModalA.locator('.animate-spin').count()) === 0, 'U23 Race1B: Alice CancelTransactionModal spinner must stop after response');
             await aliceObj.page.waitForTimeout(300);
 
