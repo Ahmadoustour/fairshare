@@ -2230,7 +2230,8 @@ async function main() {
     await alicePage.getByRole('button', { name: /إرسال طلب/ }).click();
     await alicePage.getByPlaceholder('username').fill(frank.user.username);
     await triggerAndWaitApi(alicePage, '/api/friends/send-request', () => alicePage.getByRole('button', { name: 'إرسال طلب الصداقة' }).click());
-    await alicePage.getByRole('button', { name: /إلغاء/ }).last().click().catch(() => {});
+    await alicePage.getByRole('button', { name: 'إغلاق', exact: true }).last().click().catch(() => {});
+    await alicePage.locator('div.fixed.inset-0').last().waitFor({ state: 'hidden', timeout: 5000 }).catch(() => {});
 
     const graceToAliceRes = await apiReq(
       '/api/friends/send-request',
@@ -2251,7 +2252,8 @@ async function main() {
     await clickDesktopTab(frankPage, /الأشخاص والأرصدة/);
     await frankPage.getByRole('button', { name: /طلبات الصداقة/ }).first().click();
     await frankPage.locator('div.fixed.inset-0').last().getByText(`@${alice.user.username}`).first().waitFor({ state: 'visible', timeout: 8000 });
-    await frankPage.getByRole('button', { name: /إلغاء/ }).last().click().catch(() => {});
+    await frankPage.getByRole('button', { name: 'إغلاق', exact: true }).last().click();
+    await frankPage.locator('div.fixed.inset-0').last().waitFor({ state: 'hidden', timeout: 5000 }).catch(() => {});
     await frankPage.getByTitle('الإشعارات والتنبيهات').first().click();
     await frankPage.locator('div.fixed.inset-0').last().getByText(new RegExp(`@${alice.user.username}`)).first().waitFor({ state: 'visible', timeout: 8000 });
     await frankPage.keyboard.press('Escape');
@@ -2304,7 +2306,7 @@ async function main() {
       (await frankPage.locator('div.fixed.inset-0').last().getByText(`@${alice.user.username}`).count()) === 0,
       'Spec 5: Pending friend request from deleted user immediately removed from Frank FriendRequestsModal'
     );
-    await frankPage.getByRole('button', { name: /إلغاء/ }).last().click().catch(() => {});
+    await frankPage.getByRole('button', { name: 'إغلاق', exact: true }).last().click().catch(() => {});
     await frankPage.reload({ waitUntil: 'domcontentloaded' });
     await frankPage.locator('aside').getByText('سجل المعاملات').first().waitFor({ state: 'visible', timeout: 15000 });
     await frankPage.getByTitle('الإشعارات والتنبيهات').first().click();
