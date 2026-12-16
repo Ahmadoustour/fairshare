@@ -820,6 +820,25 @@ export function translateServerMessage(msg: any, lang: Language): string {
     'تعذر تصدير النسخة الاحتياطية': 'Could not export backup.',
     'عذراً، لديك طلبات معلّقة كثيرة مع هذا الطرف؛ يُرجى انتظار قبول أو رفض أحدها قبل إرسال طلب جديد.':
       'Too many pending requests with this peer; please wait for one to be accepted or declined before sending another.',
+    'انتهت مهلة انتظار رد السيرفر، يرجى المحاولة مرة أخرى.': 'Request timed out waiting for server response, please try again.',
+    'انتهت مهلة الاتصال بالخادم، يرجى المحاولة مرة أخرى': 'Request timed out, please try again.',
+    'تم إلغاء الطلب من المرسل': 'Request cancelled by sender',
+    'انتهت صلاحية هذا الطلب المعلق (تجاوز 7 أيام) وتمت إزالته تلقائياً':
+      'This pending request has expired (exceeded 7 days) and was automatically removed',
+    'انتهت صلاحية هذه المعاملة المعلقة (تجاوزت 7 أيام) وتمت إزالتها تلقائياً':
+      'This pending transaction has expired (exceeded 7 days) and was automatically removed',
+    'انتهت صلاحية طلب التمديد المعلق (تجاوز 7 أيام) وتمت إزالته تلقائياً':
+      'Pending extension request has expired (exceeded 7 days) and was automatically removed',
+    'انتهت صلاحية طلب تعديل المبلغ المعلق (تجاوز 7 أيام) وتمت إزالته تلقائياً':
+      'Pending amount modification request has expired (exceeded 7 days) and was automatically removed',
+    'تعارض في إصدار المعاملة: تم تحديث المعاملة مسبقاً من طرف آخر (409 Conflict)':
+      'Transaction version conflict: this transaction was already updated by another party (409 Conflict)',
+    'تعارض لحظي: هناك عملية تعديل أو تصفية متزامنة على هذه المعاملة، يرجى تحديث الصفحة':
+      'Concurrent conflict: a simultaneous edit or settlement is in progress for this transaction, please refresh',
+    'تم تجاوز حد الطلبات مؤقتاً، يرجى الانتظار لحظات ثم المحاولة مجدداً.':
+      'Too many requests right now, please wait a moment and try again.',
+    'لا يوجد اتصال بالإنترنت، يرجى التحقق من الشبكة والمحاولة مجدداً.':
+      'No internet connection, please check your network and try again.',
   };
 
   const toArMap: Record<string, string> = {};

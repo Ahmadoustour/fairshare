@@ -28,10 +28,8 @@ import {
   resolveMountRestoreWalletCash,
   canDeleteOfflineLocalContactSafely,
   isBilateralPeerDebtTransaction,
-  executeOptimisticMutationWithRollback,
   resolveAuthoritativeDirectCash,
   executeSequentialDirectTxDeletes,
-  applySurgicalExtensionRollback,
   shouldBilateralTxKeepLocalFinalStatus,
 } from './utils/optimisticSync';
 import { generateSecureIdSuffix } from './utils/debtMatching';
@@ -640,34 +638,6 @@ export default function App() {
         inFlightEditTxCountsRef.current.set(a, prev - 1);
       }
     }
-  };
-
-  const executeSurgicalExtensionRollback = (params: {
-    txAliases: Set<string>;
-    prevTxsById: Map<string, Transaction>;
-    errMsg?: string;
-    fallbackErrMsg: string;
-  }) => {
-    const { txAliases, prevTxsById, errMsg, fallbackErrMsg } = params;
-    const latestTxs = transactionsRef.current || [];
-    const latestContacts = contactsRef.current || [];
-    const surgical = applySurgicalExtensionRollback({
-      currentTxs: latestTxs,
-      txAliases,
-      prevTxsById,
-      currentContacts: latestContacts,
-      ownerUsername: authUserRef.current?.username,
-    });
-    const cleanRolledTxs = deduplicateLedgerTransactions(surgical.transactions, { skipClientExistingMerge: true });
-    const rolledContacts = recalculateContactBalances(surgical.contacts, cleanRolledTxs);
-    contactsRef.current = rolledContacts;
-    setContacts(rolledContacts);
-    storageService.saveContacts(rolledContacts, activeAccount.id, activeAccount.mode);
-    transactionsRef.current = cleanRolledTxs;
-    setTransactions(cleanRolledTxs);
-    storageService.saveTransactions(cleanRolledTxs, activeAccount.id, activeAccount.mode);
-    syncCurrentLedgerRef.current(rolledContacts, cleanRolledTxs);
-    showToast(translateServerMessage(errMsg || '', settingsRef.current.language) || fallbackErrMsg);
   };
 
   const runTrackedMutation = <T,>(

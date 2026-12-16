@@ -23,10 +23,10 @@ function expectRenderedDeleteDisabled(tx: any, viewerUsername: string, expectedD
     })
   );
   if (expectedDisabled) {
-    expect(html).toMatch(/<button[^>]*disabled=""[^>]*>.*?حذف المعاملة|<button[^>]*disabled[^>]*>.*?حذف المعاملة/);
+    expect(html).toMatch(/<button[^>]*?(?:disabled=""|\sdisabled(?:\s|>|=))[^>]*>(?:(?!<\/button>).)*?(?:حذف المعاملة|إلغاء وحذف)/);
   } else {
     expect(html).toContain('حذف المعاملة');
-    expect(html).not.toMatch(/<button[^>]*disabled=""[^>]*>.*?حذف المعاملة|<button[^>]*disabled[^>]*>.*?حذف المعاملة/);
+    expect(html).not.toMatch(/<button[^>]*?(?:disabled=""|\sdisabled(?:\s|>|=))[^>]*>(?:(?!<\/button>).)*?(?:حذف المعاملة|إلغاء وحذف)/);
   }
 }
 

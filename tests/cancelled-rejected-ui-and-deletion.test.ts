@@ -1722,7 +1722,7 @@ describe('Cancelled & Rejected Transactions UI, Notes, Timers, and Bilateral Del
         })
       );
       expect(html).toContain('حذف المعاملة');
-      expect(html).toMatch(/<button[^>]*disabled=""[^>]*>.*?حذف المعاملة|<button[^>]*disabled[^>]*>.*?حذف المعاملة/);
+      expect(html).toMatch(/<button[^>]*?(?:disabled=""|\sdisabled(?:\s|>|=))[^>]*>(?:(?!<\/button>).)*?(?:حذف المعاملة|إلغاء وحذف)/);
     }
 
     // E. Server API test: Stale-pending caller ledger copy of rejected request MUST delete cleanly without 403,
@@ -1986,7 +1986,7 @@ describe('Cancelled & Rejected Transactions UI, Notes, Timers, and Bilateral Del
         })
       );
       expect(html).toMatch(/حذف المعاملة|إلغاء وحذف/);
-      expect(html).not.toMatch(/<button[^>]*disabled=""[^>]*>.*?(?:حذف المعاملة|إلغاء وحذف)|<button[^>]*disabled[^>]*>.*?(?:حذف المعاملة|إلغاء وحذف)/);
+      expect(html).not.toMatch(/<button[^>]*?(?:disabled=""|\sdisabled(?:\s|>|=))[^>]*>(?:(?!<\/button>).)*?(?:حذف المعاملة|إلغاء وحذف)/);
     }
 
     // Rejected/cancelled inflows are NOT blocked by 0 wallet cash
@@ -2027,7 +2027,7 @@ describe('Cancelled & Rejected Transactions UI, Notes, Timers, and Bilateral Del
         highlightedTxId: rejectedInflow.id,
       })
     );
-    expect(rejInflowHtml).not.toMatch(/<button[^>]*disabled=""[^>]*>.*?حذف المعاملة|<button[^>]*disabled[^>]*>.*?حذف المعاملة/);
+    expect(rejInflowHtml).not.toMatch(/<button[^>]*?(?:disabled=""|\sdisabled(?:\s|>|=))[^>]*>(?:(?!<\/button>).)*?(?:حذف المعاملة|إلغاء وحذف)/);
 
     // Accepted / Ended / Settled bilateral debt & request transactions MUST stay strictly disabled on UI
     const acceptedBilateralDebt: Transaction = {
@@ -2070,7 +2070,7 @@ describe('Cancelled & Rejected Transactions UI, Notes, Timers, and Bilateral Del
           highlightedTxId: lockedTx.id,
         })
       );
-      expect(lockedHtml).toMatch(/<button[^>]*disabled=""[^>]*>.*?حذف المعاملة|<button[^>]*disabled[^>]*>.*?حذف المعاملة/);
+      expect(lockedHtml).toMatch(/<button[^>]*?(?:disabled=""|\sdisabled(?:\s|>|=))[^>]*>(?:(?!<\/button>).)*?(?:حذف المعاملة|إلغاء وحذف)/);
     }
 
     // Real server API + UI verification across ALL 8 literal bilateral types (CONFIRMED & SETTLED on BOTH sender and receiver tx_mirror_)
@@ -2318,7 +2318,7 @@ describe('Cancelled & Rejected Transactions UI, Notes, Timers, and Bilateral Del
             highlightedTxId: vTx.id,
           })
         );
-        expect(html).toMatch(/<button[^>]*disabled=""[^>]*>.*?حذف المعاملة|<button[^>]*disabled[^>]*>.*?حذف المعاملة/);
+        expect(html).toMatch(/<button[^>]*?(?:disabled=""|\sdisabled(?:\s|>|=))[^>]*>(?:(?!<\/button>).)*?(?:حذف المعاملة|إلغاء وحذف)/);
       }
 
       const [delS, delR] = await Promise.all([
@@ -2382,7 +2382,7 @@ describe('Cancelled & Rejected Transactions UI, Notes, Timers, and Bilateral Del
             highlightedTxId: vTx.id,
           })
         );
-        expect(html).toMatch(/<button[^>]*disabled=""[^>]*>.*?حذف المعاملة|<button[^>]*disabled[^>]*>.*?حذف المعاملة/);
+        expect(html).toMatch(/<button[^>]*?(?:disabled=""|\sdisabled(?:\s|>|=))[^>]*>(?:(?!<\/button>).)*?(?:حذف المعاملة|إلغاء وحذف)/);
       }
 
       const [delS, delR, delLegacyS] = await Promise.all([
