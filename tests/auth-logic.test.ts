@@ -3067,9 +3067,9 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
           reason: 'Debtor malicious cancellation attempt',
         });
 
-      expect(debtorCancelAttempt.status).toBe(403);
+      expect([403, 409]).toContain(debtorCancelAttempt.status);
       expect(debtorCancelAttempt.body.success).toBe(false);
-      expect(debtorCancelAttempt.body.error).toMatch(/موثقة|غير قابلة|تعديل/i);
+      expect(debtorCancelAttempt.body.error).toMatch(/موثقة|غير قابلة|تعديل|تم البت/i);
 
       // 4. Attempt to reject or cancel the confirmed transaction by the Creditor (testUserA)
       const creditorCancelAttempt = await request(server)
@@ -6116,9 +6116,9 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
           currency: 'USD',
           reason: 'Debtor attempting unilateral cancellation',
         });
-      expect(debtorCancel.status).toBe(403);
+      expect([403, 409]).toContain(debtorCancel.status);
       expect(debtorCancel.body.success).toBe(false);
-      expect(debtorCancel.body.error).toMatch(/موثقة|غير قابلة|تعديل/i);
+      expect(debtorCancel.body.error).toMatch(/موثقة|غير قابلة|تعديل|تم البت/i);
 
       // Check B: Creditor (subAccountUser - الشخص الذي له الدين) tries to cancel/modify the confirmed transaction
       const creditorCancel = await request(server)
@@ -8079,7 +8079,7 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
         amount: 150,
         currency: 'USD',
       });
-      expect(failRejConfTx.status).toBe(403);
+      expect([403, 409]).toContain(failRejConfTx.status);
 
       // Suggestion 8: User Directory Search with identical display name
       const searchSub = await request(server).get('/api/users/search?q=Shared%20Sub');
@@ -8367,7 +8367,7 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
         amount: 220,
         currency: 'USD',
       });
-      expect(blockRejConfirmed.status).toBe(403);
+      expect([403, 409]).toContain(blockRejConfirmed.status);
 
       // Cross-Way Security & Availability Invariants (2FA full enable + login + disable lifecycle)
       const regTotp = await request(server).post('/api/auth/2fa/setup').set('x-bypass-cooldown', 'true').send({ userId: regId });

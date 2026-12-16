@@ -20088,7 +20088,13 @@ app.post(['/api/sync/backup', '/sync/backup', '/api/sync-ledgers', '/sync-ledger
       }
       const serverMatch = findSameServerTxInIndex(serverExistingIndex, clientTx);
       if (serverMatch) {
-        if (isTxProtectedFromBackupSync(serverMatch) || isTxProtectedFromBackupSync(clientTx)) {
+        const serverProtectAliases = getBackupProtectedTxAliases(serverMatch);
+        const clientProtectAliases = getBackupProtectedTxAliases(clientTx);
+        const hasActiveInFlightTx =
+          hasAnyActiveTxAlias(serverProtectAliases) || hasAnyActiveTxAlias(clientProtectAliases);
+        const isRecentlyProtectedTx =
+          isTxProtectedFromBackupSync(serverMatch) || isTxProtectedFromBackupSync(clientTx);
+        if (hasActiveInFlightTx) {
           mergedTransactions.push({ ...serverMatch });
           continue;
         }
@@ -20131,7 +20137,7 @@ app.post(['/api/sync/backup', '/sync/backup', '/api/sync-ledgers', '/sync-ledger
         const isStaleFormerRestorePayload = Boolean(
           isStaleClientBackup ||
           isClientTxDeletedContactRef ||
-          (serverFormerEventMs > 0 && clientTxEventMs > 0 && clientTxEventMs < serverFormerEventMs) ||
+          (serverFormerEventMs > 0 && clientTxEventMs > 0 && clientTxEventMs < serverFormerEventMs && !clientCardMatchesFormerUid) ||
           (serverFormerEventMs > 0 && clientTxEventMs === 0 && !clientCardMatchesFormerUid)
         );
         const clientRestoredOrMergedExplicitly = Boolean(
@@ -20157,6 +20163,23 @@ app.post(['/api/sync/backup', '/sync/backup', '/api/sync-ledgers', '/sync-ledger
           !isDirectTxServer(serverMatch) &&
           (serverMatch.senderUsername || serverMatch.targetUsername || serverMatch.senderUserId || serverMatch.targetUserId)
         );
+        const clientMergedFormerFriend = Boolean(
+          serverMatch.isFormerFriendTx && isExactPeerReFriended && clientRestoredOrMergedExplicitly
+        );
+        if (isRecentlyProtectedTx) {
+          const allowSafeArchiveOrFormerMerge = Boolean(
+            !isStaleClientBackup &&
+            isPeerBilateralServer &&
+            (clientMergedFormerFriend ||
+              (serverConfirmed &&
+                !serverMatch.isFormerFriendTx &&
+                Boolean(clientTx.isArchived) !== Boolean(serverMatch.isArchived)))
+          );
+          if (!allowSafeArchiveOrFormerMerge) {
+            mergedTransactions.push({ ...serverMatch });
+            continue;
+          }
+        }
         const modRec = reconcilePendingAmountModificationServer(serverMatch, isPeerBilateralServer ? undefined : clientTx);
         const mergedExtHist = isPeerBilateralServer
           ? serverMatch.extensionHistory
@@ -20168,16 +20191,14 @@ app.post(['/api/sync/backup', '/sync/backup', '/api/sync-ledgers', '/sync-ledger
           ? (clientTx.lastReminderSentAt || serverMatch.lastReminderSentAt)
           : (serverMatch.lastReminderSentAt || clientTx.lastReminderSentAt);
 
-        const clientMergedFormerFriend = Boolean(
-          serverMatch.isFormerFriendTx && isExactPeerReFriended && clientRestoredOrMergedExplicitly
-        );
-
         if (isPeerBilateralServer) {
           // Bilateral peer transactions: server is ALWAYS authoritative on status, settled, remainingAmount, signedAmount, originalAmount, repaymentHistory, and immutability.
           const serverBase = Math.abs(serverMatch.signedAmount !== undefined ? serverMatch.signedAmount : (serverMatch.originalAmount || 0));
           const serverSigned = serverMatch.signedAmount !== undefined ? serverMatch.signedAmount : (clientSign * serverBase);
           const resolvedArch = clientMergedFormerFriend
-            ? { isArchived: false, unarchivedAt: clientTx.unarchivedAt || nowIso }
+            ? (clientTx.isArchived
+                ? { isArchived: true, archivedAt: clientTx.archivedAt || serverMatch.archivedAt || nowIso }
+                : { isArchived: false, unarchivedAt: clientTx.unarchivedAt || nowIso })
             : resolveTxArchiveStateServer(clientTx, serverMatch, Boolean(clientTx.unarchivedAt));
           const authoritativeSettled = Boolean(serverMatch.settled || isServerTransactionSettled(serverMatch));
           const sanitizedPeerClient = sanitizeDirectTxClientPayload(clientTx, serverMatch);
@@ -24942,6 +24963,42 @@ async function hasValidCreditorSettlementApproval(
 
   if (usernameMismatch || userIdMismatch) return false;
   return hasMatchingUsername || hasMatchingUserId;
+}
+
+function findActivePendingSettlementBetweenPeersServer(
+  ledgers: Record<string, ServerLedgerEntry>,
+  peerA: string,
+  peerB: string,
+  excludeIds?: Set<string>
+): any | null {
+  const cleanA = sanitizeUsername(peerA);
+  const cleanB = sanitizeUsername(peerB);
+  if (!cleanA || !cleanB || cleanA === cleanB) return null;
+  for (const [lKey, entry] of Object.entries(ledgers)) {
+    if (!entry || lKey.endsWith('_accounts_list') || !Array.isArray(entry.transactions)) continue;
+    for (const t of entry.transactions) {
+      if (!t || t.status !== 'PENDING_APPROVAL' || t.settled || t.canceledBy) continue;
+      if (excludeIds && ((t.id && excludeIds.has(String(t.id))) || (t.originalTxId && excludeIds.has(String(t.originalTxId))))) {
+        continue;
+      }
+      const s = sanitizeUsername(t.senderUsername || '');
+      const tgt = sanitizeUsername(t.targetUsername || t.contactName || '');
+      const isBetweenPeers = (s === cleanA && tgt === cleanB) || (s === cleanB && tgt === cleanA);
+      if (!isBetweenPeers) continue;
+      const isSettlement = Boolean(
+        t.subType === 'SETTLEMENT' ||
+        t.subType === 'FULL_SETTLEMENT' ||
+        t.type === 'SETTLEMENT' ||
+        t.isSettlementClaim === true ||
+        String(t.id || '').startsWith('tx-settle-') ||
+        (t.originalTxId && String(t.originalTxId).startsWith('tx-settle-')) ||
+        Boolean(t.debtTransactionId) ||
+        t.pendingSettlement?.status === 'PENDING'
+      );
+      if (isSettlement) return t;
+    }
+  }
+  return null;
 }
 
 // 6. ONLINE TRANSACTION CREATION & REAL RECIPIENT NOTIFICATION
@@ -35916,6 +35973,28 @@ app.post('/api/transactions/partial-repayment', async (req, res) => {
       (debtTx.isDirectCashflow && !debtTx.isRequestCashflow) ||
       (!debtTx.targetUsername && !debtTx.senderUsername)
     );
+    if (!isDirectPrEntry) {
+      const prPeerA = sanitizeUsername(debtTx.senderUsername);
+      const prPeerB = sanitizeUsername(debtTx.targetUsername || debtTx.contactName);
+      const activePendingSettle = findActivePendingSettlementBetweenPeersServer(
+        ledgers,
+        prPeerA,
+        prPeerB,
+        prAliasSet
+      );
+      if (activePendingSettle) {
+        return res.status(409).json({
+          ...buildTxConflictPayloadServer(
+            ledgers,
+            debtTx,
+            prActorUser || auth.authUser,
+            'يوجد طلب تصفية وسداد معلق حالياً بين هذين الحسابين وبانتظار البت فيه قبل إجراء سداد مباشر (409 Conflict: Pending Settlement Request)'
+          ),
+          pendingSettlementConflict: true,
+          pendingSettlementTxId: activePendingSettle.id,
+        });
+      }
+    }
     if (isCreditorWaiver) {
       const waiverLimit24h = isDirectPrEntry ? MAX_DIRECT_WAIVERS_PER_24H_SERVER : MAX_REQUEST_WAIVERS_PER_24H_SERVER;
       const currentWaiversIn24h = getMaxWaiverCountAcrossTxsServer(matchingTxs);
@@ -37148,6 +37227,43 @@ app.post('/api/transactions/settle-multi-debt', async (req, res) => {
           } else {
             candidates.push(tx);
           }
+        }
+      }
+    }
+
+    // Pending settlement request collision guard across bilateral peers before mutating any ledger
+    {
+      const checkedPeerPairs = new Set<string>();
+      for (const cand of candidates) {
+        const isDirectCand = Boolean(
+          cand.isDirectDebt ||
+          (cand.isDirectCashflow && !cand.isRequestCashflow) ||
+          (!cand.targetUsername && !cand.senderUsername)
+        );
+        if (isDirectCand) continue;
+        const pA = sanitizeUsername(cand.senderUsername || cleanPayer);
+        const pB = sanitizeUsername(cand.targetUsername || cand.contactName || cleanRecipient);
+        if (!pA || !pB || pA === pB) continue;
+        const pairKey = [pA, pB].sort().join('::');
+        if (checkedPeerPairs.has(pairKey)) continue;
+        checkedPeerPairs.add(pairKey);
+        const activePendingSettle = findActivePendingSettlementBetweenPeersServer(
+          ledgers,
+          pA,
+          pB,
+          resolvedRequestedDebtIdSet
+        );
+        if (activePendingSettle) {
+          return res.status(409).json({
+            ...buildTxConflictPayloadServer(
+              ledgers,
+              cand,
+              auth.authUser,
+              'يوجد طلب تصفية وسداد معلق حالياً بين هذين الحسابين وبانتظار البت فيه قبل إجراء سداد متعدد (409 Conflict: Pending Settlement Request)'
+            ),
+            pendingSettlementConflict: true,
+            pendingSettlementTxId: activePendingSettle.id,
+          });
         }
       }
     }
@@ -38572,6 +38688,29 @@ app.post('/api/transactions/tri-currency-settle', async (req, res) => {
           'يوجد طلب تعديل معلق على قيمة هذا الدين ويجب البت فيه قبل التصفية (409 Conflict: Pending Modification)'
         )
       );
+    }
+
+    if (!isDirectEntryTri) {
+      const triPeerA = sanitizeUsername(debtTx.senderUsername);
+      const triPeerB = sanitizeUsername(debtTx.targetUsername || debtTx.contactName);
+      const activePendingSettleTri = findActivePendingSettlementBetweenPeersServer(
+        ledgers,
+        triPeerA,
+        triPeerB,
+        new Set<string>([String(debtTx.id || ''), String(debtTx.originalTxId || '')].filter(Boolean))
+      );
+      if (activePendingSettleTri) {
+        return res.status(409).json({
+          ...buildTxConflictPayloadServer(
+            ledgers,
+            debtTx,
+            auth.authUser,
+            'يوجد طلب تصفية وسداد معلق حالياً بين هذين الحسابين وبانتظار البت فيه قبل التصفية (409 Conflict: Pending Settlement Request)'
+          ),
+          pendingSettlementConflict: true,
+          pendingSettlementTxId: activePendingSettleTri.id,
+        });
+      }
     }
 
     const currentRemaining = debtTx.remainingAmount !== undefined ? debtTx.remainingAmount : (debtTx.originalAmount || Math.abs(debtTx.signedAmount));

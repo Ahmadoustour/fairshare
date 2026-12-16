@@ -872,4 +872,391 @@ describe('Two-Stage Settlement & Zero Net Worth Residual Invariants', () => {
     expect(updatedCredDebt.remainingAmount).toBe(60);
     expect(updatedCredDebt.settled).toBe(false);
   });
+
+  it('10. Direct payment/settlement succeeds first, then <1s later peer settlement request is rejected (while unrelated friend C works)', async () => {
+    const uniq = `${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+    const credUser = `race_c_${uniq}`;
+    const debUser = `race_d_${uniq}`;
+    const otherUser = `race_o_${uniq}`;
+
+    const regC = await request(app).post('/api/auth/register-init').set('x-fairshare-test', 'true').send({
+      name: 'Race Cred', username: credUser, email: `${credUser}@example.com`, password: 'Password123!',
+    });
+    const regD = await request(app).post('/api/auth/register-init').set('x-fairshare-test', 'true').send({
+      name: 'Race Deb', username: debUser, email: `${debUser}@example.com`, password: 'Password123!',
+    });
+    const regO = await request(app).post('/api/auth/register-init').set('x-fairshare-test', 'true').send({
+      name: 'Race Other', username: otherUser, email: `${otherUser}@example.com`, password: 'Password123!',
+    });
+    expect([200, 201]).toContain(regC.status);
+    expect([200, 201]).toContain(regD.status);
+    expect([200, 201]).toContain(regO.status);
+
+    const tokC = regC.body.token as string;
+    const tokD = regD.body.token as string;
+    const tokO = regO.body.token as string;
+    const uidC = regC.body.user.id as string;
+    const uidD = regD.body.user.id as string;
+    const uidO = regO.body.user.id as string;
+
+    for (const [uid, em, tok] of [
+      [uidC, `${credUser}@example.com`, tokC],
+      [uidD, `${debUser}@example.com`, tokD],
+      [uidO, `${otherUser}@example.com`, tokO],
+    ]) {
+      const otpRes = await request(app).post('/api/auth/send-verification-otp').set('Authorization', `Bearer ${tok}`).send({ email: em, userId: uid });
+      await request(app).post('/api/auth/confirm-verify-email-otp').set('Authorization', `Bearer ${tok}`).send({ userId: uid, email: em, otp: otpRes.body.code });
+      await request(app).post('/api/test/seed-wallet-cash').set('Authorization', `Bearer ${tok}`).send({ userId: uid, walletCash: 1000, currency: 'USD', walletCurrency: 'USD', mode: 'ONLINE' });
+    }
+
+    const frCD = await request(app).post('/api/friends/send-request').set('Authorization', `Bearer ${tokC}`).send({ senderUserId: uidC, senderUsername: credUser, targetUsername: debUser });
+    await request(app).post('/api/friends/respond').set('Authorization', `Bearer ${tokD}`).send({ requestId: frCD.body.request.id, username: debUser, action: 'ACCEPT' });
+    const frCO = await request(app).post('/api/friends/send-request').set('Authorization', `Bearer ${tokC}`).send({ senderUserId: uidC, senderUsername: credUser, targetUsername: otherUser });
+    await request(app).post('/api/friends/respond').set('Authorization', `Bearer ${tokO}`).send({ requestId: frCO.body.request.id, username: otherUser, action: 'ACCEPT' });
+
+    // Create & confirm $100 debt between Cred and Deb, plus $50 debt between Cred and Other
+    const debtCDId = `tx_race_cd_${uniq}`;
+    const debtCOId = `tx_race_co_${uniq}`;
+    await request(app).post('/api/transactions/create-online').set('Authorization', `Bearer ${tokC}`).set('x-bypass-cooldown', 'true').send({
+      senderUserId: uidC, senderUsername: credUser, senderName: 'Race Cred', targetUsername: debUser,
+      transaction: { id: debtCDId, contactName: `@${debUser}`, signedAmount: -100, originalAmount: 100, originalCurrency: 'USD', mode: 'ONLINE', status: 'PENDING_APPROVAL', category: 'Loan', flowType: 'YOU_PAID_THEM', date: new Date().toISOString() },
+    });
+    await request(app).post('/api/transactions/respond-online').set('Authorization', `Bearer ${tokD}`).send({
+      responderUsername: debUser, senderUsername: credUser, actionType: 'CONFIRM', transactionId: debtCDId, amount: 100, currency: 'USD',
+    });
+
+    await request(app).post('/api/transactions/create-online').set('Authorization', `Bearer ${tokC}`).set('x-bypass-cooldown', 'true').send({
+      senderUserId: uidC, senderUsername: credUser, senderName: 'Race Cred', targetUsername: otherUser,
+      transaction: { id: debtCOId, contactName: `@${otherUser}`, signedAmount: -50, originalAmount: 50, originalCurrency: 'USD', mode: 'ONLINE', status: 'PENDING_APPROVAL', category: 'Loan', flowType: 'YOU_PAID_THEM', date: new Date().toISOString() },
+    });
+    await request(app).post('/api/transactions/respond-online').set('Authorization', `Bearer ${tokO}`).send({
+      responderUsername: otherUser, senderUsername: credUser, actionType: 'CONFIRM', transactionId: debtCOId, amount: 50, currency: 'USD',
+    });
+
+    // Part A: Creditor pays/settles $70 first; 50ms (<1s) later Debtor tries full $100 settlement request -> rejected (overpaymentBlocked)
+    const partialRes = await request(app)
+      .post('/api/transactions/partial-repayment')
+      .set('Authorization', `Bearer ${tokC}`)
+      .send({
+        debtTransactionId: debtCDId,
+        payerUsername: debUser,
+        recipientUsername: credUser,
+        paymentAmount: 70,
+        currency: 'USD',
+      });
+    expect(partialRes.status).toBe(200);
+    expect(partialRes.body.remainingAmount).toBe(30);
+
+    await new Promise((r) => setTimeout(r, 50));
+
+    const staleFullSettleReq = await request(app)
+      .post('/api/transactions/create-online')
+      .set('Authorization', `Bearer ${tokD}`)
+      .set('x-bypass-cooldown', 'true')
+      .send({
+        senderUserId: uidD,
+        senderUsername: debUser,
+        senderName: 'Race Deb',
+        targetUsername: credUser,
+        transaction: {
+          id: `tx-settle-stale-${uniq}`,
+          debtTransactionId: debtCDId,
+          subType: 'SETTLEMENT',
+          signedAmount: -100,
+          originalAmount: 100,
+          originalCurrency: 'USD',
+          mode: 'ONLINE',
+          status: 'PENDING_APPROVAL',
+          date: new Date().toISOString(),
+        },
+      });
+    expect(staleFullSettleReq.status).toBe(400);
+    expect(staleFullSettleReq.body.overpaymentBlocked).toBe(true);
+
+    // Part B: Creditor settles remaining $30 completely; 50ms (<1s) later Debtor tries $30 settlement request -> rejected (debtNotFoundOrSettled)
+    const finalRes = await request(app)
+      .post('/api/transactions/partial-repayment')
+      .set('Authorization', `Bearer ${tokC}`)
+      .send({
+        debtTransactionId: debtCDId,
+        payerUsername: debUser,
+        recipientUsername: credUser,
+        paymentAmount: 30,
+        currency: 'USD',
+      });
+    expect(finalRes.status).toBe(200);
+    expect(finalRes.body.isSettled).toBe(true);
+
+    await new Promise((r) => setTimeout(r, 50));
+
+    const postSettledReq = await request(app)
+      .post('/api/transactions/create-online')
+      .set('Authorization', `Bearer ${tokD}`)
+      .set('x-bypass-cooldown', 'true')
+      .send({
+        senderUserId: uidD,
+        senderUsername: debUser,
+        senderName: 'Race Deb',
+        targetUsername: credUser,
+        transaction: {
+          id: `tx-settle-after-${uniq}`,
+          debtTransactionId: debtCDId,
+          subType: 'SETTLEMENT',
+          signedAmount: -30,
+          originalAmount: 30,
+          originalCurrency: 'USD',
+          mode: 'ONLINE',
+          status: 'PENDING_APPROVAL',
+          date: new Date().toISOString(),
+        },
+      });
+    expect(postSettledReq.status).toBe(400);
+    expect(postSettledReq.body.debtNotFoundOrSettled).toBe(true);
+
+    // Strict peer isolation: Unrelated friend O can still send settlement request to Cred cleanly
+    const otherSettleReq = await request(app)
+      .post('/api/transactions/create-online')
+      .set('Authorization', `Bearer ${tokO}`)
+      .set('x-bypass-cooldown', 'true')
+      .send({
+        senderUserId: uidO,
+        senderUsername: otherUser,
+        senderName: 'Race Other',
+        targetUsername: credUser,
+        transaction: {
+          id: `tx-settle-other-${uniq}`,
+          debtTransactionId: debtCOId,
+          subType: 'SETTLEMENT',
+          signedAmount: -50,
+          originalAmount: 50,
+          originalCurrency: 'USD',
+          mode: 'ONLINE',
+          status: 'PENDING_APPROVAL',
+          date: new Date().toISOString(),
+        },
+      });
+    expect(otherSettleReq.status).toBe(200);
+    expect(otherSettleReq.body.success).toBe(true);
+  });
+
+  it('11. Settlement request sent first blocks direct partial-repayment & settle-multi-debt (<1s later) with 409 Conflict (peer-isolated)', async () => {
+    const uniq = `${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+    const credUser = `seq_c_${uniq}`;
+    const debUser = `seq_d_${uniq}`;
+    const thirdUser = `seq_t_${uniq}`;
+
+    const regC = await request(app).post('/api/auth/register-init').set('x-fairshare-test', 'true').send({
+      name: 'Seq Cred', username: credUser, email: `${credUser}@example.com`, password: 'Password123!',
+    });
+    const regD = await request(app).post('/api/auth/register-init').set('x-fairshare-test', 'true').send({
+      name: 'Seq Deb', username: debUser, email: `${debUser}@example.com`, password: 'Password123!',
+    });
+    const regT = await request(app).post('/api/auth/register-init').set('x-fairshare-test', 'true').send({
+      name: 'Seq Third', username: thirdUser, email: `${thirdUser}@example.com`, password: 'Password123!',
+    });
+
+    const tokC = regC.body.token as string;
+    const tokD = regD.body.token as string;
+    const tokT = regT.body.token as string;
+    const uidC = regC.body.user.id as string;
+    const uidD = regD.body.user.id as string;
+    const uidT = regT.body.user.id as string;
+
+    for (const [uid, em, tok] of [
+      [uidC, `${credUser}@example.com`, tokC],
+      [uidD, `${debUser}@example.com`, tokD],
+      [uidT, `${thirdUser}@example.com`, tokT],
+    ]) {
+      const otpRes = await request(app).post('/api/auth/send-verification-otp').set('Authorization', `Bearer ${tok}`).send({ email: em, userId: uid });
+      await request(app).post('/api/auth/confirm-verify-email-otp').set('Authorization', `Bearer ${tok}`).send({ userId: uid, email: em, otp: otpRes.body.code });
+      await request(app).post('/api/test/seed-wallet-cash').set('Authorization', `Bearer ${tok}`).send({ userId: uid, walletCash: 1000, currency: 'USD', walletCurrency: 'USD', mode: 'ONLINE' });
+    }
+
+    const frCD = await request(app).post('/api/friends/send-request').set('Authorization', `Bearer ${tokC}`).send({ senderUserId: uidC, senderUsername: credUser, targetUsername: debUser });
+    await request(app).post('/api/friends/respond').set('Authorization', `Bearer ${tokD}`).send({ requestId: frCD.body.request.id, username: debUser, action: 'ACCEPT' });
+    const frCT = await request(app).post('/api/friends/send-request').set('Authorization', `Bearer ${tokC}`).send({ senderUserId: uidC, senderUsername: credUser, targetUsername: thirdUser });
+    await request(app).post('/api/friends/respond').set('Authorization', `Bearer ${tokT}`).send({ requestId: frCT.body.request.id, username: thirdUser, action: 'ACCEPT' });
+
+    const debtCDId = `tx_seq_cd_${uniq}`;
+    const debtCTId = `tx_seq_ct_${uniq}`;
+    await request(app).post('/api/transactions/create-online').set('Authorization', `Bearer ${tokC}`).set('x-bypass-cooldown', 'true').send({
+      senderUserId: uidC, senderUsername: credUser, senderName: 'Seq Cred', targetUsername: debUser,
+      transaction: { id: debtCDId, contactName: `@${debUser}`, signedAmount: -80, originalAmount: 80, originalCurrency: 'USD', mode: 'ONLINE', status: 'PENDING_APPROVAL', category: 'Loan', flowType: 'YOU_PAID_THEM', date: new Date().toISOString() },
+    });
+    await request(app).post('/api/transactions/respond-online').set('Authorization', `Bearer ${tokD}`).send({
+      responderUsername: debUser, senderUsername: credUser, actionType: 'CONFIRM', transactionId: debtCDId, amount: 80, currency: 'USD',
+    });
+
+    await request(app).post('/api/transactions/create-online').set('Authorization', `Bearer ${tokC}`).set('x-bypass-cooldown', 'true').send({
+      senderUserId: uidC, senderUsername: credUser, senderName: 'Seq Cred', targetUsername: thirdUser,
+      transaction: { id: debtCTId, contactName: `@${thirdUser}`, signedAmount: -60, originalAmount: 60, originalCurrency: 'USD', mode: 'ONLINE', status: 'PENDING_APPROVAL', category: 'Loan', flowType: 'YOU_PAID_THEM', date: new Date().toISOString() },
+    });
+    await request(app).post('/api/transactions/respond-online').set('Authorization', `Bearer ${tokT}`).send({
+      responderUsername: thirdUser, senderUsername: credUser, actionType: 'CONFIRM', transactionId: debtCTId, amount: 60, currency: 'USD',
+    });
+
+    // Debtor sends settlement request first
+    const settleReq = await request(app)
+      .post('/api/transactions/create-online')
+      .set('Authorization', `Bearer ${tokD}`)
+      .set('x-bypass-cooldown', 'true')
+      .send({
+        senderUserId: uidD,
+        senderUsername: debUser,
+        senderName: 'Seq Deb',
+        targetUsername: credUser,
+        transaction: {
+          id: `tx-settle-first-${uniq}`,
+          debtTransactionId: debtCDId,
+          subType: 'SETTLEMENT',
+          signedAmount: -80,
+          originalAmount: 80,
+          originalCurrency: 'USD',
+          mode: 'ONLINE',
+          status: 'PENDING_APPROVAL',
+          date: new Date().toISOString(),
+        },
+      });
+    expect(settleReq.status).toBe(200);
+
+    await new Promise((r) => setTimeout(r, 50));
+
+    // Creditor attempts direct partial-repayment <1s later -> MUST reject with 409 Conflict
+    const directPayBlocked = await request(app)
+      .post('/api/transactions/partial-repayment')
+      .set('Authorization', `Bearer ${tokC}`)
+      .send({
+        debtTransactionId: debtCDId,
+        payerUsername: debUser,
+        recipientUsername: credUser,
+        paymentAmount: 80,
+        currency: 'USD',
+      });
+    expect(directPayBlocked.status).toBe(409);
+    expect(directPayBlocked.body.conflict).toBe(true);
+    expect(directPayBlocked.body.pendingSettlementConflict).toBe(true);
+
+    // Creditor attempts settle-multi-debt <1s later -> MUST also reject with 409 Conflict
+    const multiPayBlocked = await request(app)
+      .post('/api/transactions/settle-multi-debt')
+      .set('Authorization', `Bearer ${tokC}`)
+      .send({
+        payerUsername: debUser,
+        recipientUsername: credUser,
+        paymentAmount: 80,
+        currency: 'USD',
+        debtTransactionIds: [debtCDId],
+      });
+    expect(multiPayBlocked.status).toBe(409);
+    expect(multiPayBlocked.body.conflict).toBe(true);
+    expect(multiPayBlocked.body.pendingSettlementConflict).toBe(true);
+
+    // Unrelated thirdUser debt with Cred is STILL settleable without any lock interference
+    const thirdPayOk = await request(app)
+      .post('/api/transactions/partial-repayment')
+      .set('Authorization', `Bearer ${tokC}`)
+      .send({
+        debtTransactionId: debtCTId,
+        payerUsername: thirdUser,
+        recipientUsername: credUser,
+        paymentAmount: 60,
+        currency: 'USD',
+      });
+    expect(thirdPayOk.status).toBe(200);
+    expect(thirdPayOk.body.isSettled).toBe(true);
+  });
+
+  it('12. Simultaneous Promise.all race between partial-repayment and create-online settlement request allows only ONE winner', async () => {
+    const uniq = `${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+    const credUser = `sim_c_${uniq}`;
+    const debUser = `sim_d_${uniq}`;
+
+    const regC = await request(app).post('/api/auth/register-init').set('x-fairshare-test', 'true').send({
+      name: 'Sim Cred', username: credUser, email: `${credUser}@example.com`, password: 'Password123!',
+    });
+    const regD = await request(app).post('/api/auth/register-init').set('x-fairshare-test', 'true').send({
+      name: 'Sim Deb', username: debUser, email: `${debUser}@example.com`, password: 'Password123!',
+    });
+    const tokC = regC.body.token as string;
+    const tokD = regD.body.token as string;
+    const uidC = regC.body.user.id as string;
+    const uidD = regD.body.user.id as string;
+
+    for (const [uid, em, tok] of [
+      [uidC, `${credUser}@example.com`, tokC],
+      [uidD, `${debUser}@example.com`, tokD],
+    ]) {
+      const otpRes = await request(app).post('/api/auth/send-verification-otp').set('Authorization', `Bearer ${tok}`).send({ email: em, userId: uid });
+      await request(app).post('/api/auth/confirm-verify-email-otp').set('Authorization', `Bearer ${tok}`).send({ userId: uid, email: em, otp: otpRes.body.code });
+      await request(app).post('/api/test/seed-wallet-cash').set('Authorization', `Bearer ${tok}`).send({ userId: uid, walletCash: 500, currency: 'USD', walletCurrency: 'USD', mode: 'ONLINE' });
+    }
+
+    const fr = await request(app).post('/api/friends/send-request').set('Authorization', `Bearer ${tokC}`).send({ senderUserId: uidC, senderUsername: credUser, targetUsername: debUser });
+    await request(app).post('/api/friends/respond').set('Authorization', `Bearer ${tokD}`).send({ requestId: fr.body.request.id, username: debUser, action: 'ACCEPT' });
+
+    const debtId = `tx_sim_debt_${uniq}`;
+    await request(app).post('/api/transactions/create-online').set('Authorization', `Bearer ${tokC}`).set('x-bypass-cooldown', 'true').send({
+      senderUserId: uidC, senderUsername: credUser, senderName: 'Sim Cred', targetUsername: debUser,
+      transaction: { id: debtId, contactName: `@${debUser}`, signedAmount: -100, originalAmount: 100, originalCurrency: 'USD', mode: 'ONLINE', status: 'PENDING_APPROVAL', category: 'Loan', flowType: 'YOU_PAID_THEM', date: new Date().toISOString() },
+    });
+    await request(app).post('/api/transactions/respond-online').set('Authorization', `Bearer ${tokD}`).send({
+      responderUsername: debUser, senderUsername: credUser, actionType: 'CONFIRM', transactionId: debtId, amount: 100, currency: 'USD',
+    });
+
+    const [payRes, reqRes] = await Promise.all([
+      request(app)
+        .post('/api/transactions/partial-repayment')
+        .set('Authorization', `Bearer ${tokC}`)
+        .send({
+          debtTransactionId: debtId,
+          payerUsername: debUser,
+          recipientUsername: credUser,
+          paymentAmount: 100,
+          currency: 'USD',
+        }),
+      request(app)
+        .post('/api/transactions/create-online')
+        .set('Authorization', `Bearer ${tokD}`)
+        .set('x-bypass-cooldown', 'true')
+        .send({
+          senderUserId: uidD,
+          senderUsername: debUser,
+          senderName: 'Sim Deb',
+          targetUsername: credUser,
+          transaction: {
+            id: `tx-settle-sim-${uniq}`,
+            debtTransactionId: debtId,
+            subType: 'SETTLEMENT',
+            signedAmount: -100,
+            originalAmount: 100,
+            originalCurrency: 'USD',
+            mode: 'ONLINE',
+            status: 'PENDING_APPROVAL',
+            date: new Date().toISOString(),
+          },
+        }),
+    ]);
+
+    const okCount = [payRes.status, reqRes.status].filter((s) => s === 200).length;
+    const rejCount = [payRes.status, reqRes.status].filter((s) => s === 400 || s === 409).length;
+    expect(okCount).toBe(1);
+    expect(rejCount).toBe(1);
+
+    const restoreC = await request(app).post('/api/sync/restore').set('Authorization', `Bearer ${tokC}`).send({ userId: uidC, mode: 'ONLINE' });
+    const restoreD = await request(app).post('/api/sync/restore').set('Authorization', `Bearer ${tokD}`).send({ userId: uidD, mode: 'ONLINE' });
+    const debtInC = (restoreC.body.transactions || []).find((t: any) => t.id === debtId || t.originalTxId === debtId);
+    if (payRes.status === 200) {
+      expect([400, 409]).toContain(reqRes.status);
+      expect(restoreC.body.walletCash).toBe(500);
+      expect(restoreD.body.walletCash).toBe(500);
+      expect(debtInC?.settled).toBe(true);
+    } else {
+      expect(reqRes.status).toBe(200);
+      expect(payRes.status).toBe(409);
+      expect(restoreC.body.walletCash).toBe(400);
+      expect(restoreD.body.walletCash).toBe(600);
+      expect(debtInC?.settled).toBeFalsy();
+    }
+  });
 });
+
