@@ -6212,6 +6212,7 @@ export default function App() {
           );
         } finally {
           removeInFlightTxAliases(delTrackingAliases);
+          flushDeferredAutoBackupIfIdle(delDebtMutEpoch);
         }
         return deleteResult;
       } else {
@@ -6384,6 +6385,7 @@ export default function App() {
         );
       } finally {
         removeInFlightTxAliases(delTrackingAliases);
+        flushDeferredAutoBackupIfIdle(delCfMutEpoch);
       }
       return directCfResult;
     } else {
@@ -9255,6 +9257,7 @@ export default function App() {
         showToast(contactDelErrMsg);
       };
 
+      const contactDelMutEpoch = activeAccountEpochRef.current;
       const contactDelTxAliases = Array.from(new Set(txIdsToDelete));
       addInFlightTxAliases(contactDelTxAliases);
       try {
@@ -9285,6 +9288,7 @@ export default function App() {
             onRollback: (err, succeededIds, latestCash) =>
               handlePartialOrFailedContactDelete(err, succeededIds, latestCash),
             onComplete: (_succeededIds, serverResolvedCash) => {
+              removeInFlightTxAliases(contactDelTxAliases);
               const { finalCash, finalSettings } = commitContactDeleteLocally(serverResolvedCash);
               syncCurrentLedger(
                 updatedContacts,
@@ -9320,6 +9324,7 @@ export default function App() {
         };
       } finally {
         removeInFlightTxAliases(contactDelTxAliases);
+        flushDeferredAutoBackupIfIdle(contactDelMutEpoch);
       }
     } else {
       const { finalCash, finalSettings } = commitContactDeleteLocally();

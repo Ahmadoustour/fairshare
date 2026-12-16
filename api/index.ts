@@ -26134,6 +26134,10 @@ app.post(['/api/transactions/create-online', '/transactions/create-online'], asy
         serverPrepaidRefunded: _strippedPrepaidRef,
         ...safeTxForMirror
       } = transaction;
+      const isCreateUndatedCf = Boolean(
+        !(typeof transaction.dueDate === 'string' && transaction.dueDate.trim().length > 0) &&
+        (Boolean(transaction.isRequestCashflow) || (Boolean(transaction.isDirectCashflow) && !transaction.isDirectDebt) || getServerCashflowKind(transaction) !== null)
+      );
       const mirroredTx = {
         ...safeTxForMirror,
         ...serverPrepaidMeta,
@@ -26146,6 +26150,7 @@ app.post(['/api/transactions/create-online', '/transactions/create-online'], asy
         ...(sender?.id ? { senderUserId: sender.id } : {}),
         ...(targetUser?.id ? { targetUserId: targetUser.id } : {}),
         signedAmount: -transaction.signedAmount,
+        ...(!isNewSettlementReq && !isCreateUndatedCf ? { remainingAmount: normalizedOrig } : {}),
         flowType:
           transaction.flowType === 'INCOME'
             ? 'EXPENSE'
@@ -26328,9 +26333,14 @@ app.post(['/api/transactions/create-online', '/transactions/create-online'], asy
       ...safeSenderTxBase
     } = transaction;
     const senderNowIso = new Date().toISOString();
+    const isCreateSenderUndatedCf = Boolean(
+      !(typeof transaction.dueDate === 'string' && transaction.dueDate.trim().length > 0) &&
+      (Boolean(transaction.isRequestCashflow) || (Boolean(transaction.isDirectCashflow) && !transaction.isDirectDebt) || getServerCashflowKind(transaction) !== null)
+    );
     const sanitizedSenderTx = {
       ...safeSenderTxBase,
       ...serverPrepaidMeta,
+      ...(!isNewSettlementReq && !isCreateSenderUndatedCf ? { remainingAmount: normalizedOrig } : {}),
       ...(isNewSettlementReq && settleLinkedIdsForMirror.length > 0
         ? {
             settledDebtIds: Array.from(
@@ -30401,6 +30411,11 @@ app.post('/api/transactions/edit-pending', async (req, res) => {
               tx.settlementRateType = parsedEditSettlementRateType;
             }
             stampServerFixedRateSnapshot(tx);
+            const effectivePendEditDueDate = newDueDate !== undefined ? (newDueDate || undefined) : tx.dueDate;
+            const isPendEditUndatedCf = Boolean(
+              !(typeof effectivePendEditDueDate === 'string' && effectivePendEditDueDate.trim().length > 0) &&
+              (Boolean(tx.isRequestCashflow) || (Boolean(tx.isDirectCashflow) && !tx.isDirectDebt) || getServerCashflowKind(tx) !== null)
+            );
             if (newAmount !== undefined) {
               const numAmt = roundServerCurrency(Number(newAmount), targetCurr);
               const rate = getEffectiveServerTxRateFromUSD(tx, targetCurr);
@@ -30412,7 +30427,9 @@ app.post('/api/transactions/edit-pending', async (req, res) => {
               const isNegative = (tx.signedAmount || 0) < 0;
               tx.originalAmount = numAmt;
               tx.signedAmount = isNegative ? -Math.abs(baseUsd) : Math.abs(baseUsd);
-              if (tx.remainingAmount !== undefined) {
+              if (isPendEditUndatedCf) {
+                delete tx.remainingAmount;
+              } else if (tx.remainingAmount !== undefined || !isTargetSettlement) {
                 tx.remainingAmount = numAmt;
               }
             } else if ((newCurrency || currency || targetCurrency) && tx.originalAmount !== undefined) {
@@ -30437,7 +30454,14 @@ app.post('/api/transactions/edit-pending', async (req, res) => {
                 tx.note = sanitizedNewNote || undefined;
               }
             }
-            if (newDueDate !== undefined) tx.dueDate = newDueDate || undefined;
+            if (newDueDate !== undefined) {
+              tx.dueDate = newDueDate || undefined;
+              if (isPendEditUndatedCf) {
+                delete tx.remainingAmount;
+              } else if (!isTargetSettlement && tx.remainingAmount === undefined && tx.originalAmount !== undefined) {
+                tx.remainingAmount = roundServerCurrency(Number(tx.originalAmount), targetCurr);
+              }
+            }
             if (Array.isArray(newReasons) && newReasons.length > 0) {
               tx.reasons = newReasons.slice(0, 12).map((r: any) => sanitizeSafeText(String(r))).filter(Boolean);
               tx.category = tx.reasons[0];

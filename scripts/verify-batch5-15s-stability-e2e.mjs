@@ -4383,23 +4383,29 @@ async function main() {
               assert(qCardTxt.includes('45') && qCardTxt.includes('80'), `U11 [round ${round}]: Alice DOM QueueDir shows 80/45 (got: ${qCardTxt})`);
 
               const repSig = (tx) => JSON.stringify((tx?.repaymentHistory || []).map((r) => [r.repaymentId || '', round2(Number(r.amount || 0))]));
+              const isNonSettleU11 = (t, tid) =>
+                (t.id === tid || t.originalTxId === tid) &&
+                t.subType !== 'SETTLEMENT' &&
+                t.subType !== 'FULL_SETTLEMENT' &&
+                !String(t.id || '').startsWith('tx-settle-') &&
+                !t.debtTransactionId;
               for (let idx = 0; idx < 2; idx++) {
-                const txA = s.body.transactions.find((t) => (t.id === peerTxIds[idx] || t.originalTxId === peerTxIds[idx]) && t.subType !== 'SETTLEMENT');
-                const txB = sb.body.transactions.find((t) => (t.id === peerTxIds[idx] || t.originalTxId === peerTxIds[idx]) && t.subType !== 'SETTLEMENT');
-                const vTxA = vA.txDetails.find((t) => (t.id === peerTxIds[idx] || t.originalTxId === peerTxIds[idx]) && t.subType !== 'SETTLEMENT');
-                const vTxB = vB.txDetails.find((t) => (t.id === peerTxIds[idx] || t.originalTxId === peerTxIds[idx]) && t.subType !== 'SETTLEMENT');
-                const vTxL = vBLive.txDetails.find((t) => (t.id === peerTxIds[idx] || t.originalTxId === peerTxIds[idx]) && t.subType !== 'SETTLEMENT');
+                const txA = s.body.transactions.find((t) => isNonSettleU11(t, peerTxIds[idx]));
+                const txB = sb.body.transactions.find((t) => isNonSettleU11(t, peerTxIds[idx]));
+                const vTxA = vA.txDetails.find((t) => isNonSettleU11(t, peerTxIds[idx]));
+                const vTxB = vB.txDetails.find((t) => isNonSettleU11(t, peerTxIds[idx]));
+                const vTxL = vBLive.txDetails.find((t) => isNonSettleU11(t, peerTxIds[idx]));
                 assert(txA?.settled === true && txB?.settled === true && vTxA?.settled === true && vTxB?.settled === true && vTxL?.settled === true, `U11 [round ${round}]: ${peerNotes[idx]} settled across Server & all 3 Vaults`);
                 assert((txA?.repaymentHistory || []).length === 2 && repSig(txA) === repSig(txB) && repSig(txA) === repSig(vTxA) && repSig(txA) === repSig(vTxB) && repSig(txA) === repSig(vTxL), `U11 [round ${round}]: ${peerNotes[idx]} repaymentHistory parity across Server & Vaults`);
               }
               for (let idx = 2; idx <= 4; idx++) {
                 const unNote = peerNotes[idx];
                 const unTid = peerTxIds[idx];
-                const txA = s.body.transactions.find((t) => (t.id === unTid || t.originalTxId === unTid) && t.subType !== 'SETTLEMENT');
-                const txB = sb.body.transactions.find((t) => (t.id === unTid || t.originalTxId === unTid) && t.subType !== 'SETTLEMENT');
-                const vTxA = vA.txDetails.find((t) => (t.id === unTid || t.originalTxId === unTid) && t.subType !== 'SETTLEMENT');
-                const vTxB = vB.txDetails.find((t) => (t.id === unTid || t.originalTxId === unTid) && t.subType !== 'SETTLEMENT');
-                const vTxL = vBLive.txDetails.find((t) => (t.id === unTid || t.originalTxId === unTid) && t.subType !== 'SETTLEMENT');
+                const txA = s.body.transactions.find((t) => isNonSettleU11(t, unTid));
+                const txB = sb.body.transactions.find((t) => isNonSettleU11(t, unTid));
+                const vTxA = vA.txDetails.find((t) => isNonSettleU11(t, unTid));
+                const vTxB = vB.txDetails.find((t) => isNonSettleU11(t, unTid));
+                const vTxL = vBLive.txDetails.find((t) => isNonSettleU11(t, unTid));
                 assert(!txA?.settled && Math.abs(Number(txA?.remainingAmount) - 30) <= 0.01 && !txA?.pendingSettlement, `U11 [round ${round}] Alice: rejected/cancelled claim did not alter ${unNote}`);
                 assert(!txB?.settled && Math.abs(Number(txB?.remainingAmount) - 30) <= 0.01 && !txB?.pendingSettlement, `U11 [round ${round}] Bob: rejected/cancelled claim did not alter ${unNote}`);
                 assert(Math.abs(Number(vTxA?.remainingAmount) - 30) <= 0.01 && Math.abs(Number(vTxB?.remainingAmount) - 30) <= 0.01 && Math.abs(Number(vTxL?.remainingAmount) - 30) <= 0.01, `U11 [round ${round}] Vaults: ${unNote} stayed 30`);
@@ -7088,7 +7094,21 @@ async function main() {
               }
               assert(sA.body.transactions.find((t) => t.note === bilDatedExpNote)?.settled === true, `U19 [round ${round}]: dated EXPENSE_REQ settled`);
               assert(sA.body.transactions.find((t) => t.note === bilDatedIncNote)?.settled === true, `U19 [round ${round}]: dated INCOME_REQ collected`);
-              assert(Math.abs(Number(sC.body.transactions.find((t) => t.id === chDebtId || t.originalTxId === chDebtId)?.remainingAmount) - 50) <= 0.01, `U19 [round ${round}]: Charlie 50 USD debt untouched by blocked claims`);
+              assert(
+                Math.abs(
+                  Number(
+                    sC.body.transactions.find(
+                      (t) =>
+                        (t.id === chDebtId || t.originalTxId === chDebtId) &&
+                        t.subType !== 'SETTLEMENT' &&
+                        t.subType !== 'FULL_SETTLEMENT' &&
+                        !String(t.id || '').startsWith('tx-settle-') &&
+                        !t.debtTransactionId
+                    )?.remainingAmount
+                  ) - 50
+                ) <= 0.01,
+                `U19 [round ${round}]: Charlie 50 USD debt untouched by blocked claims`
+              );
             }, 'U19: Creditor direct settle + bilateral FIFO + cross-currency FX (claim & direct) + LBP zero-dec + dated bilateral + guards stable across 15s', {
               auth: alice,
               requiredTxIds: [...dIds, fxFixId, fxFltId, dirFxFixId, dirFxFltId, mfUsdId, mfEurId, lbpId, chDebtId],

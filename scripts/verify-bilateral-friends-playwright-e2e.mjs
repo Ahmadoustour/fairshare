@@ -409,6 +409,24 @@ async function confirmVerificationModal(page, actionType = 'CONFIRM') {
   await triggerAndWaitApi(page, '/api/transactions/respond-online', () => modal.getByRole('button', { name: btnName }).click());
 }
 
+async function confirmCancelTransactionModal(page, openTriggerBtn, opts = {}) {
+  await openTriggerBtn.click();
+  const modal = page.locator('div[role="dialog"]').last();
+  await modal.waitFor({ state: 'visible', timeout: 8000 });
+  const checkbox = modal.locator('input[type="checkbox"]').first();
+  if ((await checkbox.count()) > 0 && !(await checkbox.isChecked())) {
+    await checkbox.check();
+  }
+  const resp = await triggerAndWaitApi(
+    page,
+    '/api/transactions/respond-online',
+    () => modal.getByRole('button', { name: 'إلغاء المعاملة' }).first().click(),
+    opts
+  );
+  await modal.waitFor({ state: 'hidden', timeout: 8000 }).catch(() => {});
+  return resp;
+}
+
 async function getDisplayedHeaderBalances(page) {
   const walletCard = page.locator('header div.rounded-2xl', { hasText: 'محفظتك' }).first();
   if (!(await walletCard.isVisible().catch(() => false))) {
@@ -850,14 +868,14 @@ async function runPlaywrightBilateralFriendsSuite() {
       for (const cs of ownCancSpecs) {
         const cancBanner = ownPage.locator('main div.rounded-2xl', { hasText: cs.note }).first();
         await cancBanner.waitFor({ state: 'visible', timeout: 8000 });
-        await triggerAndWaitApi(ownPage, '/api/transactions/respond-online', () => cancBanner.getByRole('button', { name: 'إلغاء الطلب' }).click());
+        await confirmCancelTransactionModal(ownPage, cancBanner.getByRole('button', { name: 'إلغاء الطلب' }));
         await ownPage.waitForTimeout(100);
       }
       await clickDesktopTab(f1Page, /سجل المعاملات/);
       for (const cs of f1CancSpecs) {
         const cancBanner = f1Page.locator('main div.rounded-2xl', { hasText: cs.note }).first();
         await cancBanner.waitFor({ state: 'visible', timeout: 8000 });
-        await triggerAndWaitApi(f1Page, '/api/transactions/respond-online', () => cancBanner.getByRole('button', { name: 'إلغاء الطلب' }).click());
+        await confirmCancelTransactionModal(f1Page, cancBanner.getByRole('button', { name: 'إلغاء الطلب' }));
         await f1Page.waitForTimeout(100);
       }
 
@@ -1354,7 +1372,7 @@ async function runPlaywrightBilateralFriendsSuite() {
       await triggerAndWaitApi(f1Page, '/api/transactions/create-online', () => f1SettleModal.getByRole('button', { name: 'طلب تأكيد السداد' }).click());
       const f1SettleOutBanner = f1Page.locator('main div.rounded-2xl', { has: f1Page.getByRole('button', { name: 'إلغاء الطلب' }) }).first();
       await f1SettleOutBanner.waitFor({ state: 'visible', timeout: 8000 });
-      await triggerAndWaitApi(f1Page, '/api/transactions/respond-online', () => f1SettleOutBanner.getByRole('button', { name: 'إلغاء الطلب' }).click());
+      await confirmCancelTransactionModal(f1Page, f1SettleOutBanner.getByRole('button', { name: 'إلغاء الطلب' }));
 
       // 4b. Debtor F1 sends confirmed partial settlement claim (40 USD) on mainDebtNote (100 -> 60) via UI
       const f1SettleCard = await ensureFeedCardExpanded(f1Page, mainDebtNote);

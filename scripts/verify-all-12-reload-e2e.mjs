@@ -297,6 +297,24 @@ async function triggerAndWaitApi(page, urlPart, triggerFn, opts = {}) {
   return respPromise;
 }
 
+async function confirmCancelTransactionModal(page, openTriggerBtn, opts = {}) {
+  await openTriggerBtn.click();
+  const modal = page.locator('div[role="dialog"]').last();
+  await modal.waitFor({ state: 'visible', timeout: 8000 });
+  const checkbox = modal.locator('input[type="checkbox"]').first();
+  if ((await checkbox.count()) > 0 && !(await checkbox.isChecked())) {
+    await checkbox.check();
+  }
+  const resp = await triggerAndWaitApi(
+    page,
+    '/api/transactions/respond-online',
+    () => modal.getByRole('button', { name: 'إلغاء المعاملة' }).first().click(),
+    opts
+  );
+  await modal.waitFor({ state: 'hidden', timeout: 8000 }).catch(() => {});
+  return resp;
+}
+
 async function clickDesktopTab(page, nameRegex) {
   await page.locator('aside').getByRole('button', { name: nameRegex }).first().click();
 }
@@ -890,9 +908,7 @@ async function main() {
           await clickDesktopTab(page, /سجل المعاملات/);
           const banner = page.locator('main div.rounded-2xl', { hasText: 'S2a_Cancel_Pending' }).first();
           await banner.waitFor({ state: 'visible', timeout: 10000 });
-          await triggerAndWaitApi(page, '/api/transactions/respond-online', () =>
-            banner.getByRole('button', { name: /إلغاء الطلب/ }).first().click()
-          );
+          await confirmCancelTransactionModal(page, banner.getByRole('button', { name: /إلغاء الطلب/ }).first());
 
           // Rule 3 check: Cancelled/Rejected mutual tx permits immediate 200 deletion & stays absent on both parties
           const pre2aAlice = await restoreLedger(alice);
@@ -967,8 +983,9 @@ async function main() {
           );
           await clickDesktopTab(bobPage, /سجل المعاملات/);
           await bobPage.locator('main div.rounded-2xl').getByRole('button', { name: /إلغاء الطلب/ }).first().waitFor({ state: 'visible', timeout: 8000 });
-          await triggerAndWaitApi(bobPage, '/api/transactions/respond-online', () =>
-            bobPage.locator('main div.rounded-2xl').getByRole('button', { name: /إلغاء الطلب/ }).first().click()
+          await confirmCancelTransactionModal(
+            bobPage,
+            bobPage.locator('main div.rounded-2xl').getByRole('button', { name: /إلغاء الطلب/ }).first()
           );
 
           await verifyMultiReload15s(bobPage, async (round) => {
@@ -1112,10 +1129,9 @@ async function main() {
           await clickDesktopTab(alicePage, /سجل المعاملات/);
           const pendingRaceCard = alicePage.locator(`#tx-${raceTx.id}`);
           await pendingRaceCard.waitFor({ state: 'visible', timeout: 10000 });
-          const raceCancelRes = await triggerAndWaitApi(
+          const raceCancelRes = await confirmCancelTransactionModal(
             alicePage,
-            '/api/transactions/respond-online',
-            () => pendingRaceCard.getByRole('button', { name: /إلغاء الطلب/ }).click(),
+            pendingRaceCard.getByRole('button', { name: /إلغاء الطلب/ }),
             { anyStatus: true }
           );
           assert(raceCancelRes.status() === 409, `S2d-2: Expected 409 Conflict when withdrawing already accepted tx, got ${raceCancelRes.status()}`);
@@ -2741,7 +2757,7 @@ async function main() {
           for (const sp of bobCancSpecs) {
             const cancBanner = bobPage.locator('main div.rounded-2xl', { hasText: sp.note }).first();
             await cancBanner.waitFor({ state: 'visible', timeout: 8000 });
-            await triggerAndWaitApi(bobPage, '/api/transactions/respond-online', () => cancBanner.getByRole('button', { name: 'إلغاء الطلب' }).click());
+            await confirmCancelTransactionModal(bobPage, cancBanner.getByRole('button', { name: 'إلغاء الطلب' }));
             await bobPage.waitForTimeout(100);
           }
           for (const sp of bobCancSpecs) {

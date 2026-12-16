@@ -1435,7 +1435,7 @@ async function main() {
       !backupStr.includes(eurHistoryTxId),
       'Downloaded safe pre-delete JSON backup leaks ZERO internal IDs'
     );
-    await alicePage.getByRole('button', { name: 'إلغاء', exact: true }).click();
+    await alicePage.getByRole('button', { name: 'إغلاق', exact: true }).click();
 
     // Settle the 40 EUR debt via TWO partial repayments (25 + 15 EUR) AND remove datedObligId
     const eurPay1 = await apiReq('/api/transactions/partial-repayment', 'POST', {
