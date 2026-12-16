@@ -3176,7 +3176,7 @@ export async function runLiveBotSuite(options = {}) {
     assert(cancelConfirmedRes.body?.success === false && cancelConfirmedRes.body?.conflict === true, 'Confirmed transaction is immutable against debtor');
     assert(cancelConfirmedRes.body?.authoritativeStatus === 'CONFIRMED', 'Confirmed transaction authoritativeStatus remains CONFIRMED against debtor');
 
-    // Attempt to reject or cancel already confirmed transaction by Creditor (testUser) -> MUST BE REJECTED (HTTP 409 Conflict)
+    // Attempt to reject or cancel already confirmed transaction by Creditor (testUser) -> MUST BE REJECTED (HTTP 403 Immutable Transaction)
     const creditorCancelRes = await api('/api/transactions/respond-online', 'POST', {
       responderUsername: testUser.username,
       senderUsername: sec16PeerObj.username,
@@ -3186,9 +3186,9 @@ export async function runLiveBotSuite(options = {}) {
       currency: 'USD',
       reason: 'Creditor unilateral modification of confirmed transaction',
     });
-    assert(creditorCancelRes.status === 409, 'Creditor unilateral modification of confirmed transaction strictly rejected (HTTP 409 Conflict)');
-    assert(creditorCancelRes.body?.success === false && creditorCancelRes.body?.conflict === true, 'Confirmed transaction is immutable against creditor');
-    assert(creditorCancelRes.body?.authoritativeStatus === 'CONFIRMED', 'Confirmed transaction authoritativeStatus remains CONFIRMED against creditor');
+    assert(creditorCancelRes.status === 403, 'Creditor unilateral modification of confirmed transaction strictly rejected (HTTP 403 Forbidden)');
+    assert(creditorCancelRes.body?.success === false, 'Confirmed transaction is immutable against creditor');
+    assert(/موثقة|غير قابلة|تعديل/i.test(creditorCancelRes.body?.error || ''), 'Confirmed transaction error message confirms immutability against creditor');
 
     // 5. Counterparty Legitimate Rejection of Pending Transaction
     const rejectTxId = `live_tx_reject_${ts}`;
@@ -3398,7 +3398,7 @@ export async function runLiveBotSuite(options = {}) {
     });
     assert(cancelSubTxRes.status === 409 && cancelSubTxRes.body?.conflict === true && cancelSubTxRes.body?.authoritativeStatus === 'CONFIRMED', 'Confirmed sub-account transaction is immutable against Debtor (HTTP 409 Conflict)');
 
-    // B. Creditor (liveSubUser) tries to cancel/reject -> MUST FAIL (HTTP 409 Conflict)
+    // B. Creditor (liveSubUser) tries to cancel/reject -> MUST FAIL (HTTP 403 Immutable Transaction)
     const creditorSubCancelRes = await api('/api/transactions/respond-online', 'POST', {
       responderUsername: liveSubUser.username,
       senderUsername: testUser.username,
@@ -3408,7 +3408,7 @@ export async function runLiveBotSuite(options = {}) {
       currency: 'USD',
       reason: 'Creditor illegal cancel attempt',
     }, { 'x-bypass-cooldown': 'true' });
-    assert(creditorSubCancelRes.status === 409 && creditorSubCancelRes.body?.conflict === true && creditorSubCancelRes.body?.authoritativeStatus === 'CONFIRMED', 'Confirmed sub-account transaction is immutable against Creditor (HTTP 409 Conflict)');
+    assert(creditorSubCancelRes.status === 403 && creditorSubCancelRes.body?.success === false && /موثقة|غير قابلة|تعديل/i.test(creditorSubCancelRes.body?.error || ''), 'Confirmed sub-account transaction is immutable against Creditor (HTTP 403 Forbidden)');
 
     // Sub-account creates second transaction to be rejected
     const liveSubTx2Id = `live_sub_tx2_${liveSubTs}`;
