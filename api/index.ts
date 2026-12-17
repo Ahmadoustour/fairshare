@@ -20032,6 +20032,21 @@ app.post(['/api/sync/backup', '/sync/backup', '/api/sync-ledgers', '/sync-ledger
         }
       }
     }
+    const isTxProtectedFromDeletionInBackup = (tx: any): boolean => {
+      if (!tx) return false;
+      if (isServerImmutableHistoryTx(tx)) return true;
+      const aliases = getBackupProtectedTxAliases(tx);
+      if (aliases.length === 0) return false;
+      if (hasAnyActiveTxAlias(aliases)) return true;
+      if (!isTxProtectedFromBackupSync(tx)) return false;
+      const isCancelledOrRejected = Boolean(
+        tx.status === 'REJECTED' ||
+        tx.status === 'CANCELLED' ||
+        tx.canceledBy ||
+        tx.rejectedBy
+      );
+      return !isCancelledOrRejected;
+    };
     const immutableTxIdsForPreFilter = new Set<string>();
     const protectedTxAliasesInBackup = new Set<string>();
     for (const t of [...serverExistingTxs, ...sanitizedTransactions]) {
@@ -20039,7 +20054,7 @@ app.post(['/api/sync/backup', '/sync/backup', '/api/sync-ledgers', '/sync-ledger
         if (t?.id) immutableTxIdsForPreFilter.add(String(t.id).trim());
         if (t?.originalTxId) immutableTxIdsForPreFilter.add(String(t.originalTxId).trim());
       }
-      if (isTxProtectedFromBackupSync(t)) {
+      if (isTxProtectedFromDeletionInBackup(t)) {
         for (const a of getBackupProtectedTxAliases(t)) {
           protectedTxAliasesInBackup.add(a);
         }
@@ -20077,7 +20092,7 @@ app.post(['/api/sync/backup', '/sync/backup', '/api/sync-ledgers', '/sync-ledger
     const preMergeDeletedTxSet = new Set<string>([...rawReqDeletedTxSet, ...serverDeletedTxSet]);
     const isClientTxPreMergeDeleted = (tx: any): boolean => {
       if (!tx) return false;
-      if (isTxProtectedFromBackupSync(tx)) return false;
+      if (isTxProtectedFromDeletionInBackup(tx)) return false;
       return isTxDeletedBySetServer(tx, preMergeDeletedTxSet);
     };
     const explicitReaddedDirectIds = new Set<string>();
@@ -20925,7 +20940,7 @@ app.post(['/api/sync/backup', '/sync/backup', '/api/sync-ledgers', '/sync-ledger
 
     const immutableTxIdsSet = new Set<string>(protectedTxAliasesInBackup);
     for (const t of [...serverExistingTxs, ...mergedTransactions]) {
-      if (isServerImmutableHistoryTx(t) || isTxProtectedFromBackupSync(t)) {
+      if (isServerImmutableHistoryTx(t) || isTxProtectedFromDeletionInBackup(t)) {
         if (t?.id) immutableTxIdsSet.add(String(t.id).trim());
         if (t?.originalTxId) immutableTxIdsSet.add(String(t.originalTxId).trim());
       }

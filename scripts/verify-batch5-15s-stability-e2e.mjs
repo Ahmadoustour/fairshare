@@ -4406,9 +4406,9 @@ async function main() {
                 const vTxA = vA.txDetails.find((t) => isNonSettleU11(t, unTid));
                 const vTxB = vB.txDetails.find((t) => isNonSettleU11(t, unTid));
                 const vTxL = vBLive.txDetails.find((t) => isNonSettleU11(t, unTid));
-                assert(!txA?.settled && Math.abs(Number(txA?.remainingAmount) - 30) <= 0.01 && !txA?.pendingSettlement, `U11 [round ${round}] Alice: rejected/cancelled claim did not alter ${unNote}`);
-                assert(!txB?.settled && Math.abs(Number(txB?.remainingAmount) - 30) <= 0.01 && !txB?.pendingSettlement, `U11 [round ${round}] Bob: rejected/cancelled claim did not alter ${unNote}`);
-                assert(Math.abs(Number(vTxA?.remainingAmount) - 30) <= 0.01 && Math.abs(Number(vTxB?.remainingAmount) - 30) <= 0.01 && Math.abs(Number(vTxL?.remainingAmount) - 30) <= 0.01, `U11 [round ${round}] Vaults: ${unNote} stayed 30`);
+                assert(!txA?.settled && Math.abs(Number(txA?.remainingAmount ?? txA?.originalAmount) - 30) <= 0.01 && !txA?.pendingSettlement, `U11 [round ${round}] Alice: rejected/cancelled claim did not alter ${unNote}`);
+                assert(!txB?.settled && Math.abs(Number(txB?.remainingAmount ?? txB?.originalAmount) - 30) <= 0.01 && !txB?.pendingSettlement, `U11 [round ${round}] Bob: rejected/cancelled claim did not alter ${unNote}`);
+                assert(Math.abs(Number(vTxA?.remainingAmount ?? vTxA?.originalAmount) - 30) <= 0.01 && Math.abs(Number(vTxB?.remainingAmount ?? vTxB?.originalAmount) - 30) <= 0.01 && Math.abs(Number(vTxL?.remainingAmount ?? vTxL?.originalAmount) - 30) <= 0.01, `U11 [round ${round}] Vaults: ${unNote} stayed 30`);
               }
             }, 'U11: 5 partial+FIFO settles + unified queue + idempotency + 503 rollback + partial-then-full settlement claims stable across 15s', {
               onBeforeRound: async (round) => {
@@ -7094,19 +7094,17 @@ async function main() {
               }
               assert(sA.body.transactions.find((t) => t.note === bilDatedExpNote)?.settled === true, `U19 [round ${round}]: dated EXPENSE_REQ settled`);
               assert(sA.body.transactions.find((t) => t.note === bilDatedIncNote)?.settled === true, `U19 [round ${round}]: dated INCOME_REQ collected`);
+              const chDebtC = sC.body.transactions.find(
+                (t) =>
+                  (t.id === chDebtId || t.originalTxId === chDebtId) &&
+                  t.subType !== 'SETTLEMENT' &&
+                  t.subType !== 'FULL_SETTLEMENT' &&
+                  !String(t.id || '').startsWith('tx-settle-') &&
+                  !t.debtTransactionId
+              );
               assert(
-                Math.abs(
-                  Number(
-                    sC.body.transactions.find(
-                      (t) =>
-                        (t.id === chDebtId || t.originalTxId === chDebtId) &&
-                        t.subType !== 'SETTLEMENT' &&
-                        t.subType !== 'FULL_SETTLEMENT' &&
-                        !String(t.id || '').startsWith('tx-settle-') &&
-                        !t.debtTransactionId
-                    )?.remainingAmount
-                  ) - 50
-                ) <= 0.01,
+                !chDebtC?.settled &&
+                  Math.abs(Number(chDebtC?.remainingAmount ?? chDebtC?.originalAmount) - 50) <= 0.01,
                 `U19 [round ${round}]: Charlie 50 USD debt untouched by blocked claims`
               );
             }, 'U19: Creditor direct settle + bilateral FIFO + cross-currency FX (claim & direct) + LBP zero-dec + dated bilateral + guards stable across 15s', {

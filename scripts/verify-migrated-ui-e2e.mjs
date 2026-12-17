@@ -578,7 +578,7 @@ async function runSuite() {
         await page.getByText('رصيد المحفظة غير كافٍ لإتمام السداد').first().waitFor({ state: 'visible', timeout: 5000 });
         const blockedBtn = page.getByRole('button', { name: /رصيد المحفظة غير كافٍ للسداد/ });
         assert(await blockedBtn.isDisabled(), 'M1: Confirm settlement button is strictly DISABLED when wallet cash ($20) < debt ($100)');
-        await page.getByRole('button', { name: 'إلغاء' }).click();
+        await page.getByRole('button', { name: 'إغلاق', exact: true }).click();
 
         // Add +$100 income via QuickInput -> wallet cash becomes $120 >= $100
         await openDesktopQuickInput(page);
@@ -638,7 +638,7 @@ async function runSuite() {
         const dupErrEl = page.getByText(/موجودة بالفعل مسبقاً/).first();
         await dupErrEl.waitFor({ state: 'visible', timeout: 4000 });
         assert(await dupErrEl.isVisible(), 'M2: Duplicate contact name (even with surrounding whitespace) rejected cleanly in AddContactModal');
-        await page.locator('form').last().getByRole('button', { name: 'إلغاء' }).click();
+        await page.locator('form').last().getByRole('button', { name: 'إغلاق', exact: true }).click();
 
         // Add unique contact 'محمد علي'
         await page.locator('button[title="إضافة جهة اتصال"]').first().click();
