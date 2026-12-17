@@ -1425,6 +1425,12 @@ async function runSuite() {
         await triggerAndWaitApi(alicePage, '/api/transactions/partial-repayment', () =>
           reduceForm.getByRole('button', { name: 'تأكيد تخفيض الدين' }).click()
         );
+        await reduceForm.waitFor({ state: 'detached', timeout: 8000 }).catch(() => {});
+        await aliceCard
+          .getByText(/175|١٧٥/)
+          .first()
+          .waitFor({ state: 'visible', timeout: 8000 })
+          .catch(() => {});
 
         const updatedCardText = await aliceCard.textContent();
         assert(Boolean(updatedCardText?.includes('175') || updatedCardText?.includes('١٧٥')), `M7: Creditor unilateral waiver reduced remaining debt strictly to 175 without debtor approval (card: ${String(updatedCardText).slice(0, 120)})`);
