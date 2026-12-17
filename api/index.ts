@@ -26134,10 +26134,6 @@ app.post(['/api/transactions/create-online', '/transactions/create-online'], asy
         serverPrepaidRefunded: _strippedPrepaidRef,
         ...safeTxForMirror
       } = transaction;
-      const isCreateUndatedCf = Boolean(
-        !(typeof transaction.dueDate === 'string' && transaction.dueDate.trim().length > 0) &&
-        (Boolean(transaction.isRequestCashflow) || (Boolean(transaction.isDirectCashflow) && !transaction.isDirectDebt) || getServerCashflowKind(transaction) !== null)
-      );
       const mirroredTx = {
         ...safeTxForMirror,
         ...serverPrepaidMeta,
@@ -26150,7 +26146,6 @@ app.post(['/api/transactions/create-online', '/transactions/create-online'], asy
         ...(sender?.id ? { senderUserId: sender.id } : {}),
         ...(targetUser?.id ? { targetUserId: targetUser.id } : {}),
         signedAmount: -transaction.signedAmount,
-        ...(!isNewSettlementReq && !isCreateUndatedCf ? { remainingAmount: normalizedOrig } : {}),
         flowType:
           transaction.flowType === 'INCOME'
             ? 'EXPENSE'
@@ -26333,14 +26328,9 @@ app.post(['/api/transactions/create-online', '/transactions/create-online'], asy
       ...safeSenderTxBase
     } = transaction;
     const senderNowIso = new Date().toISOString();
-    const isCreateSenderUndatedCf = Boolean(
-      !(typeof transaction.dueDate === 'string' && transaction.dueDate.trim().length > 0) &&
-      (Boolean(transaction.isRequestCashflow) || (Boolean(transaction.isDirectCashflow) && !transaction.isDirectDebt) || getServerCashflowKind(transaction) !== null)
-    );
     const sanitizedSenderTx = {
       ...safeSenderTxBase,
       ...serverPrepaidMeta,
-      ...(!isNewSettlementReq && !isCreateSenderUndatedCf ? { remainingAmount: normalizedOrig } : {}),
       ...(isNewSettlementReq && settleLinkedIdsForMirror.length > 0
         ? {
             settledDebtIds: Array.from(
