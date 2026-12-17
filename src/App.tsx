@@ -377,6 +377,8 @@ export default function App() {
     pendingCount: number;
   } | null>(null);
   const isFlushingOfflineDirectRef = useRef<boolean>(false);
+  const pendingDirectStepUpModalRef = useRef<boolean>(false);
+  const pendingDirectStepUpTokenRef = useRef<string | null>(null);
   const flushOfflineDirectOutboxRef = useRef<(stepUpToken?: string) => Promise<void>>(async () => {});
 
   // Notifications and Debt Action Modal states
@@ -516,6 +518,22 @@ export default function App() {
     }
   };
 
+  const flushDeferredAutoBackupIfIdle = (mutEpoch: number) => {
+    if (mutEpoch !== activeAccountEpochRef.current) return;
+    if (getTotalPendingTxQueueCount() !== 0 || inFlightVerifyTxIdsRef.current.size > 0 || isFlushingOfflineDirectRef.current) return;
+    const deferred = deferredAutoBackupRef.current;
+    if (!deferred) return;
+    deferredAutoBackupRef.current = null;
+    syncCurrentLedgerRef.current(
+      contactsRef.current || deferred.contacts,
+      transactionsRef.current || deferred.transactions,
+      typeof currentWalletCashRef.current === 'number' ? currentWalletCashRef.current : deferred.cash,
+      settingsRef.current || deferred.settings,
+      deferred.deletedTransactionIds,
+      deferred.deletedContactIds
+    );
+  };
+
   const addInFlightTxAliases = (aliases: Iterable<string>) => {
     const list = Array.from(new Set(Array.from(aliases).filter(Boolean)));
     if (list.length === 0) return;
@@ -528,6 +546,7 @@ export default function App() {
     if (removeSet.size === 0) return;
     for (const a of removeSet) inFlightVerifyTxIdsRef.current.delete(a);
     setInFlightTxIds((prev) => prev.filter((id) => !removeSet.has(id)));
+    flushDeferredAutoBackupIfIdle(activeAccountEpochRef.current);
   };
 
   const addInFlightTxAction = (aliases: Iterable<string>, actionKey: string) => {
@@ -554,22 +573,6 @@ export default function App() {
       }
       return changed ? next : prev;
     });
-  };
-
-  const flushDeferredAutoBackupIfIdle = (mutEpoch: number) => {
-    if (mutEpoch !== activeAccountEpochRef.current) return;
-    if (getTotalPendingTxQueueCount() !== 0 || inFlightVerifyTxIdsRef.current.size > 0 || isFlushingOfflineDirectRef.current) return;
-    const deferred = deferredAutoBackupRef.current;
-    if (!deferred) return;
-    deferredAutoBackupRef.current = null;
-    syncCurrentLedgerRef.current(
-      contactsRef.current || deferred.contacts,
-      transactionsRef.current || deferred.transactions,
-      typeof currentWalletCashRef.current === 'number' ? currentWalletCashRef.current : deferred.cash,
-      settingsRef.current || deferred.settings,
-      deferred.deletedTransactionIds,
-      deferred.deletedContactIds
-    );
   };
 
   const enqueueAccountTxMutation = <T,>(
@@ -1648,11 +1651,23 @@ export default function App() {
     if (!curAuth || !curAuth.id) return;
     if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
     if (deletedAccountIdsRef.current.has(curAuth.id) || deletingAccountIdsRef.current.has(curAuth.id)) return;
-    if (isFlushingOfflineDirectRef.current) return;
+    if (isFlushingOfflineDirectRef.current) {
+      if (stepUpTokenOverride) {
+        pendingDirectStepUpTokenRef.current = stepUpTokenOverride;
+      }
+      return;
+    }
 
     const runWithLock = async () => {
-      if (isFlushingOfflineDirectRef.current) return;
+      if (isFlushingOfflineDirectRef.current) {
+        if (stepUpTokenOverride) {
+          pendingDirectStepUpTokenRef.current = stepUpTokenOverride;
+        }
+        return;
+      }
       isFlushingOfflineDirectRef.current = true;
+      const effectiveStepUpToken = stepUpTokenOverride || pendingDirectStepUpTokenRef.current || undefined;
+      pendingDirectStepUpTokenRef.current = null;
       try {
         const queued = storageService
           .getOfflineDirectOutbox(curAuth.id)
@@ -1676,7 +1691,7 @@ export default function App() {
             username: curAuth.username,
             mode: 'ONLINE',
             lang: settingsRef.current.language,
-            ...(stepUpTokenOverride && offset === 0 ? { stepUpToken: stepUpTokenOverride } : {}),
+            ...(effectiveStepUpToken && offset === 0 ? { stepUpToken: effectiveStepUpToken } : {}),
             items: chunk.map((q) => ({
               opId: q.opId,
               accountId: q.accountId,
@@ -1698,6 +1713,10 @@ export default function App() {
             return;
           }
           if (batchRes.stepUpRequired) {
+            if (pendingDirectStepUpTokenRef.current) {
+              return;
+            }
+            pendingDirectStepUpModalRef.current = true;
             setPendingDirectStepUpModal({
               isOpen: true,
               userId: curAuth.id,
@@ -1907,7 +1926,16 @@ export default function App() {
       } finally {
         isFlushingOfflineDirectRef.current = false;
         refreshOfflineDirectOutboxCount(curAuth.id);
-        flushDeferredAutoBackupIfIdle(activeAccountEpochRef.current);
+        const queuedStepUpTok = pendingDirectStepUpTokenRef.current;
+        if (queuedStepUpTok && storageService.getOfflineDirectOutbox(curAuth.id).length > 0) {
+          pendingDirectStepUpTokenRef.current = null;
+          queueMicrotask(() => {
+            void flushOfflineDirectOutboxRef.current(queuedStepUpTok);
+          });
+        } else {
+          pendingDirectStepUpTokenRef.current = null;
+          flushDeferredAutoBackupIfIdle(activeAccountEpochRef.current);
+        }
       }
     };
 
@@ -4007,7 +4035,7 @@ export default function App() {
                 }
               }
             }
-            if (hasPendingOutboxForPoll && !isFlushingOfflineDirectRef.current) {
+            if (hasPendingOutboxForPoll && !isFlushingOfflineDirectRef.current && !pendingDirectStepUpModalRef.current) {
               void flushOfflineDirectOutboxRef.current();
             }
             const prunedPoll = pruneExpiredPendingRequests(rawMergedPollTxs);
@@ -15654,6 +15682,9 @@ export default function App() {
     activeAccountEpochRef.current += 1;
     inFlightMutationsRef.current = 0;
     mutationCooldownUntilRef.current = 0;
+    pendingDirectStepUpModalRef.current = false;
+    pendingDirectStepUpTokenRef.current = null;
+    setPendingDirectStepUpModal(null);
     const logoutAuthId = authUserRef.current?.id || authUser?.id;
     const logoutAccId = activeAccountIdRef.current || activeAccount?.id;
     flushPendingBackupsNow();
@@ -16294,10 +16325,12 @@ export default function App() {
             biometricsEnabled={Boolean(authUser?.biometricsEnabled || settings.security?.biometricsEnabled)}
             lang={lang}
             onVerified={(tok) => {
+              pendingDirectStepUpModalRef.current = false;
               setPendingDirectStepUpModal(null);
               void flushOfflineDirectOutboxRef.current(tok);
             }}
             onCancel={() => {
+              pendingDirectStepUpModalRef.current = false;
               setPendingDirectStepUpModal(null);
             }}
           />
