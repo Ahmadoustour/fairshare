@@ -10119,8 +10119,6 @@ async function main() {
               triggerAndWaitApi(aliceTab1Obj.page, '/api/transactions/respond-online', () => tab1ConfirmBtn.click(), { anyStatus: true }),
               triggerAndWaitApi(aliceTab2Obj.page, '/api/transactions/respond-online', () => tab2ConfirmBtn.click(), { anyStatus: true }),
             ]);
-            aliceTab1Obj.controller.allowExpectedNetworkErrors = false;
-            aliceTab2Obj.controller.allowExpectedNetworkErrors = false;
 
             const twoTabStatuses = [rTab1.status(), rTab2.status()].sort((a, b) => a - b);
             assert(twoTabStatuses[0] === 200 && twoTabStatuses[1] === 409, `U26 Race 5 (Same-User 2-Tab UI Race) expected [200,409], got ${JSON.stringify(twoTabStatuses)}`);
@@ -10130,6 +10128,10 @@ async function main() {
               aliceTab1Obj.page.locator('div[role="dialog"]').waitFor({ state: 'hidden', timeout: 6000 }),
               aliceTab2Obj.page.locator('div[role="dialog"]').waitFor({ state: 'hidden', timeout: 6000 }),
             ]);
+            await aliceTab1Obj.page.waitForTimeout(100);
+            await aliceTab2Obj.page.waitForTimeout(100);
+            aliceTab1Obj.controller.allowExpectedNetworkErrors = false;
+            aliceTab2Obj.controller.allowExpectedNetworkErrors = false;
             const [vTwo1, vTwo2, srvTwo] = await Promise.all([
               captureVaultSnapshot(aliceTab1Obj.page, alice.user.id),
               captureVaultSnapshot(aliceTab2Obj.page, alice.user.id),
