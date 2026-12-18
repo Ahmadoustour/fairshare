@@ -101854,6 +101854,7 @@ describe('[Suite] Final 7 Security Hardening & Consistency Safeguards', () => {
 
   it('7. returns 504/502 with smtpError=true on real SMTP timeout/failure in send-reset-otp while preserving anti-enumeration', async () => {
     const nodemailerMod = (await import('nodemailer')).default;
+    const { resetMailTransporterCache } = await import('../api/index');
     const ts = Date.now() % 10000000;
     const email = `hsmtp_${ts}@fairshare-test.org`;
     const username = `hsmtp_${ts}`;
@@ -101906,6 +101907,7 @@ describe('[Suite] Final 7 Security Hardening & Consistency Safeguards', () => {
     };
     const spy = jest.spyOn(nodemailerMod, 'createTransport');
     try {
+      resetMailTransporterCache();
       process.env.NODE_ENV = 'development';
       process.env.MAIL_MODE = 'smtp';
       process.env.SMTP_HOST = 'smtp.invalid.local';
@@ -101937,6 +101939,7 @@ describe('[Suite] Final 7 Security Hardening & Consistency Safeguards', () => {
         if (v === undefined) delete process.env[k];
         else process.env[k] = v;
       }
+      resetMailTransporterCache();
     }
   });
 });

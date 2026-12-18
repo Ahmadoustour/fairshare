@@ -9577,6 +9577,18 @@ app.use(async (req, _res, next) => {
 // Email Transporter Config & OTP System
 let cachedTransporter: any = null;
 
+export function resetMailTransporterCache(): void {
+  if (!isProdRuntime() && process.env.NODE_ENV === 'test') {
+    cachedTransporter = null;
+  }
+}
+
+export function resetMailTransporterCache(): void {
+  if (!isProdRuntime() && process.env.NODE_ENV === 'test') {
+    cachedTransporter = null;
+  }
+}
+
 export function getMailTransporter() {
   if (!isProdRuntime() && process.env.NODE_ENV === 'test') {
     return {
