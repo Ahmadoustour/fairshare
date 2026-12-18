@@ -9583,12 +9583,6 @@ export function resetMailTransporterCache(): void {
   }
 }
 
-export function resetMailTransporterCache(): void {
-  if (!isProdRuntime() && process.env.NODE_ENV === 'test') {
-    cachedTransporter = null;
-  }
-}
-
 export function getMailTransporter() {
   if (!isProdRuntime() && process.env.NODE_ENV === 'test') {
     return {
