@@ -145,6 +145,18 @@ export function clearVaultCacheForTest(): void {
   pendingOutboxClearUserIds.clear();
 }
 
+export function resetVaultModuleStateForTest(): void {
+  clearVaultCacheForTest();
+  knownProtectedKeys.clear();
+  pendingAesKeys.clear();
+  pendingVaultUpgradePromises.clear();
+  inMemoryVaultSeed = '';
+  cachedNonExtractableVaultKey = null;
+  quotaExceededDetected = false;
+  quotaWarningDispatched = false;
+  inMemoryStorage.clear();
+}
+
 export function resetQuotaExceededState(): void {
   quotaExceededDetected = false;
   quotaWarningDispatched = false;

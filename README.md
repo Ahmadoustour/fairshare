@@ -53,17 +53,15 @@
 # 1. التدقيق النمطي (TypeScript Check)
 npm run lint
 
-# 2. تشغيل حزمة اختبارات Jest التجريبية (43 Suites / 982 Tests)
+# 2. تشغيل حزمة اختبارات Jest التجريبية الموحدة (58 Suites / All Unit & Integration Tests)
 npm test
 
-# 3. تشغيل بوت الفحوصات الحية الشامل (2,686 Live Tests)
+# 3. تشغيل حزمة الفحوصات الحية الشاملة الموحدة (All 5 Live HTTP Suites)
 # (تأكد من تشغيل الخادم أولاً عبر npm run dev في منفذ 3000)
-node scripts/test-live-bot.js http://localhost:3000
+node scripts/live-tests.mjs http://localhost:3000
 
-# 4. سكربتات التحقق التكميلية (الحية + واجهة المتصفح Chromium)
-node scripts/verify-financial-invariants-live.mjs
-node scripts/verify-modifications-and-bilateral-live.mjs
-node scripts/verify-migrated-ui-e2e.mjs
+# 4. تشغيل حزمة اختبارات المتصفح الحقيقي Chromium E2E الموحدة (All 8 Playwright Suites)
+node scripts/playwright-e2e.mjs
 ```
 
 ---

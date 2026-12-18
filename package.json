@@ -11,9 +11,10 @@
     "clean": "rm -rf dist server.js",
     "lint": "tsc --noEmit",
     "test": "NODE_ENV=test FORCE_COLOR=1 node --experimental-vm-modules node_modules/jest/bin/jest.js --config jest.config.cjs --runInBand --forceExit --colors",
-    "test:live": "node scripts/test-live-bot.js",
-    "test:live:all": "TEST_TARGET_URL=https://fairshare-coral-delta.vercel.app NODE_ENV=test FORCE_COLOR=1 node --experimental-vm-modules node_modules/jest/bin/jest.js --config jest.config.cjs --runInBand --forceExit --colors",
-    "test:e2e:batch5": "E2E_FORCE_SPAWN_SERVER=true node scripts/verify-batch5-15s-stability-e2e.mjs",
+    "test:live": "node scripts/live-tests.mjs",
+    "test:live:all": "TEST_TARGET_URL=https://fairshare-coral-delta.vercel.app node scripts/live-tests.mjs",
+    "test:e2e": "node scripts/playwright-e2e.mjs",
+    "test:e2e:batch5": "E2E_FORCE_SPAWN_SERVER=true node scripts/playwright-e2e.mjs --suite=batch5",
     "map:sync": "node scripts/sync-project-map.js"
   },
   "dependencies": {

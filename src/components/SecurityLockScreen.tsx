@@ -35,6 +35,14 @@ let cachedLockHmacKey: CryptoKey | null = null;
 const pendingLockHmacKeys = new Set<string>();
 const sessionSignedLockKeys = new Set<string>();
 
+export function resetLockModuleStateForTest(): void {
+  inMemoryLockThrottle.clear();
+  pendingLockHmacKeys.clear();
+  sessionSignedLockKeys.clear();
+  inMemoryLockGuardSalt = '';
+  cachedLockHmacKey = null;
+}
+
 function hasIndexedDbHmacSupport(): boolean {
   return typeof indexedDB !== 'undefined' && typeof crypto !== 'undefined' && Boolean(crypto.subtle);
 }

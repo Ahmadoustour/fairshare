@@ -794,14 +794,17 @@
 
 لتشغيل كامل حزمة الفحوصات الـ 2686 على أي بيئة خادم:
 ```bash
-# تشغيل الفحص الحي ضد السيرفر المحلي
-node scripts/test-live-bot.js http://localhost:3000
+# تشغيل الفحص الحي الموحد ضد السيرفر المحلي (يشمل جميع حزم الفحص الحي الـ 5)
+node scripts/live-tests.mjs http://localhost:3000
 
-# تشغيل الفحص الحي ضد خادم إنتاج خارجي (Vercel أو غيره)
-TEST_TARGET_URL=https://your-domain.com node scripts/test-live-bot.js
+# تشغيل الفحص الحي الموحد ضد خادم إنتاج خارجي (Vercel أو غيره)
+TEST_TARGET_URL=https://your-domain.com node scripts/live-tests.mjs
 
-# تشغيل حزمة اختبارات Jest التكاملية الشاملة (982 فحصاً عبر 43 حزمة)
+# تشغيل حزمة اختبارات Jest التجريبية الموحدة (tests/experimental.test.ts)
 npm test
+
+# تشغيل حزمة اختبارات Playwright E2E الموحدة (يشمل جميع حزم المتصفح الـ 8)
+node scripts/playwright-e2e.mjs
 ```
 
 > **النتيجة القياسية المطلوبة لاعتماد الموقع:**
