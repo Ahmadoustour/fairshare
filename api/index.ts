@@ -4468,6 +4468,7 @@ interface ServerUser {
   twoFactorEnabled?: boolean;
   twoFactorSecret?: string;
   pendingTwoFactorSecret?: string;
+  twoFactorBackupCodes?: string[];
   lastUsedTotpStep?: number;
   pinCode?: string;
   patternPath?: number[] | string;
@@ -4534,9 +4535,41 @@ interface ServerLedgerEntry {
 }
 
 const REVOKED_DELETIONS_FILE = path.join(DATA_DIR, 'revoked_deletions.json');
+const DEFAULT_REVOKED_TOKEN_TTL_MS = 30 * 24 * 3600 * 1000;
 const revokedDeletedUserIds = new Set<string>();
 const revokedSessionTokens = new Set<string>();
+const revokedTokenExpiries = new Map<string, number>();
 let revokedDeletionsHydratedFromDisk = false;
+
+function getRevokedTokenExpiryMs(tokenOrHash: string, explicitExpMs?: number): number {
+  if (typeof explicitExpMs === 'number' && Number.isFinite(explicitExpMs) && explicitExpMs > 0) {
+    return explicitExpMs;
+  }
+  const verified = verifySessionToken(tokenOrHash);
+  if (verified && typeof verified.exp === 'number' && verified.exp > 0) {
+    return verified.exp;
+  }
+  return Date.now() + DEFAULT_REVOKED_TOKEN_TTL_MS;
+}
+
+export function addRevokedSessionToken(tokenOrHash: string, explicitExpMs?: number): void {
+  const clean = String(tokenOrHash || '').trim();
+  if (!clean) return;
+  revokedSessionTokens.add(clean);
+  revokedTokenExpiries.set(clean, getRevokedTokenExpiryMs(clean, explicitExpMs));
+}
+
+export function pruneExpiredRevokedTokens(now = Date.now()): number {
+  let pruned = 0;
+  for (const [tok, exp] of revokedTokenExpiries.entries()) {
+    if (exp <= now) {
+      revokedTokenExpiries.delete(tok);
+      revokedSessionTokens.delete(tok);
+      pruned++;
+    }
+  }
+  return pruned;
+}
 export const activeAccountDeletionLocks = new Set<string>();
 export const activeUnfriendLocks = new Set<string>();
 
@@ -4566,10 +4599,20 @@ function ensureRevokedDeletionsLoaded() {
               if (clean) revokedDeletedUserIds.add(clean);
             }
           }
+          const savedExpiries = parsed.revokedTokenExpiries && typeof parsed.revokedTokenExpiries === 'object'
+            ? parsed.revokedTokenExpiries
+            : {};
+          const nowHydrate = Date.now();
           if (Array.isArray(parsed.revokedTokens)) {
             for (const tok of parsed.revokedTokens) {
               const clean = String(tok || '').trim();
-              if (clean) revokedSessionTokens.add(clean);
+              if (!clean) continue;
+              const rawExp = Number((savedExpiries as any)[clean]);
+              const expMs = Number.isFinite(rawExp) && rawExp > 0 ? rawExp : nowHydrate + DEFAULT_REVOKED_TOKEN_TTL_MS;
+              if (expMs > nowHydrate) {
+                revokedSessionTokens.add(clean);
+                revokedTokenExpiries.set(clean, expMs);
+              }
             }
           }
         }
@@ -4580,10 +4623,20 @@ function ensureRevokedDeletionsLoaded() {
 
 function saveRevokedDeletions() {
   revokedDeletionsHydratedFromDisk = true;
+  pruneExpiredRevokedTokens();
+  const activeTokens = Array.from(revokedSessionTokens);
+  const expiryMapObj: Record<string, number> = {};
+  for (const tok of activeTokens) {
+    const exp = revokedTokenExpiries.get(tok);
+    if (typeof exp === 'number' && exp > 0) {
+      expiryMapObj[tok] = exp;
+    }
+  }
   const payload = JSON.stringify(
     {
       deletedUserIds: Array.from(revokedDeletedUserIds),
-      revokedTokens: Array.from(revokedSessionTokens).slice(-5000),
+      revokedTokens: activeTokens,
+      revokedTokenExpiries: expiryMapObj,
     },
     null,
     2
@@ -5108,8 +5161,8 @@ function createUserSession(
   const deviceId = String(options?.deviceId || threat.deviceId || 'dev_client').trim().slice(0, 64);
   if (options?.rotateAllSessions && Array.isArray(user.activeSessions)) {
     for (const s of user.activeSessions) {
-      if (s?.tokenHash) revokedSessionTokens.add(s.tokenHash);
-      if (s?.token) revokedSessionTokens.add(s.token);
+      if (s?.tokenHash) addRevokedSessionToken(s.tokenHash);
+      if (s?.token) addRevokedSessionToken(s.token);
     }
     if (user.activeSessions.length > 0) {
       saveRevokedDeletions();
@@ -5160,7 +5213,7 @@ export function sanitizeSafeUser(u: any): Record<string, any> {
     passwordChangedAt: u.passwordChangedAt,
     twoFactorEnabled: Boolean(u.twoFactorEnabled),
     hasPinCode: Boolean(u.pinCode),
-    hasPatternPath: Boolean(u.patternPath && (!Array.isArray(u.patternPath) || u.patternPath.length >= 3)),
+    hasPatternPath: Boolean(u.patternPath && (!Array.isArray(u.patternPath) || u.patternPath.length >= 4)),
     biometricsEnabled: Boolean(u.biometricsEnabled),
     webauthnCredentialId: u.webauthnCredentialId,
     parentUserId: u.parentUserId,
@@ -5751,7 +5804,7 @@ function hasUserLockConfiguredServer(target: any): boolean {
   if (!target || typeof target !== 'object') return false;
   return Boolean(
     (target.pinCode && String(target.pinCode).trim()) ||
-    (Array.isArray(target.patternPath) ? target.patternPath.length >= 3 : Boolean(target.patternPath && String(target.patternPath).trim())) ||
+    (Array.isArray(target.patternPath) ? target.patternPath.length >= 4 : Boolean(target.patternPath && String(target.patternPath).trim())) ||
     target.biometricsEnabled
   );
 }
@@ -10898,6 +10951,60 @@ async function verifyTotpForUser(user: ServerUser, code: string, usePending = fa
   return true;
 }
 
+const BACKUP_CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+const BACKUP_CODE_COUNT = 8;
+
+function normalizeBackupCode(raw: string): string {
+  return String(raw || '').trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
+}
+
+function generatePlainBackupCode(): string {
+  const bytes = crypto.randomBytes(8);
+  let out = '';
+  for (let i = 0; i < 8; i++) {
+    out += BACKUP_CODE_ALPHABET[bytes[i] % BACKUP_CODE_ALPHABET.length];
+  }
+  return `${out.slice(0, 4)}-${out.slice(4)}`;
+}
+
+function generateAndHashBackupCodes(count = BACKUP_CODE_COUNT): { plainCodes: string[]; hashedCodes: string[] } {
+  const plainSet = new Set<string>();
+  while (plainSet.size < count) {
+    plainSet.add(generatePlainBackupCode());
+  }
+  const plainCodes = Array.from(plainSet);
+  const hashedCodes = plainCodes.map((code) => hashSecret(normalizeBackupCode(code)));
+  return { plainCodes, hashedCodes };
+}
+
+function verifyAndConsumeBackupCode(user: ServerUser, rawCode: string): boolean {
+  const normalized = normalizeBackupCode(rawCode);
+  if (normalized.length !== 8 || !Array.isArray(user.twoFactorBackupCodes) || user.twoFactorBackupCodes.length === 0) {
+    return false;
+  }
+  const matchIdx = user.twoFactorBackupCodes.findIndex((hashed) => typeof hashed === 'string' && verifySecret(normalized, hashed));
+  if (matchIdx < 0) return false;
+  user.twoFactorBackupCodes.splice(matchIdx, 1);
+  return true;
+}
+
+async function verifySecondFactorForUser(
+  user: ServerUser,
+  code: string,
+  usePending = false,
+  allowBackupCode = true
+): Promise<{ valid: boolean; usedBackupCode: boolean }> {
+  const clean = String(code || '').trim();
+  if (!clean) return { valid: false, usedBackupCode: false };
+  if (await verifyTotpForUser(user, clean, usePending)) {
+    return { valid: true, usedBackupCode: false };
+  }
+  if (!usePending && allowBackupCode && verifyAndConsumeBackupCode(user, clean)) {
+    return { valid: true, usedBackupCode: true };
+  }
+  return { valid: false, usedBackupCode: false };
+}
+
 function canonicalizeEmail(email: string | undefined | null): string {
   if (!email) return '';
   const clean = String(email).trim().toLowerCase();
@@ -11435,7 +11542,8 @@ export interface RateLimitEntry {
 }
 export const globalRateLimitStore = new Map<string, RateLimitEntry>();
 export const GLOBAL_RATE_LIMIT_WINDOW_MS = 60 * 1000; // 60-second sliding window
-export const GLOBAL_RATE_LIMIT_MAX_REQUESTS = 450; // 450 requests per minute per IP / session identity (supports active 1.5s multi-tab polling)
+const parsedGlobalRateMax = Number(process.env.GLOBAL_RATE_LIMIT_MAX_REQUESTS);
+export const GLOBAL_RATE_LIMIT_MAX_REQUESTS = Number.isFinite(parsedGlobalRateMax) && parsedGlobalRateMax > 0 ? Math.floor(parsedGlobalRateMax) : 450; // Single source of truth (env-configurable, default 450 req/min)
 export const SIMULATED_STRICT_RATE_LIMIT = 5; // For explicit testing
 
 export const txWriteRateLimitStore = new Map<string, RateLimitEntry>();
@@ -11616,15 +11724,25 @@ export function setSecureAuthCookie(res: express.Response, name: string, value: 
   const effectiveReq = reqArg || (res as any)?.req;
   const protoHeader = String(effectiveReq?.headers?.['x-forwarded-proto'] || '').toLowerCase();
   const isHttpsReq = Boolean(effectiveReq?.secure || protoHeader.includes('https'));
-  const useCrossSiteIframeCookie = isHttpsReq;
+  const envSameSite = String(process.env.COOKIE_SAMESITE || '').trim().toLowerCase();
+  let sameSiteAttr = 'SameSite=Lax';
+  let usePartitioned = false;
+  if (envSameSite === 'strict') {
+    sameSiteAttr = 'SameSite=Strict';
+  } else if (envSameSite === 'lax') {
+    sameSiteAttr = 'SameSite=Lax';
+  } else if (envSameSite === 'none' || isHttpsReq) {
+    sameSiteAttr = 'SameSite=None';
+    usePartitioned = isHttpsReq || isProd;
+  }
   const cookieVal = [
     `${encodeURIComponent(name)}=${encodeURIComponent(value)}`,
     `Max-Age=${Math.floor(maxAgeMs / 1000)}`,
     'Path=/',
     'HttpOnly',
-    useCrossSiteIframeCookie ? 'SameSite=None' : 'SameSite=Lax',
-    ...(isProd || isHttpsReq ? ['Secure'] : []),
-    ...(useCrossSiteIframeCookie ? ['Partitioned'] : []),
+    sameSiteAttr,
+    ...(isProd || isHttpsReq || sameSiteAttr === 'SameSite=None' ? ['Secure'] : []),
+    ...(usePartitioned ? ['Partitioned'] : []),
   ].join('; ');
 
   const existing = typeof res.getHeader === 'function' ? res.getHeader('Set-Cookie') : undefined;
@@ -11837,8 +11955,6 @@ app.use((req, res, next) => {
     '/api/auth/verify-bot-challenge', '/auth/verify-bot-challenge',
     '/api/auth/resolve-identifier', '/auth/resolve-identifier',
     '/api/auth/logout', '/auth/logout',
-    '/api/auth/delete-all-accounts', '/auth/delete-all-accounts',
-    '/api/admin/clear-all-users', '/api/auth/reset-all-server-accounts',
   ];
   if (
     publicBypassPaths.includes(reqPath) ||
@@ -11848,6 +11964,13 @@ app.use((req, res, next) => {
     reqPath.startsWith('/rates/')
   ) {
     return next();
+  }
+
+  if (
+    isProdRuntime() &&
+    ['/api/auth/delete-all-accounts', '/auth/delete-all-accounts', '/api/admin/clear-all-users', '/api/auth/reset-all-server-accounts'].includes(reqPath)
+  ) {
+    return res.status(404).json({ success: false, error: 'Not Found' });
   }
 
   ensureRevokedDeletionsLoaded();
@@ -11977,6 +12100,7 @@ app.post(['/api/test/reset', '/test/reset'], async (req, res) => {
   pendingAccountDeletions.clear();
   revokedDeletedUserIds.clear();
   revokedSessionTokens.clear();
+    revokedTokenExpiries.clear();
   revokedDeletionsHydratedFromDisk = true;
   loginFailedAttempts.clear();
   threatStore.clear();
@@ -12958,10 +13082,11 @@ async function dispatchRawEmail(
     console.error(`[FairShare SMTP Error]`, err);
     cachedTransporter = null;
     let errorDetail = 'تعذر إرسال البريد حالياً، يرجى المحاولة مجدداً';
-    if (err?.code === 'ESOCKET' || err?.code === 'ETIMEDOUT') {
+    const isTimeoutErr = err?.code === 'ESOCKET' || err?.code === 'ETIMEDOUT' || err?.code === 'ECONNRESET';
+    if (isTimeoutErr) {
       errorDetail = 'الاتصال بالإنترنت ضعيف أو تعذر الوصول للسيرفر، يرجى المحاولة مجدداً';
     }
-    return { sent: false, error: errorDetail };
+    return { sent: false, timeout: isTimeoutErr, smtpError: true, error: errorDetail };
   }
 }
 
@@ -13204,8 +13329,8 @@ app.post(['/api/auth/logout', '/auth/logout'], async (req, res) => {
     const auth = await requireAuth(req, res);
     if (!auth) return;
 
-    revokedSessionTokens.add(auth.tokenHash);
-    revokedSessionTokens.add(auth.token);
+    addRevokedSessionToken(auth.tokenHash, auth.session?.exp);
+    addRevokedSessionToken(auth.token, auth.session?.exp);
     saveRevokedDeletions();
 
     if (Array.isArray(auth.authUser.activeSessions)) {
@@ -14774,6 +14899,13 @@ app.post(['/api/auth/send-verify-email-otp', '/auth/send-verify-email-otp', '/ap
     }
 
     const isAr = (req.body?.lang || req.query?.lang || req.headers['x-lang'] || req.headers['accept-language'] || '').toString().toLowerCase().startsWith('en') ? false : true;
+    if (isHoneypotTriggered(req)) {
+      return res.status(403).json({
+        success: false,
+        isBot: true,
+        error: isAr ? 'تم حظر الطلب مؤقتاً، يرجى إكمال التحقق البشري والمحاولة مجدداً' : 'Request temporarily blocked. Please complete human verification and try again.',
+      });
+    }
     const allowedTarget = await canActForAllIdentifiers(auth.authUser, [userId || auth.authUser.id, username, email]);
     if (!allowedTarget) {
       return res.status(403).json({
@@ -14935,11 +15067,18 @@ app.post(['/api/auth/confirm-verify-email-otp', '/auth/confirm-verify-email-otp'
     const auth = await requireAuth(req, res);
     if (!auth) return;
 
+    const isArEvOtpEarly = !(req.body?.lang || req.query?.lang || req.headers['x-lang'] || req.headers['accept-language'] || '').toString().toLowerCase().startsWith('en');
+    if (isHoneypotTriggered(req)) {
+      return res.status(403).json({
+        success: false,
+        isBot: true,
+        error: isArEvOtpEarly ? 'تم حظر الطلب مؤقتاً، يرجى إكمال التحقق البشري والمحاولة مجدداً' : 'Request temporarily blocked. Please complete human verification and try again.',
+      });
+    }
     const { userId, email, otp, username } = req.body || {};
     if ((!userId && !email) || !otp) {
       return res.status(400).json({ success: false, error: !otp ? 'يرجى إدخال رمز التحقق المكون من 6 أرقام' : 'معرف المستخدم أو البريد الإلكتروني مطلوب' });
     }
-    const isArEvOtpEarly = !(req.body?.lang || req.query?.lang || req.headers['x-lang'] || req.headers['accept-language'] || '').toString().toLowerCase().startsWith('en');
     const allowedTarget = await canActForAllIdentifiers(auth.authUser, [userId || auth.authUser.id, username, email]);
     if (!allowedTarget) {
       return res.status(403).json({
@@ -15277,6 +15416,13 @@ app.post(['/api/auth/confirm-verify-email-otp', '/auth/confirm-verify-email-otp'
 // 4. LEGACY REGISTER VERIFY OTP ROUTE (for backward compatibility)
 app.post(['/api/auth/register-verify', '/auth/register-verify', '/api/auth/verify-otp', '/auth/verify-otp'], async (req, res) => {
   try {
+    if (isHoneypotTriggered(req)) {
+      return res.status(403).json({
+        success: false,
+        isBot: true,
+        error: 'تم حظر الطلب مؤقتاً، يرجى إكمال التحقق البشري والمحاولة مجدداً',
+      });
+    }
     const { email, otp } = req.body || {};
 
     if (!email || !otp) {
@@ -15544,6 +15690,7 @@ app.post(['/api/auth/register-resend-otp', '/auth/register-resend-otp', '/api/au
       return res.status(mailRes.timeout ? 504 : 502).json({
         success: false,
         timeout: Boolean(mailRes.timeout),
+        smtpError: true,
         error: mailRes.timeout
           ? 'الاتصال بالإنترنت ضعيف أو تعذر الوصول للسيرفر، يرجى المحاولة مجدداً'
           : 'تعذر إرسال رمز التحقق عبر البريد حالياً، يرجى المحاولة مجدداً',
@@ -15837,7 +15984,8 @@ app.post(['/api/auth/login', '/auth/login'], async (req, res) => {
       // Check optional 2FA / TOTP authentication (rate-limited & replay-protected)
       if (matchedUser.twoFactorEnabled && matchedUser.twoFactorSecret) {
         const totpCode = req.body?.totpCode || req.headers['x-totp-code'];
-        if (!totpCode) {
+        const suppliedLogin2Fa = req.body?.backupCode || totpCode;
+        if (!suppliedLogin2Fa) {
           return res.json({
             success: false,
             requires2FA: true,
@@ -15845,7 +15993,8 @@ app.post(['/api/auth/login', '/auth/login'], async (req, res) => {
             message: isAr ? 'يرجى إدخال رمز التحقق الثنائي (6 أرقام)' : 'Please enter the 2FA verification code (6 digits).',
           });
         }
-        const valid = await verifyTotpForUser(matchedUser, String(totpCode).trim(), false);
+        const secCheck = await verifySecondFactorForUser(matchedUser, String(req.body?.backupCode || totpCode).trim(), false, true);
+        const valid = secCheck.valid;
         if (!valid) {
           if (!bypassThreat) {
             const baseFails = Math.max(threatRec.failedAttempts, userLoginRec?.failedAttempts || 0) + 1;
@@ -16290,7 +16439,7 @@ app.post(['/api/auth/change-password', '/auth/change-password', '/api/auth/chang
     const now = Date.now();
     const twoFaChangeUser = matchedUsers.find((u) => Boolean(u.twoFactorEnabled && u.twoFactorSecret));
     if (twoFaChangeUser) {
-      const providedChangeTotp = req.body?.totpCode || req.headers['x-totp-code'];
+      const providedChangeTotp = req.body?.backupCode || req.body?.totpCode || req.headers['x-totp-code'];
       const changePass2FaKeys = [
         `2fa_changepw:${String(twoFaChangeUser.id || '').toLowerCase()}:${threat.ip}`,
         `2fa_changepw_user:${String(twoFaChangeUser.id || '').toLowerCase()}`,
@@ -16305,7 +16454,9 @@ app.post(['/api/auth/change-password', '/auth/change-password', '/api/auth/chang
             : 'Please enter the 2FA verification code (6 digits).',
         });
       }
-      const totpOk = await verifyTotpForUser(twoFaChangeUser, String(providedChangeTotp).trim(), false);
+      const secChangeCheck = await verifySecondFactorForUser(twoFaChangeUser, String(req.body?.backupCode || providedChangeTotp).trim(), false, true);
+      const totpOk = secChangeCheck.valid;
+      if (secChangeCheck.usedBackupCode) await saveUserRecord(twoFaChangeUser);
       if (!totpOk) {
         recordSecurityVerifyFailure(changePass2FaKeys);
         return res.status(401).json({
@@ -16392,8 +16543,8 @@ app.post(['/api/auth/change-password', '/auth/change-password', '/api/auth/chang
     for (const u of matchedUsers) {
       if (u !== primaryTarget && Array.isArray(u.activeSessions)) {
         for (const s of u.activeSessions) {
-          if (s?.tokenHash) revokedSessionTokens.add(s.tokenHash);
-          if (s?.token) revokedSessionTokens.add(s.token);
+          if (s?.tokenHash) addRevokedSessionToken(s.tokenHash);
+          if (s?.token) addRevokedSessionToken(s.token);
         }
         u.activeSessions = [];
       }
@@ -16572,9 +16723,10 @@ app.post(['/api/auth/send-reset-otp', '/auth/send-reset-otp', '/api/auth/request
     );
 
     if (!mailRes.sent) {
-      return res.status(200).json({
+      return res.status(mailRes.timeout ? 504 : 502).json({
         success: false,
         timeout: Boolean(mailRes.timeout),
+        smtpError: true,
         error: mailRes.timeout
           ? (isAr ? 'الاتصال بالإنترنت ضعيف أو تعذر الوصول للسيرفر، يرجى المحاولة مجدداً' : 'Weak internet connection or unable to reach the server. Please try again.')
           : (isAr ? 'تعذر إرسال رمز التحقق عبر البريد حالياً، يرجى المحاولة مجدداً' : 'Could not send verification code via email right now. Please try again.'),
@@ -16916,7 +17068,7 @@ app.post(['/api/auth/reset-password-with-otp', '/auth/reset-password-with-otp'],
       `2fa_reset_user:${String(twoFaResetUser?.id || targetUserId || '').toLowerCase()}`,
     ];
     if (twoFaResetUser) {
-      const providedResetTotp = req.body?.totpCode || req.headers['x-totp-code'];
+      const providedResetTotp = req.body?.backupCode || req.body?.totpCode || req.headers['x-totp-code'];
       if (!providedResetTotp || !twoFaResetUser.twoFactorSecret) {
         return res.status(401).json({
           success: false,
@@ -16925,7 +17077,9 @@ app.post(['/api/auth/reset-password-with-otp', '/auth/reset-password-with-otp'],
         });
       }
       if (!(await checkSecurityVerifyThrottle(resetTwoFaThrottleKeys, res, isAr))) return;
-      const totpOk = await verifyTotpForUser(twoFaResetUser, String(providedResetTotp).trim(), false);
+      const secResetCheck = await verifySecondFactorForUser(twoFaResetUser, String(req.body?.backupCode || providedResetTotp).trim(), false, true);
+      const totpOk = secResetCheck.valid;
+      if (secResetCheck.usedBackupCode) await saveUserRecord(twoFaResetUser);
       if (!totpOk) {
         recordSecurityVerifyFailure(resetTwoFaThrottleKeys);
         return res.status(401).json({
@@ -17028,8 +17182,8 @@ app.post(['/api/auth/reset-password-with-otp', '/auth/reset-password-with-otp'],
       for (const u of matchedTargetUsers) {
         if (u !== resetTargetUser && Array.isArray(u.activeSessions)) {
           for (const s of u.activeSessions) {
-            if (s?.tokenHash) revokedSessionTokens.add(s.tokenHash);
-            if (s?.token) revokedSessionTokens.add(s.token);
+            if (s?.tokenHash) addRevokedSessionToken(s.tokenHash);
+            if (s?.token) addRevokedSessionToken(s.token);
           }
           u.activeSessions = [];
         }
@@ -17242,8 +17396,7 @@ app.post(['/api/auth/send-email-change-otp', '/auth/send-email-change-otp', '/ap
         rawCurrentPassword !== null &&
         String(rawCurrentPassword).length > 0 &&
         passwordHashToCheck &&
-        (verifySecret(String(rawCurrentPassword), passwordHashToCheck) ||
-          verifySecret(String(rawCurrentPassword).trim(), passwordHashToCheck))
+        verifySecret(String(rawCurrentPassword), passwordHashToCheck)
       );
       if (!hasValidPassword) {
         if (rawCurrentPassword !== undefined && rawCurrentPassword !== null && String(rawCurrentPassword).length > 0) {
@@ -17785,7 +17938,7 @@ app.post(['/api/auth/update-profile', '/auth/update-profile'], async (req, res) 
 
       const hasExistingLock = Boolean(
         users[userIdx].pinCode ||
-        (Array.isArray(users[userIdx].patternPath) ? users[userIdx].patternPath.length >= 3 : Boolean(users[userIdx].patternPath)) ||
+        (Array.isArray(users[userIdx].patternPath) ? users[userIdx].patternPath.length >= 4 : Boolean(users[userIdx].patternPath)) ||
         users[userIdx].biometricsEnabled
       );
       const rawProfilePassword = req.body?.currentPassword ?? req.body?.password;
@@ -17943,7 +18096,10 @@ app.post(['/api/auth/update-profile', '/auth/update-profile'], async (req, res) 
         users[userIdx].pinCode = cleanPin ? hashPinOrPattern(cleanPin) : undefined;
       }
       if (patternPath !== undefined) {
-        users[userIdx].patternPath = Array.isArray(patternPath) && patternPath.length >= 3 ? hashPinOrPattern(patternPath) : undefined;
+        if (Array.isArray(patternPath) && patternPath.length > 0 && patternPath.length < 4) {
+          return res.status(400).json({ success: false, error: isAr ? 'يجب أن يتكون النمط من 4 نقاط على الأقل' : 'Pattern must connect at least 4 dots' });
+        }
+        users[userIdx].patternPath = Array.isArray(patternPath) && patternPath.length >= 4 ? hashPinOrPattern(patternPath) : undefined;
       }
       if (biometricsEnabled !== undefined) {
         users[userIdx].biometricsEnabled = Boolean(biometricsEnabled);
@@ -18064,6 +18220,13 @@ app.post(['/api/auth/update-profile', '/auth/update-profile'], async (req, res) 
 app.post(['/api/auth/delete-account/preflight', '/auth/delete-account/preflight'], async (req, res) => {
   try {
     const isAr = (req.body?.lang || req.query?.lang || req.headers['x-lang'] || req.headers['accept-language'] || '').toString().toLowerCase().startsWith('en') ? false : true;
+    if (isHoneypotTriggered(req)) {
+      return res.status(403).json({
+        success: false,
+        isBot: true,
+        error: isAr ? 'تم حظر الطلب مؤقتاً، يرجى إكمال التحقق البشري والمحاولة مجدداً' : 'Request temporarily blocked. Please complete human verification and try again.',
+      });
+    }
     const { userId, email, username } = req.body || {};
     const auth = await requireAuthForAccountDeletion(req, res, [userId, username, email]);
     if (!auth) return;
@@ -18125,6 +18288,13 @@ app.post(['/api/auth/delete-account/preflight', '/auth/delete-account/preflight'
 app.post(['/api/auth/delete-account/request-otp', '/auth/delete-account/request-otp'], async (req, res) => {
   try {
     const isAr = (req.body?.lang || req.query?.lang || req.headers['x-lang'] || req.headers['accept-language'] || '').toString().toLowerCase().startsWith('en') ? false : true;
+    if (isHoneypotTriggered(req)) {
+      return res.status(403).json({
+        success: false,
+        isBot: true,
+        error: isAr ? 'تم حظر الطلب مؤقتاً، يرجى إكمال التحقق البشري والمحاولة مجدداً' : 'Request temporarily blocked. Please complete human verification and try again.',
+      });
+    }
     const { userId, email, username, password } = req.body || {};
     const auth = await requireAuthForAccountDeletion(req, res, [userId, username, email]);
     if (!auth) return;
@@ -18279,6 +18449,13 @@ app.post(['/api/auth/delete-account', '/auth/delete-account'], async (req, res) 
   const delAccountCloudLockHandle: CloudflareTxLockHandle = { lockKeys: [] };
   try {
     const isAr = (req.body?.lang || req.query?.lang || req.headers['x-lang'] || req.headers['accept-language'] || '').toString().toLowerCase().startsWith('en') ? false : true;
+    if (isHoneypotTriggered(req)) {
+      return res.status(403).json({
+        success: false,
+        isBot: true,
+        error: isAr ? 'تم حظر الطلب مؤقتاً، يرجى إكمال التحقق البشري والمحاولة مجدداً' : 'Request temporarily blocked. Please complete human verification and try again.',
+      });
+    }
     const { userId, email, username, password, otp, secureDelete, totpCode } = req.body || {};
 
     const isTestEnvCleanup =
@@ -18288,6 +18465,7 @@ app.post(['/api/auth/delete-account', '/auth/delete-account'], async (req, res) 
       password === undefined &&
       otp === undefined &&
       totpCode === undefined &&
+      !req.body?.backupCode &&
       !req.headers['x-totp-code'];
 
     let authContext: Awaited<ReturnType<typeof requireAuthForAccountDeletion>> = null;
@@ -18403,9 +18581,9 @@ app.post(['/api/auth/delete-account', '/auth/delete-account'], async (req, res) 
       ];
       if (!(await checkSecurityVerifyThrottle(delAccThrottleKeys, res, isAr))) return;
 
-      const cleanPass = password !== undefined ? String(password).trim() : '';
-      if (!targetUser.passwordHash || !cleanPass || (!verifySecret(cleanPass, targetUser.passwordHash) && !verifySecret(String(password || ''), targetUser.passwordHash))) {
-        if (cleanPass.length > 0) {
+      const rawDelPass = password !== undefined && password !== null ? String(password) : '';
+      if (!targetUser.passwordHash || !rawDelPass || !verifySecret(rawDelPass, targetUser.passwordHash)) {
+        if (rawDelPass.length > 0) {
           recordSecurityVerifyFailure(delAccThrottleKeys);
         }
         return res.status(401).json({
@@ -18417,7 +18595,7 @@ app.post(['/api/auth/delete-account', '/auth/delete-account'], async (req, res) 
       clearSecurityVerifyFailures(delAccThrottleKeys);
 
       if (targetUser.twoFactorEnabled) {
-        const providedDelTotp = totpCode || req.headers['x-totp-code'];
+        const providedDelTotp = req.body?.backupCode || totpCode || req.headers['x-totp-code'];
         const del2FaThrottleKeys = [
           `2fa_delacc:${String(targetUser.id || targetUid).toLowerCase()}:${delAccThreat.ip}`,
           `2fa_delacc_user:${String(targetUser.id || targetUid).toLowerCase()}`,
@@ -18430,7 +18608,8 @@ app.post(['/api/auth/delete-account', '/auth/delete-account'], async (req, res) 
             error: isAr ? 'يرجى إدخال رمز التحقق الثنائي (6 أرقام)' : 'Please enter the 2FA verification code (6 digits).',
           });
         }
-        const delTotpOk = await verifyTotpForUser(targetUser, String(providedDelTotp).trim(), false);
+        const secDelCheck = await verifySecondFactorForUser(targetUser, String(req.body?.backupCode || providedDelTotp).trim(), false, true);
+        const delTotpOk = secDelCheck.valid;
         if (!delTotpOk) {
           recordSecurityVerifyFailure(del2FaThrottleKeys);
           return res.status(401).json({
@@ -18596,8 +18775,8 @@ app.post(['/api/auth/delete-account', '/auth/delete-account'], async (req, res) 
       if (uId) revokedDeletedUserIds.add(uId);
       if (Array.isArray(u.activeSessions)) {
         for (const s of u.activeSessions) {
-          if (s?.tokenHash) revokedSessionTokens.add(s.tokenHash);
-          if (s?.token) revokedSessionTokens.add(s.token);
+          if (s?.tokenHash) addRevokedSessionToken(s.tokenHash);
+          if (s?.token) addRevokedSessionToken(s.token);
         }
         u.activeSessions = [];
       }
@@ -19298,6 +19477,9 @@ app.post(['/api/auth/delete-account', '/auth/delete-account'], async (req, res) 
 
 // DELETE ALL ACCOUNTS FROM SERVER (Test utility only)
 app.post(['/api/auth/delete-all-accounts', '/auth/delete-all-accounts', '/api/admin/clear-all-users', '/api/auth/reset-all-server-accounts'], async (req, res) => {
+  if (isProdRuntime()) {
+    return res.status(404).json({ success: false, error: 'Not Found' });
+  }
   if (!isTestUtilityAllowed(req)) {
     return res.status(403).json({ success: false, error: 'Forbidden' });
   }
@@ -19326,6 +19508,7 @@ app.post(['/api/auth/delete-all-accounts', '/auth/delete-all-accounts', '/api/ad
     pendingAccountDeletions.clear();
     revokedDeletedUserIds.clear();
     revokedSessionTokens.clear();
+    revokedTokenExpiries.clear();
     saveRevokedDeletions();
     activeRegistrationLocks.clear();
     checkAvailBotStrikes.clear();
@@ -22882,7 +23065,13 @@ app.post(['/api/sync/accounts', '/sync/accounts'], async (req, res) => {
           }
 
           let hashedSubPattern: string | undefined;
-          if (Array.isArray(acc.patternPath) && acc.patternPath.length >= 3) {
+          if (Array.isArray(acc.patternPath) && acc.patternPath.length > 0 && acc.patternPath.length < 4) {
+            return res.status(400).json({
+              success: false,
+              error: isAr ? 'يجب أن يتكون النمط من 4 نقاط على الأقل' : 'Pattern must connect at least 4 dots',
+            });
+          }
+          if (Array.isArray(acc.patternPath) && acc.patternPath.length >= 4) {
             if (!acc.patternPath.every((n: any) => typeof n === 'number' && Number.isFinite(n))) {
               return res.status(400).json({
                 success: false,
@@ -39795,7 +39984,7 @@ app.post('/api/security/webauthn-register', async (req, res) => {
     const hasValidPwd = Boolean(
       rawPwd &&
       auth.authUser.passwordHash &&
-      (verifySecret(rawPwd, auth.authUser.passwordHash) || verifySecret(rawPwd.trim(), auth.authUser.passwordHash))
+      verifySecret(rawPwd, auth.authUser.passwordHash)
     );
     if (rawPwd.length > 0) {
       if (hasValidPwd) {
@@ -39806,7 +39995,7 @@ app.post('/api/security/webauthn-register', async (req, res) => {
     }
     const hasExistingLock = Boolean(
       (auth.authUser.pinCode && String(auth.authUser.pinCode).trim()) ||
-      (Array.isArray(auth.authUser.patternPath) ? auth.authUser.patternPath.length >= 3 : Boolean(auth.authUser.patternPath)) ||
+      (Array.isArray(auth.authUser.patternPath) ? auth.authUser.patternPath.length >= 4 : Boolean(auth.authUser.patternPath)) ||
       (auth.authUser.biometricsEnabled && auth.authUser.webauthnPublicKey)
     );
     if (!hasValidPwd) {
@@ -40023,7 +40212,7 @@ app.post('/api/security/verify-step-up', async (req, res) => {
         ? String(targetLockOwner.pinCode).trim()
         : undefined;
     const expectedPattern =
-      (Array.isArray(targetLockOwner?.patternPath) ? targetLockOwner.patternPath.length >= 3 : Boolean(targetLockOwner?.patternPath))
+      (Array.isArray(targetLockOwner?.patternPath) ? targetLockOwner.patternPath.length >= 4 : Boolean(targetLockOwner?.patternPath))
         ? targetLockOwner.patternPath
         : undefined;
 
@@ -40076,7 +40265,14 @@ app.post('/api/security/verify-step-up', async (req, res) => {
       if (/^\d{4,}$/.test(cleanPin) && expectedPin) {
         isAuthorized = verifyPinOrPattern(cleanPin, expectedPin);
       }
-    } else if (Array.isArray(patternPath) && patternPath.length >= 3) {
+    } else if (Array.isArray(patternPath)) {
+      if (patternPath.length < 4) {
+        return res.status(400).json({
+          success: false,
+          verified: false,
+          error: isArStep ? 'يجب أن يتكون النمط من 4 نقاط على الأقل' : 'Pattern must connect at least 4 dots',
+        });
+      }
       if (expectedPattern) {
         isAuthorized = verifyPinOrPattern(patternPath, expectedPattern);
       }
@@ -41175,7 +41371,7 @@ app.post('/api/auth/2fa/setup', async (req, res) => {
     }
 
     const suppliedPwd = currentPassword !== undefined ? String(currentPassword) : (password !== undefined ? String(password) : '');
-    if (!suppliedPwd || !user.passwordHash || (!verifySecret(suppliedPwd, user.passwordHash) && !verifySecret(suppliedPwd.trim(), user.passwordHash))) {
+    if (!suppliedPwd || !user.passwordHash || !verifySecret(suppliedPwd, user.passwordHash)) {
       recordSecurityVerifyFailure(tfaSetupThrottleKeys);
       return res.status(401).json({
         success: false,
@@ -41280,15 +41476,18 @@ app.post(['/api/auth/2fa/enable', '/api/auth/2fa/verify'], async (req, res) => {
     }
 
     clearSecurityVerifyFailures(tfaEnableThrottleKeys);
+    const { plainCodes, hashedCodes } = generateAndHashBackupCodes();
     user.twoFactorEnabled = true;
     user.twoFactorSecret = serverSecret;
     user.pendingTwoFactorSecret = undefined;
+    user.twoFactorBackupCodes = hashedCodes;
     await saveUserRecord(user, { strict: true });
 
     return res.json({
       success: true,
       twoFactorEnabled: true,
-      message: isAr ? 'تم تفعيل المصادقة الثنائية (2FA) بنجاح ✓' : 'Two-factor authentication (2FA) enabled successfully ✓',
+      backupCodes: plainCodes,
+      message: isAr ? 'تم تفعيل المصادقة الثنائية (2FA) بنجاح ✓ احفظ رموز الاسترداد في مكان آمن' : 'Two-factor authentication (2FA) enabled successfully ✓ Save your recovery codes in a safe place.',
     });
   } catch (err: any) {
     return res.status(500).json({ success: false, error: getSafeServerErrorMessage(err, 'Server error') });
@@ -41348,7 +41547,7 @@ app.post('/api/auth/2fa/disable', async (req, res) => {
     if (pwdOk) {
       totpOk =
         user.twoFactorEnabled && user.twoFactorSecret
-          ? Boolean(totpCode && (await verifyTotpForUser(user, String(totpCode).trim(), false)))
+          ? Boolean((req.body?.backupCode || totpCode) && (await verifySecondFactorForUser(user, String(req.body?.backupCode || totpCode).trim(), false, true)).valid)
           : true;
     }
 
@@ -41364,12 +41563,77 @@ app.post('/api/auth/2fa/disable', async (req, res) => {
     user.twoFactorEnabled = false;
     user.twoFactorSecret = undefined;
     user.pendingTwoFactorSecret = undefined;
+    user.twoFactorBackupCodes = undefined;
     await saveUserRecord(user);
 
     return res.json({
       success: true,
       twoFactorEnabled: false,
       message: isAr ? 'تم تعطيل المصادقة الثنائية بنجاح' : 'Two-factor authentication disabled successfully',
+    });
+  } catch (err: any) {
+    return res.status(500).json({ success: false, error: getSafeServerErrorMessage(err, 'Server error') });
+  }
+});
+
+app.post('/api/auth/2fa/backup-codes/regenerate', async (req, res) => {
+  try {
+    const auth = await requireAuth(req, res);
+    if (!auth) return;
+    const isAr = (req.body?.lang || req.query?.lang || req.headers['x-lang'] || req.headers['accept-language'] || '').toString().toLowerCase().startsWith('en') ? false : true;
+    if (isHoneypotTriggered(req)) {
+      return res.status(403).json({
+        success: false,
+        isBot: true,
+        error: isAr ? 'تم حظر الطلب مؤقتاً، يرجى إكمال التحقق البشري والمحاولة مجدداً' : 'Request temporarily blocked. Please complete human verification and try again.',
+      });
+    }
+    const regenThreat = extractThreatContext(req);
+    const regenThrottleKeys = [
+      `2fa_backup_regen:${String(auth.authUser.id || '').toLowerCase()}:${regenThreat.ip}`,
+      `2fa_backup_regen_user:${String(auth.authUser.id || '').toLowerCase()}`,
+    ];
+    if (!(await checkSecurityVerifyThrottle(regenThrottleKeys, res, isAr))) return;
+    const { userId, password, totpCode, backupCode } = req.body || {};
+    const cleanId = String(userId || auth.authUser.id || '').trim().toLowerCase();
+    if (cleanId && !(await canActForUser(auth.authUser, cleanId))) {
+      return res.status(403).json({ success: false, error: isAr ? 'لا تملك صلاحية تعديل رموز استرداد حساب آخر' : 'Forbidden' });
+    }
+    if (!enforceSensitiveActionFreeze(req, res, auth.authUser, isAr)) return;
+    if (!(await requireStepUpFor2FA(req, res, auth.authUser, cleanId))) return;
+    if (cleanId) await getUserRecord(cleanId, { forceCloud: true });
+    const user = getUsers().find((u) => cleanId && u.id && u.id.toLowerCase() === cleanId);
+    if (!user) return res.status(404).json({ success: false, error: isAr ? 'الحساب غير موجود' : 'Account not found' });
+    const isDirectSubRegen = Boolean((auth.authUser as any)?.parentUserId || (auth.authUser as any)?.isSubAccount);
+    if (isDirectSubRegen && String(user.id || '').trim().toLowerCase() !== String(auth.authUser.id || '').trim().toLowerCase()) {
+      return res.status(403).json({
+        success: false,
+        subAccountForbidden: true,
+        subAccountPrivilegeEscalationBlocked: true,
+        action: 'UPDATE_SECURITY_LOCK',
+        error: 'غير مصرح بتنفيذ هذه العملية من هذا الحساب',
+      });
+    }
+    if (!user.twoFactorEnabled || !user.twoFactorSecret) {
+      return res.status(400).json({ success: false, error: isAr ? 'المصادقة الثنائية غير مفعلة لهذا الحساب' : 'Two-factor authentication is not enabled.' });
+    }
+    const rawPwd = password !== undefined && password !== null ? String(password) : '';
+    const pwdOk = Boolean(rawPwd && user.passwordHash && verifySecret(rawPwd, user.passwordHash));
+    const secCheck = pwdOk
+      ? await verifySecondFactorForUser(user, String(backupCode || totpCode || '').trim(), false, true)
+      : { valid: false, usedBackupCode: false };
+    if (!pwdOk || !secCheck.valid) {
+      recordSecurityVerifyFailure(regenThrottleKeys);
+      return res.status(401).json({ success: false, error: isAr ? 'كلمة المرور أو رمز التحقق الثنائي غير صحيح' : 'Incorrect password or 2FA code.' });
+    }
+    clearSecurityVerifyFailures(regenThrottleKeys);
+    const { plainCodes, hashedCodes } = generateAndHashBackupCodes();
+    user.twoFactorBackupCodes = hashedCodes;
+    await saveUserRecord(user, { strict: true });
+    return res.json({
+      success: true,
+      backupCodes: plainCodes,
+      message: isAr ? 'تم توليد رموز استرداد جديدة وإلغاء الرموز القديمة ✓' : 'New recovery codes generated and old codes invalidated ✓',
     });
   } catch (err: any) {
     return res.status(500).json({ success: false, error: getSafeServerErrorMessage(err, 'Server error') });

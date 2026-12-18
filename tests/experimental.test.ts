@@ -9001,7 +9001,7 @@ describe('Audit Fixes Regression Suite', () => {
         expect(testResetBlocked.status).toBe(403);
 
         const delAllBlocked = await request(app).post('/api/auth/delete-all-accounts').send({});
-        expect(delAllBlocked.status).toBe(403);
+        expect(delAllBlocked.status).toBe(404);
       } finally {
         process.env.NODE_ENV = origEnv;
       }
@@ -45208,7 +45208,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
           const badPat = await request(app).post('/api/security/verify-step-up').send({
             userId: j2Sub.id,
             action: 'SETTLE_DEBT',
-            patternPath: [0, 1, 2],
+            patternPath: [0, 1, 2, 3],
           });
           expect(badPat.status).toBe(401);
           expect(badPat.body.verified).toBe(false);
@@ -47530,7 +47530,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
         const badPattern = await request(app).post('/api/security/verify-step-up').send({
           userId: s13SubAcc.id,
           action: 'SETTLE_DEBT',
-          patternPath: [0, 1, 2],
+          patternPath: [0, 1, 2, 3],
         });
         expect(badPattern.status).toBe(401);
 
@@ -49932,7 +49932,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
         const badPat = await request(app).post('/api/security/verify-step-up').send({
           userId: s16LockRegB.id,
           action: 'SETTLE_DEBT',
-          patternPath: [0, 1, 3],
+          patternPath: [0, 1, 3, 6],
         });
         expect(badPat.status).toBe(401);
 
@@ -52785,7 +52785,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
         const resWrongPat = await request(app).post('/api/security/verify-step-up').set('x-forwarded-for', nextUniqueIp()).send({
           userId: s19_5_regB.username,
           action: 'DELETE_TRANSACTION',
-          patternPath: [0, 1, 3],
+          patternPath: [0, 1, 3, 6],
         });
         expect(resWrongPat.status).toBe(401);
         expect(resWrongPat.body.verified).toBe(false);
@@ -81777,7 +81777,7 @@ describe('FairShare 20-Point Security Verification Suite (Critical, High, Medium
       expect([403, 404]).toContain(
         (await request(app).post('/api/test/seed-wallet-cash').set('Authorization', `Bearer ${u.token}`).send({ userId: u.user.id, walletCash: 999 })).status
       );
-      expect((await request(app).post('/api/auth/delete-all-accounts').send({ secret: 'anything' })).status).toBe(403);
+      expect((await request(app).post('/api/auth/delete-all-accounts').send({ secret: 'anything' })).status).toBe(404);
       expect((await request(app).post('/api/auth/delete-account').send({ userId: u.user.id })).status).toBe(401);
 
       // Spoofed User-Agent botToken 'test_bot' without matching secret must fail (403)
@@ -83319,7 +83319,7 @@ describe('Comprehensive 17-Point Security Verification Suite', () => {
       process.env.VERCEL_ENV = 'production';
       expect((await request(app).post('/api/test/backdate-pending-request').send({ transactionId: 'tx_1' })).status).toBe(403);
       expect((await request(app).post('/api/test/backdate-otp-rate-limit').send({ identifiers: ['a'], shiftMs: 1000 })).status).toBe(403);
-      expect((await request(app).post('/api/auth/delete-all-accounts').send({})).status).toBe(403);
+      expect((await request(app).post('/api/auth/delete-all-accounts').send({})).status).toBe(404);
     } finally {
       process.env.NODE_ENV = origNode;
       if (origVercel === undefined) delete process.env.VERCEL_ENV;
@@ -101630,3 +101630,314 @@ if (__shouldRunExperimentalSuite(57, 'offline-direct-70-scenarios-part2-e2e.test
     registerOfflineDirect70ScenariosSuite(2);
   });
 }
+
+
+describe('[Suite] Final 7 Security Hardening & Consistency Safeguards', () => {
+  const request = rawRequest;
+  const mkTotp = (secretBase32: string, step: number): string => {
+    const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
+    let bits = '';
+    for (const ch of secretBase32.replace(/=+$/, '').toUpperCase()) {
+      const idx = alphabet.indexOf(ch);
+      if (idx >= 0) bits += idx.toString(2).padStart(5, '0');
+    }
+    const bytes: number[] = [];
+    for (let i = 0; i + 8 <= bits.length; i += 8) {
+      bytes.push(parseInt(bits.slice(i, i + 8), 2));
+    }
+    const buf = Buffer.alloc(8);
+    buf.writeBigInt64BE(BigInt(step));
+    const hmac = crypto.createHmac('sha1', Buffer.from(bytes)).update(buf).digest();
+    const off = hmac[hmac.length - 1] & 0x0f;
+    const code = (
+      ((hmac[off] & 0x7f) << 24) |
+      ((hmac[off + 1] & 0xff) << 16) |
+      ((hmac[off + 2] & 0xff) << 8) |
+      (hmac[off + 3] & 0xff)
+    ) % 1000000;
+    return code.toString().padStart(6, '0');
+  };
+
+  it('1. keeps revoked session tokens beyond 5,000 entries and prunes only expired entries', async () => {
+    const { addRevokedSessionToken, pruneExpiredRevokedTokens, signSessionToken } = await import('../api/index');
+    const firstToken = signSessionToken('usr_revcap_first', 'dev_1');
+    const expiredToken = signSessionToken('usr_revcap_old', 'dev_1', 'sid_old', 10);
+    const pastExp = Date.now() - 5000;
+    addRevokedSessionToken(firstToken, Date.now() + 60 * 60 * 1000);
+    addRevokedSessionToken(expiredToken, pastExp);
+    for (let i = 0; i < 5100; i++) {
+      addRevokedSessionToken(`rev_cap_filler_${i}`, Date.now() + 60 * 60 * 1000);
+    }
+    const prunedCount = pruneExpiredRevokedTokens();
+    expect(prunedCount).toBeGreaterThanOrEqual(1);
+    const checkFirst = await request(app)
+      .get('/api/auth/me')
+      .set('Authorization', `Bearer ${firstToken}`);
+    expect(checkFirst.status).toBe(401);
+    expect(checkFirst.body.sessionRevoked).toBe(true);
+  });
+
+  it('2. generates 8 single-use hashed 2FA backup codes, strips them from responses, supports login/consume/regenerate, and invalidates old codes', async () => {
+    const ts = Date.now() % 10000000;
+    const email = `h2fa_${ts}@fairshare-test.org`;
+    const username = `h2fa_${ts}`;
+    const password = `H2fa!Pass${ts}Z`;
+    const init = await request(app).post('/api/auth/register-init').send({ name: 'H2FA', username, email, password });
+    expect([200, 201]).toContain(init.status);
+    const token = init.body.token;
+    const userId = init.body.user.id;
+    const sendOtpRes = await request(app)
+      .post('/api/auth/send-verification-otp')
+      .set('Authorization', `Bearer ${token}`)
+      .send({ email, userId });
+    expect(sendOtpRes.status).toBe(200);
+    const confRes = await request(app)
+      .post('/api/auth/confirm-verify-email-otp')
+      .set('Authorization', `Bearer ${token}`)
+      .send({ email, userId, otp: sendOtpRes.body.code });
+    expect(confRes.status).toBe(200);
+
+    const setupRes = await request(app)
+      .post('/api/auth/2fa/setup')
+      .set('Authorization', `Bearer ${token}`)
+      .send({ userId, password });
+    expect(setupRes.status).toBe(200);
+    const secret = setupRes.body.secret;
+    const step = Math.floor(Date.now() / 1000 / 30);
+
+    const enableRes = await request(app)
+      .post('/api/auth/2fa/enable')
+      .set('Authorization', `Bearer ${token}`)
+      .send({ userId, password, totpCode: mkTotp(secret, step) });
+    expect(enableRes.status).toBe(200);
+    expect(Array.isArray(enableRes.body.backupCodes)).toBe(true);
+    expect(enableRes.body.backupCodes.length).toBe(8);
+    const codes: string[] = enableRes.body.backupCodes;
+
+    // Never leaked on /api/auth/me
+    const meRes = await request(app).get('/api/auth/me').set('Authorization', `Bearer ${token}`);
+    expect(meRes.status).toBe(200);
+    expect(meRes.body.user.twoFactorBackupCodes).toBeUndefined();
+
+    // First use succeeds
+    const login1 = await request(app).post('/api/auth/login').send({ identifier: username, password, backupCode: codes[0] });
+    expect(login1.status).toBe(200);
+    expect(login1.body.success).toBe(true);
+
+    // Replay of consumed backup code fails
+    const login2 = await request(app)
+      .post('/api/auth/login')
+      .set('x-bypass-cooldown', 'true')
+      .send({ identifier: username, password, backupCode: codes[0] });
+    expect(login2.status).toBe(401);
+
+    // Regenerate invalidates previously unused code codes[1]
+    const regenRes = await request(app)
+      .post('/api/auth/2fa/backup-codes/regenerate')
+      .set('Authorization', `Bearer ${login1.body.token}`)
+      .send({ userId, password, backupCode: codes[2] });
+    expect(regenRes.status).toBe(200);
+    expect(regenRes.body.backupCodes.length).toBe(8);
+
+    const oldAfterRegen = await request(app)
+      .post('/api/auth/login')
+      .set('x-bypass-cooldown', 'true')
+      .send({ identifier: username, password, backupCode: codes[1] });
+    expect(oldAfterRegen.status).toBe(401);
+    const newWorks = await request(app)
+      .post('/api/auth/login')
+      .set('x-bypass-cooldown', 'true')
+      .send({ identifier: username, password, backupCode: regenRes.body.backupCodes[0] });
+    expect(newWorks.status).toBe(200);
+  });
+
+  it('3. hides all bulk-wipe routes in production (404) and removes them from publicBypassPaths', async () => {
+    const origNode = process.env.NODE_ENV;
+    process.env.NODE_ENV = 'production';
+    try {
+      for (const route of ['/api/auth/delete-all-accounts', '/api/admin/clear-all-users', '/api/auth/reset-all-server-accounts']) {
+        const res = await request(app).post(route).send({});
+        expect(res.status).toBe(404);
+      }
+    } finally {
+      process.env.NODE_ENV = origNode;
+    }
+  });
+
+  it('4. enforces Honeypot (403 isBot=true) on all email-verification and delete-account routes', async () => {
+    const ts = Date.now() % 10000000;
+    const email = `hhp_${ts}@fairshare-test.org`;
+    const username = `hhp_${ts}`;
+    const password = `Hhp!Pass${ts}Z`;
+    const init = await request(app).post('/api/auth/register-init').send({ name: 'HHP', username, email, password });
+    expect([200, 201]).toContain(init.status);
+    const token = init.body.token;
+    const userId = init.body.user.id;
+
+    const endpoints = [
+      '/api/auth/send-verify-email-otp',
+      '/api/auth/confirm-verify-email-otp',
+      '/api/auth/register-verify',
+      '/api/auth/delete-account/preflight',
+      '/api/auth/delete-account/request-otp',
+      '/api/auth/delete-account',
+    ];
+    for (const ep of endpoints) {
+      const r = await request(app)
+        .post(ep)
+        .set('Authorization', `Bearer ${token}`)
+        .send({ userId, email, otp: '123456', fax_number: 'bot-trap-value' });
+      expect(r.status).toBe(403);
+      expect(r.body.isBot).toBe(true);
+    }
+  });
+
+  it('5. enforces 4-dot minimum pattern and strict verbatim password (no trim fallback)', async () => {
+    const ts = Date.now() % 10000000;
+    const email = `hpat_${ts}@fairshare-test.org`;
+    const username = `hpat_${ts}`;
+    const password = `Hpat!Pass${ts}Z`;
+    const init = await request(app).post('/api/auth/register-init').send({ name: 'HPAT', username, email, password });
+    expect([200, 201]).toContain(init.status);
+    const token = init.body.token;
+    const userId = init.body.user.id;
+
+    // 3-dot pattern rejected with 400 in update-profile and verify-step-up
+    const updShort = await request(app)
+      .post('/api/auth/update-profile')
+      .set('Authorization', `Bearer ${token}`)
+      .send({ userId, currentPassword: password, patternPath: [0, 1, 2] });
+    expect(updShort.status).toBe(400);
+
+    const stepShort = await request(app)
+      .post('/api/security/verify-step-up')
+      .set('Authorization', `Bearer ${token}`)
+      .send({ userId, action: 'APP_UNLOCK', patternPath: [0, 1, 2] });
+    expect(stepShort.status).toBe(400);
+
+    // Trailing space password rejected on 2fa/setup and delete-account (no trim fallback)
+    const tfaTrim = await request(app)
+      .post('/api/auth/2fa/setup')
+      .set('Authorization', `Bearer ${token}`)
+      .send({ userId, password: ` ${password} ` });
+    expect(tfaTrim.status).toBe(401);
+
+    const delTrim = await request(app)
+      .post('/api/auth/delete-account')
+      .set('Authorization', `Bearer ${token}`)
+      .send({ userId, password: ` ${password} `, secureDelete: true });
+    expect(delTrim.status).toBe(401);
+  });
+
+  it('6. honors COOKIE_SAMESITE=lax/strict for standalone HTTPS deployments', async () => {
+    const { setSecureAuthCookie } = await import('../api/index');
+    const origSameSite = process.env.COOKIE_SAMESITE;
+    process.env.COOKIE_SAMESITE = 'lax';
+    try {
+      const headers: Record<string, any> = {};
+      const mockRes: any = {
+        getHeader: (k: string) => headers[k],
+        setHeader: (k: string, v: any) => { headers[k] = v; },
+      };
+      const mockReq: any = { secure: true, headers: { 'x-forwarded-proto': 'https' } };
+      setSecureAuthCookie(mockRes, 'fairshare_auth_token', 'tok_abc', 3600 * 1000, mockReq);
+      const cookie = String(headers['Set-Cookie']);
+      expect(cookie).toContain('HttpOnly');
+      expect(cookie).toContain('Secure');
+      expect(cookie).toContain('SameSite=Lax');
+      expect(cookie).not.toContain('SameSite=None');
+    } finally {
+      if (origSameSite === undefined) delete process.env.COOKIE_SAMESITE;
+      else process.env.COOKIE_SAMESITE = origSameSite;
+    }
+  });
+
+  it('7. returns 504/502 with smtpError=true on real SMTP timeout/failure in send-reset-otp while preserving anti-enumeration', async () => {
+    const nodemailerMod = (await import('nodemailer')).default;
+    const ts = Date.now() % 10000000;
+    const email = `hsmtp_${ts}@fairshare-test.org`;
+    const username = `hsmtp_${ts}`;
+    const password = `Hsmtp!Pass${ts}Z`;
+    const init = await request(app).post('/api/auth/register-init').send({ name: 'HSMTP', username, email, password });
+    expect([200, 201]).toContain(init.status);
+    const token = init.body.token;
+    const userId = init.body.user.id;
+    const sendOtpRes = await request(app)
+      .post('/api/auth/send-verification-otp')
+      .set('Authorization', `Bearer ${token}`)
+      .send({ email, userId });
+    expect(sendOtpRes.status).toBe(200);
+    const confRes = await request(app)
+      .post('/api/auth/confirm-verify-email-otp')
+      .set('Authorization', `Bearer ${token}`)
+      .send({ email, userId, otp: sendOtpRes.body.code });
+    expect(confRes.status).toBe(200);
+
+    // Anti-enumeration on unknown email remains 200
+    const missingRes = await request(app)
+      .post('/api/auth/send-reset-otp')
+      .send({ email: `missing_${ts}@fairshare-test.org` });
+    expect(missingRes.status).toBe(200);
+    expect(missingRes.body.success).toBe(true);
+
+    const email2 = `hsmtp2_${ts}@fairshare-test.org`;
+    const username2 = `hsmtp2_${ts}`;
+    const init2 = await request(app).post('/api/auth/register-init').send({ name: 'HSMTP2', username: username2, email: email2, password });
+    expect([200, 201]).toContain(init2.status);
+    const token2 = init2.body.token;
+    const userId2 = init2.body.user.id;
+    const sendOtpRes2 = await request(app)
+      .post('/api/auth/send-verification-otp')
+      .set('Authorization', `Bearer ${token2}`)
+      .send({ email: email2, userId: userId2 });
+    expect(sendOtpRes2.status).toBe(200);
+    const confRes2 = await request(app)
+      .post('/api/auth/confirm-verify-email-otp')
+      .set('Authorization', `Bearer ${token2}`)
+      .send({ email: email2, userId: userId2, otp: sendOtpRes2.body.code });
+    expect(confRes2.status).toBe(200);
+
+    const origEnv = {
+      NODE_ENV: process.env.NODE_ENV,
+      MAIL_MODE: process.env.MAIL_MODE,
+      SMTP_HOST: process.env.SMTP_HOST,
+      SMTP_USER: process.env.SMTP_USER,
+      SMTP_PASS: process.env.SMTP_PASS,
+    };
+    const spy = jest.spyOn(nodemailerMod, 'createTransport');
+    try {
+      process.env.NODE_ENV = 'development';
+      process.env.MAIL_MODE = 'smtp';
+      process.env.SMTP_HOST = 'smtp.invalid.local';
+      process.env.SMTP_USER = 'tester@fairshare-test.org';
+      process.env.SMTP_PASS = 'dummy-pass';
+
+      spy.mockReturnValue({
+        sendMail: jest.fn().mockRejectedValue(Object.assign(new Error('socket hang up'), { code: 'ESOCKET' })),
+      } as any);
+      const timeoutRes = await request(app)
+        .post('/api/auth/send-reset-otp')
+        .send({ email, userId });
+      expect(timeoutRes.status).toBe(504);
+      expect(timeoutRes.body.timeout).toBe(true);
+      expect(timeoutRes.body.smtpError).toBe(true);
+
+      spy.mockReturnValue({
+        sendMail: jest.fn().mockRejectedValue(Object.assign(new Error('auth failed'), { code: 'EAUTH' })),
+      } as any);
+      const failRes = await request(app)
+        .post('/api/auth/send-reset-otp')
+        .send({ email: email2, userId: userId2 });
+      expect(failRes.status).toBe(502);
+      expect(failRes.body.timeout).toBe(false);
+      expect(failRes.body.smtpError).toBe(true);
+    } finally {
+      spy.mockRestore();
+      for (const [k, v] of Object.entries(origEnv)) {
+        if (v === undefined) delete process.env[k];
+        else process.env[k] = v;
+      }
+    }
+  });
+});
+
