@@ -4931,46 +4931,6 @@ export const apiService = {
     };
   },
 
-  async setup2FA(userId: string, password?: string, stepUpToken?: string): Promise<{ success: boolean; secret?: string; otpauthUrl?: string; twoFactorEnabled?: boolean; stepUpRequired?: boolean; requiresPassword?: boolean; accountDeleted?: boolean; sessionRevoked?: boolean; error?: string }> {
-    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
-      return { success: false, error: 'لا يوجد اتصال بالإنترنت، يرجى التحقق من الشبكة والمحاولة مجدداً' };
-    }
-    try {
-      const sendReq = async (tok?: string) => {
-        const res = await fetch('/api/auth/2fa/setup', {
-          method: 'POST',
-          headers: getAuthHeadersSnapshot(tok ? { 'x-step-up-token': tok } : undefined),
-          credentials: 'include',
-          body: JSON.stringify({
-            userId,
-            ...(password ? { currentPassword: password, password } : {}),
-            ...(tok ? { stepUpToken: tok } : {}),
-          }),
-        });
-        const { data } = await safeParseJsonResponse(res);
-        return { res, data };
-      };
-      let { res, data } = await sendReq(stepUpToken);
-      if (res.status === 403 && data?.stepUpRequired && !stepUpToken) {
-        const tok = await apiService.resolveBiometricStepUp(data?.action || 'UPDATE_SECURITY_LOCK', userId);
-        if (tok) {
-          ({ res, data } = await sendReq(tok));
-        }
-      }
-      if (res.status === 401 && (data?.accountDeleted || data?.sessionRevoked || data?.forceLogout)) {
-        return {
-          success: false,
-          accountDeleted: Boolean(data?.accountDeleted || data?.forceLogout),
-          sessionRevoked: Boolean(data?.sessionRevoked || data?.forceLogout),
-          error: data?.error ? safeString(data.error) : undefined,
-        };
-      }
-      return data;
-    } catch {
-      return { success: false, error: 'الاتصال بالإنترنت ضعيف أو تعذر الوصول للسيرفر، يرجى المحاولة مجدداً' };
-    }
-  },
-
   async enable2FA(params: { userId: string; password: string; totpCode: string; stepUpToken?: string }): Promise<{ success: boolean; twoFactorEnabled?: boolean; stepUpRequired?: boolean; requiresPassword?: boolean; accountDeleted?: boolean; sessionRevoked?: boolean; error?: string }> {
     if (typeof navigator !== 'undefined' && navigator.onLine === false) {
       return { success: false, error: 'لا يوجد اتصال بالإنترنت، يرجى التحقق من الشبكة والمحاولة مجدداً' };
@@ -4978,42 +4938,6 @@ export const apiService = {
     try {
       const sendReq = async (tok?: string) => {
         const res = await fetch('/api/auth/2fa/enable', {
-          method: 'POST',
-          headers: getAuthHeadersSnapshot(tok ? { 'x-step-up-token': tok } : undefined),
-          credentials: 'include',
-          body: JSON.stringify(tok ? { ...params, stepUpToken: tok } : params),
-        });
-        const { data } = await safeParseJsonResponse(res);
-        return { res, data };
-      };
-      let { res, data } = await sendReq(params.stepUpToken);
-      if (res.status === 403 && data?.stepUpRequired && !params.stepUpToken) {
-        const tok = await apiService.resolveBiometricStepUp(data?.action || 'UPDATE_SECURITY_LOCK', params.userId);
-        if (tok) {
-          ({ res, data } = await sendReq(tok));
-        }
-      }
-      if (res.status === 401 && (data?.accountDeleted || data?.sessionRevoked || data?.forceLogout)) {
-        return {
-          success: false,
-          accountDeleted: Boolean(data?.accountDeleted || data?.forceLogout),
-          sessionRevoked: Boolean(data?.sessionRevoked || data?.forceLogout),
-          error: data?.error ? safeString(data.error) : undefined,
-        };
-      }
-      return data;
-    } catch {
-      return { success: false, error: 'الاتصال بالإنترنت ضعيف أو تعذر الوصول للسيرفر، يرجى المحاولة مجدداً' };
-    }
-  },
-
-  async disable2FA(params: { userId: string; password?: string; totpCode?: string; stepUpToken?: string }): Promise<{ success: boolean; twoFactorEnabled?: boolean; stepUpRequired?: boolean; accountDeleted?: boolean; sessionRevoked?: boolean; error?: string }> {
-    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
-      return { success: false, error: 'لا يوجد اتصال بالإنترنت، يرجى التحقق من الشبكة والمحاولة مجدداً' };
-    }
-    try {
-      const sendReq = async (tok?: string) => {
-        const res = await fetch('/api/auth/2fa/disable', {
           method: 'POST',
           headers: getAuthHeadersSnapshot(tok ? { 'x-step-up-token': tok } : undefined),
           credentials: 'include',
@@ -5990,42 +5914,6 @@ export const apiService = {
       return current.data;
     } catch {
       return { success: false, error: 'الاتصال بالإنترنت ضعيف أو تعذر الوصول للسيرفر، يرجى المحاولة مجدداً' };
-    }
-  },
-
-  async exportBackup(params: {
-    userId: string;
-    stepUpToken?: string;
-  }): Promise<{ success: boolean; data?: any; stepUpRequired?: boolean; accountDeleted?: boolean; sessionRevoked?: boolean; error?: string }> {
-    try {
-      const sendReq = async (stepUpToken?: string) => {
-        const res = await fetch('/api/export-backup', {
-          method: 'POST',
-          headers: getAuthHeadersSnapshot(stepUpToken ? { 'x-step-up-token': stepUpToken } : undefined),
-          credentials: 'include',
-          body: JSON.stringify(stepUpToken ? { ...params, stepUpToken } : params),
-        });
-        const { data } = await safeParseJsonResponse(res);
-        return { status: res.status, data };
-      };
-      let current = await sendReq(params.stepUpToken);
-      if (current.status === 403 && current.data?.stepUpRequired && !params.stepUpToken) {
-        const token = await apiService.resolveBiometricStepUp(current.data?.action || 'EXPORT_BACKUP', params.userId);
-        if (token) {
-          current = await sendReq(token);
-        }
-      }
-      if (current.status === 401 && (current.data?.accountDeleted || current.data?.sessionRevoked || current.data?.forceLogout)) {
-        return {
-          success: false,
-          accountDeleted: Boolean(current.data?.accountDeleted || current.data?.forceLogout),
-          sessionRevoked: Boolean(current.data?.sessionRevoked || current.data?.forceLogout),
-          error: current.data?.error ? safeString(current.data.error) : undefined,
-        };
-      }
-      return current.data;
-    } catch (err: any) {
-      return { success: false, error: err?.message || 'تعذر تصدير النسخة الاحتياطية' };
     }
   },
 };

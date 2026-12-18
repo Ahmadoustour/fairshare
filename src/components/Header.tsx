@@ -23,7 +23,6 @@ import {
   formatCurrencyValue,
   formatRawInCurrency,
   convertToBase,
-  convertFromBase,
   convertForTransaction,
   getExchangeRateFromUSD,
   syncRealExchangeRates,

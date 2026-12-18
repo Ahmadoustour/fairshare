@@ -39,9 +39,6 @@ import {
   formatRawInCurrency,
   getPaymentMethodPhrase,
   formatTransactionInCurrency,
-  convertToBase,
-  convertFromBase,
-  convertBetweenCurrencies,
   convertForTransaction,
   roundCurrencyAmount,
   isZeroDecimalCurrency,
@@ -71,7 +68,6 @@ import {
   isDebtTransaction,
   isUndatedConfirmedCashflow,
   isTransactionSettled,
-  isTransactionUnsettled,
   isOnlineDirectTransaction,
   isOnlineRequestTransaction,
   isOverdueTransaction,
@@ -1315,7 +1311,6 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
               <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5 md:gap-3 items-start">
                 {items.map((tx) => {
                   const isExpanded = expandedTxId === tx.id;
-                  const isDirect = !!tx.isDirectCashflow;
                   const cfKind = getTransactionCashflowKind(tx);
                   const isIncome = cfKind === 'INCOME';
                   const isActualExpense = cfKind === 'EXPENSE';

@@ -1,5 +1,5 @@
 import { Contact, Transaction, CurrencyCode } from '../types';
-import { convertToBase, convertFromBase, convertBetweenCurrencies, convertForTransaction, FixedRateTxContext, roundCurrencyAmount } from './currencyRates';
+import { convertBetweenCurrencies, convertForTransaction, FixedRateTxContext, roundCurrencyAmount } from './currencyRates';
 
 export function cleanUsername(val?: string | null): string {
   return String(val || '')
@@ -2255,7 +2255,6 @@ export function isDailyPeerRejectionShieldActive(
   return getDailyPeerRejectionShieldCount(transactions, params) >= 3;
 }
 
-export const MAX_DAILY_ONLINE_REQUESTS_PER_PEER = 7;
 export const MAX_DAILY_ONLINE_REQUESTS_GLOBAL = 40;
 export const MAX_PENDING_REQUESTS_PER_PEER = 8;
 export const MAX_DAILY_DIRECT_TRANSACTIONS = 75;

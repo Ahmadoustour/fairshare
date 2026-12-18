@@ -29,7 +29,6 @@ export const NegotiateDebtModal: React.FC<NegotiateDebtModalProps> = ({
   currencyCode,
   lang,
   onProposeNegotiation,
-  currentUsername,
   walletCash = 0,
   walletCurrency,
 }) => {

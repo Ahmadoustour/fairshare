@@ -9,7 +9,6 @@ import {
   Scale,
   Edit2,
   Undo2,
-  Calendar,
   Layers,
   AlertCircle,
   Hourglass,

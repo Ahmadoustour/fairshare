@@ -1084,26 +1084,6 @@ export const storageService = {
     }
   },
 
-  untrackDeletedTransactionKey(txId: string, accountId?: string, mode: AppSyncMode = 'ONLINE'): void {
-    if (!txId) return;
-    const cleanId = String(txId).trim();
-    const targetAcc = (!accountId || accountId === 'acc_main') ? 'acc_current' : accountId;
-
-    const scopedKey = this.getStorageKey('fairshare_deleted_txs', targetAcc, mode);
-    const existing = this.getDeletedTransactionKeys(targetAcc, mode).filter((id) => id !== cleanId);
-    safeLocalStorageSet(scopedKey, JSON.stringify(existing));
-
-    const accKey = `fairshare_deleted_txs_${targetAcc}`;
-    const rawAcc = safeLocalStorageGet(accKey);
-    if (rawAcc) {
-      try {
-        const accList: string[] = JSON.parse(rawAcc);
-        const filtered = Array.isArray(accList) ? accList.filter((id) => id !== cleanId) : [];
-        safeLocalStorageSet(accKey, JSON.stringify(filtered));
-      } catch {}
-    }
-  },
-
   isTransactionDeleted(txId: string, accountId?: string, mode?: AppSyncMode): boolean {
     if (!txId) return false;
     const cleanId = String(txId).trim();

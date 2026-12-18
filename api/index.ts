@@ -880,7 +880,6 @@ const memoryContactQuotas = new Map<string, number[]>();
 let contactQuotasHydratedFromDisk = false;
 let memoryFriendRequests: FriendRequestRecord[] | null = null;
 let memoryNotificationsStore: ServerNotificationsStore | null = null;
-let localStorageMutatedUntil = 0;
 const hydratedUserKeysAt = new Map<string, number>();
 
 function ensureContactQuotasLoaded() {
@@ -932,7 +931,6 @@ function ensureContactQuotasLoaded() {
 
 async function saveSingleContactQuota(quotaKey: string, timestamps: number[]): Promise<void> {
   if (!quotaKey) return;
-  localStorageMutatedUntil = Date.now() + 2500;
   if (timestamps.length > 0) {
     writeSplitJsonFile(QUOTAS_SPLIT_DIR, `contact::${quotaKey}`, timestamps);
   } else {
@@ -964,7 +962,6 @@ async function saveSingleContactQuota(quotaKey: string, timestamps: number[]): P
 }
 
 async function saveContactQuotas(specificKeys?: string[]): Promise<void> {
-  localStorageMutatedUntil = Date.now() + 2500;
   try {
     ensureContactQuotasLoaded();
     const keys = specificKeys && specificKeys.length > 0
@@ -1090,7 +1087,6 @@ function ensureFriendQuotasLoaded() {
 
 async function saveSingleFriendQuota(quotaKey: string, quota: UserFriendQuota | undefined): Promise<void> {
   if (!quotaKey) return;
-  localStorageMutatedUntil = Date.now() + 2500;
   if (quota) {
     writeSplitJsonFile(QUOTAS_SPLIT_DIR, `friend::${quotaKey}`, quota);
   } else {
@@ -1122,7 +1118,6 @@ async function saveSingleFriendQuota(quotaKey: string, quota: UserFriendQuota | 
 }
 
 async function saveFriendQuotas(specificKeys?: string[]): Promise<void> {
-  localStorageMutatedUntil = Date.now() + 2500;
   try {
     ensureFriendQuotasLoaded();
     const keys = specificKeys && specificKeys.length > 0
@@ -1259,7 +1254,6 @@ async function saveUserNotificationsBucket(
   const store = getNotificationsStore();
   store.itemsByUser[uKey] = items;
   store.deletedIdsByUser[uKey] = deletedIds;
-  localStorageMutatedUntil = Date.now() + 2500;
 
   const bucket: NotificationBucketRecord = { items, deletedIds };
   const digest = JSON.stringify(bucket);
@@ -1603,7 +1597,6 @@ async function getUserNotificationsBucket(uKeys: string[]): Promise<ServerNotifi
 
 async function saveNotificationsStore(store: ServerNotificationsStore, targetKeys?: string[]): Promise<void> {
   memoryNotificationsStore = store;
-  localStorageMutatedUntil = Date.now() + 2500;
   const allKeys = new Set<string>([
     ...Object.keys(store.itemsByUser || {}),
     ...Object.keys(store.deletedIdsByUser || {}),
@@ -2224,21 +2217,6 @@ function isWaiverRepaymentRecordServer(r: any): boolean {
   if (repId.startsWith('rep_waiver_')) return true;
   const noteStr = String(r.note || '');
   return /تنازل|إبراء ذمة|تخفيض من الدائن|waiver|reduction.*by creditor/i.test(noteStr);
-}
-
-function getWaiverCountIn24hServer(tx: any, now: number = Date.now()): number {
-  if (!tx || !Array.isArray(tx.repaymentHistory)) return 0;
-  const ONE_DAY_MS = 24 * 60 * 60 * 1000;
-  const seenKeys = new Set<string>();
-  for (const r of tx.repaymentHistory) {
-    if (!isWaiverRepaymentRecordServer(r)) continue;
-    const t = r.date ? new Date(r.date).getTime() : NaN;
-    if (!isNaN(t) && (now - t) < ONE_DAY_MS && t <= now + 60000) {
-      const dedupKey = r.repaymentId ? String(r.repaymentId) : `${t}_${r.amount ?? ''}`;
-      seenKeys.add(dedupKey);
-    }
-  }
-  return seenKeys.size;
 }
 
 function getMaxWaiverCountAcrossTxsServer(txList: any[], now: number = Date.now()): number {
@@ -3954,7 +3932,6 @@ async function saveFriendRequestRecords(
   deletedIds: string[] = [],
   extraDeletedOwners: string[] = []
 ): Promise<void> {
-  localStorageMutatedUntil = Date.now() + 2500;
   const current = Array.isArray(memoryFriendRequests) ? [...memoryFriendRequests] : loadFriendRequestsFromDisk();
   const delSet = new Set(deletedIds.filter(Boolean));
   const map = new Map<string, FriendRequestRecord>();
@@ -4088,8 +4065,6 @@ async function saveFriendRequests(requests: FriendRequestRecord[]): Promise<void
   memoryFriendRequests = requests;
   if (dirtyRecords.length > 0 || removedIds.length > 0) {
     await saveFriendRequestRecords(dirtyRecords, removedIds);
-  } else {
-    localStorageMutatedUntil = Date.now() + 2500;
   }
 }
 
@@ -6175,7 +6150,7 @@ function inspectUserFinancialClearanceServer(
   };
   totalLedgersChecked: number;
 } {
-  const { ownerIds, ownerUsernames, ledgerKeys } = resolveUserAllLedgerIdentifiersServer(targetUser, ledgers, allUsers, fallbackId, fallbackUsername);
+  const { ownerUsernames, ledgerKeys } = resolveUserAllLedgerIdentifiersServer(targetUser, ledgers, allUsers, fallbackId, fallbackUsername);
   const blockers: any[] = [];
   const seenEntity = new Set<string>();
 
@@ -6708,7 +6683,6 @@ async function saveUserRecord(user: ServerUser, options?: { strict?: boolean }):
     purgeLocalLedgerCacheForKeys([cleanId]);
     return;
   }
-  localStorageMutatedUntil = Date.now() + 2500;
   serverPurgedAt = 0;
   purgedUserIds.delete(cleanId);
   const prevUser = findUserInMemory(cleanId, undefined, undefined);
@@ -6910,7 +6884,6 @@ async function deleteUserRecord(
 }
 
 async function saveUsers(users: ServerUser[]): Promise<void> {
-  localStorageMutatedUntil = Date.now() + 2500;
   const previousUsers = memoryUsers ? [...memoryUsers] : [];
   const uniqueUsers = deduplicateUsersList(users);
   memoryUsers = [...uniqueUsers];
@@ -7889,7 +7862,7 @@ function sanitizeServerTxStatusMetadata(tx: any): any {
   return tx;
 }
 
-function mergeRemoteLedgerEntry(key: string, remoteEntry: ServerLedgerEntry, localEntry?: ServerLedgerEntry): ServerLedgerEntry {
+function mergeRemoteLedgerEntry(_key: string, remoteEntry: ServerLedgerEntry, localEntry?: ServerLedgerEntry): ServerLedgerEntry {
   if (!localEntry) {
     return {
       ...remoteEntry,
@@ -8466,7 +8439,6 @@ async function deleteLedgerKeys(keys: string[]): Promise<void> {
   const targetKeys = Array.from(new Set((keys || []).map((k) => String(k || '').trim()).filter(Boolean)));
   if (targetKeys.length === 0) return;
 
-  localStorageMutatedUntil = Date.now() + 2500;
   const store = ensureLedgersLoadedFromSplitDisk();
   const targetSet = new Set(targetKeys);
   const ownerIndexUpdates = new Set<string>();
@@ -8520,7 +8492,6 @@ async function saveLedgerKeys(
   deletedKeys: string[] = [],
   rollbackSnap?: Map<string, string>
 ): Promise<void> {
-  localStorageMutatedUntil = Date.now() + 2500;
   const store = ensureLedgersLoadedFromSplitDisk();
   const entriesList = Object.entries(dirtyEntries || {}).filter(([k, v]) => Boolean(k && v && typeof v === 'object'));
   const prevSerialized = new Map<string, string | null>();
@@ -8749,8 +8720,6 @@ async function saveLedgers(ledgers: Record<string, ServerLedgerEntry>): Promise<
   memoryLedgers = { ...ledgers };
   if (Object.keys(dirtyEntries).length > 0 || deletedKeys.length > 0) {
     await saveLedgerKeys(dirtyEntries, deletedKeys);
-  } else {
-    localStorageMutatedUntil = Date.now() + 2500;
   }
 }
 
@@ -34101,7 +34070,6 @@ app.post('/api/transactions/modify-debt', async (req, res) => {
         error: `العملة المحددة (${baseCurr}) غير مدعومة`,
       });
     }
-    const rateFromUsd = getEffectiveServerTxRateFromUSD(refTx, baseCurr);
     const refOrigCurr = String(refTx.originalCurrency || refTx.currency || 'USD').trim().toUpperCase();
     const isCurrencyChange = baseCurr !== refOrigCurr;
 
@@ -37862,7 +37830,7 @@ app.post(['/api/debts/netting', '/api/transactions/netting'], async (req, res) =
     if (!auth) return;
     const isArNet = !String(req.body?.lang || req.query?.lang || req.headers['x-lang'] || req.headers['accept-language'] || '').toLowerCase().startsWith('en');
 
-    const { userA, userB, senderUsername, targetUsername, currency, mode, debtTransactionIds } = req.body || {};
+    const { userA, userB, senderUsername, targetUsername, currency, debtTransactionIds } = req.body || {};
     const rawNetIdemp = String(
       req.headers['x-idempotency-key'] ||
       req.body?.clientNettingId ||
@@ -37875,7 +37843,6 @@ app.post(['/api/debts/netting', '/api/transactions/netting'], async (req, res) =
     const rawReqCurrency = String(currency || '').trim().toUpperCase();
     const isAutoOrMultiCurrency = !rawReqCurrency || rawReqCurrency === 'MULTI' || rawReqCurrency === 'ALL' || rawReqCurrency === 'AUTO';
     const requestedSingleCurrency = isAutoOrMultiCurrency ? '' : rawReqCurrency;
-    const activeMode = String(mode || 'ONLINE').toUpperCase();
 
     if (!cleanA || !cleanB) {
       return res.status(400).json({ success: false, error: 'معرفا الطرفين مطلوبان لإجراء المقاصة' });
@@ -39117,7 +39084,6 @@ app.post('/api/sync/backup-merge', async (req, res) => {
     let userLedger = isSubLedgerMerge
       ? ledgers[compositeKey]
       : (ledgers[compositeKey] || ledgers[targetId]);
-    const ledgerExistedWithWallet = Boolean(userLedger && typeof userLedger.walletCash === 'number');
 
     const isSubOrSubUserMerge = isSubLedgerMerge || isUserRecordSubAccountServer(preMergeUser);
     if (!userLedger) {

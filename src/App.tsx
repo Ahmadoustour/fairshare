@@ -12,7 +12,6 @@ import {
   formatRawInCurrency,
   syncRealExchangeRates,
   convertFromBase,
-  convertToBase,
   convertBetweenCurrencies,
   convertForTransaction,
   getTxEffectiveRateFromUSD,
@@ -105,7 +104,6 @@ import {
   getNegotiationCountInLast24Hours,
   getPendingEditCountInLast24Hours,
   getSettlementRequestCountInLast24Hours,
-  getWaiverCountInLast24Hours,
   isWaiverLimitReachedInLast24Hours,
   isExtensionLimitReachedInLast24Hours,
   isDirectEditLimitReachedInLast24Hours,
@@ -148,7 +146,6 @@ import {
   isDebtTransaction,
   isUndatedConfirmedCashflow,
   isTransactionSettled,
-  isTransactionUnsettled,
   canArchiveContact,
   computeDirectDeletionWalletCash,
   computeRepaymentDeltaInUSD,
@@ -611,17 +608,6 @@ export default function App() {
       }
     }
     return aliases;
-  };
-
-  const capturePreEditTxsMap = (txsSnapshot: Transaction[], txAliases: Set<string>): Map<string, Transaction> => {
-    const map = new Map<string, Transaction>();
-    for (const item of txsSnapshot) {
-      if (!item || !item.id) continue;
-      if (txAliases.has(item.id) || (item.originalTxId && txAliases.has(item.originalTxId))) {
-        map.set(item.id, { ...item });
-      }
-    }
-    return map;
   };
 
   const markEditTxAliasesInFlight = (aliases: Iterable<string>) => {
@@ -12289,9 +12275,6 @@ export default function App() {
     if (txVerifyAliases.some((a) => inFlightVerifyTxIdsRef.current.has(a))) {
       return { ok: false };
     }
-    const prevTargetTxSnap: Transaction | undefined = targetTx
-      ? JSON.parse(JSON.stringify(targetTx))
-      : undefined;
     const prevAffectedDebtsSnap = new Map<string, Transaction>();
     let updatedContacts = [...verifyContactsSnap];
 

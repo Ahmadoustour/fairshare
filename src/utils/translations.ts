@@ -39,8 +39,6 @@ export const TRANSLATIONS = {
     allSettled: 'ذمتك المالية مصفّاة بالكامل',
     
     // Quick Input Modes
-    tabDebt: 'معاملة دين',
-    tabDirect: 'معاملة عوائد او مصاريف',
     quickInputTitle: 'إضافة معاملة',
     contactName: 'جهة الاتصال',
     contactPlaceholder: 'مثال: أحمد، محمد، زميل العمل...',
@@ -105,7 +103,6 @@ export const TRANSLATIONS = {
     confirmLogoutBtn: 'تأكيد تسجيل الخروج',
 
     // Actions & Feedback
-    txDeletedSuccess: 'تم حذف المعاملة من السجل.',
     contactUpdated: 'تم تعديل بيانات الشخص بنجاح.',
   },
   en: {
@@ -140,8 +137,6 @@ export const TRANSLATIONS = {
     allSettled: 'Your financial balance is completely settled',
 
     // Quick Input Modes
-    tabDebt: 'Debt Transaction',
-    tabDirect: 'Income or Expense Transaction',
     quickInputTitle: 'Add Transaction',
     contactName: 'Contact',
     contactPlaceholder: 'e.g. John, Alex, Colleague...',
@@ -206,7 +201,6 @@ export const TRANSLATIONS = {
     confirmLogoutBtn: 'Confirm Log Out',
 
     // Actions & Feedback
-    txDeletedSuccess: 'Transaction deleted from log.',
     contactUpdated: 'Person details updated successfully.',
   },
 };
