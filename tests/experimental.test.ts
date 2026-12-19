@@ -3,7 +3,7 @@
 // ============================================================================
 import __hoistedSupertestRequest from 'supertest';
 import rawRequest from 'supertest';
-import { app, txWriteRateLimitStore, txCancelRateLimitStore, buildLoginSecurityAlertEmailContent, globalRateLimitStore, serverConvertBetweenCurrencies, sanitizeSafeText, SERVER_CURRENCY_RATES_FROM_USD, DATA_DIR, USERS_FILE, LEDGERS_FILE, USERS_SPLIT_DIR, LEDGERS_SPLIT_DIR, clearCloudflareDatabase, migrateAllLegacyStorageToSplit, withUserLocks, getCloudflareConfig, isCloudflareConfigured, saveOtpToCloudflare, getOtpFromCloudflare, deleteOtpFromCloudflare, idempotencyCache, ensureD1Table, getLedgers, mergeRemoteLedgerEntry, getSafeServerErrorMessage, botChallenges, deepSanitize, setSecureAuthCookie, activeAccountDeletionLocks, activeUnfriendLocks, pendingAccountDeletions, pushServerNotification, hasValidCreditorSettlementApproval, canActForUser, buildOtpEmailContent, doesLedgerKeyBelongToKeys, extractThreatContext, getMailTransporter, stepUpTokens, consumedStepUpTokens, botVerifiedTokens, registrationHandshakeTokens, pendingRegistrations, isSubAccountLedgerEntryServer, securityVerifyAttemptStore, isUserRecordSubAccountServer, activeResolvingTransactions, verifySecret, FRIEND_REQUESTS_SPLIT_DIR } from '../api/index';
+import { app, txWriteRateLimitStore, txCancelRateLimitStore, buildLoginSecurityAlertEmailContent, globalRateLimitStore, serverConvertBetweenCurrencies, sanitizeSafeText, SERVER_CURRENCY_RATES_FROM_USD, DATA_DIR, USERS_FILE, LEDGERS_FILE, USERS_SPLIT_DIR, LEDGERS_SPLIT_DIR, clearCloudflareDatabase, migrateAllLegacyStorageToSplit, withUserLocks, getCloudflareConfig, isCloudflareConfigured, saveOtpToCloudflare, getOtpFromCloudflare, deleteOtpFromCloudflare, idempotencyCache, ensureD1Table, getLedgers, mergeRemoteLedgerEntry, getSafeServerErrorMessage, botChallenges, deepSanitize, setSecureAuthCookie, activeAccountDeletionLocks, activeUnfriendLocks, pendingAccountDeletions, pushServerNotification, hasValidCreditorSettlementApproval, canActForUser, buildOtpEmailContent, doesLedgerKeyBelongToKeys, extractThreatContext, getMailTransporter, resetMailTransporterCache, stepUpTokens, consumedStepUpTokens, botVerifiedTokens, registrationHandshakeTokens, pendingRegistrations, isSubAccountLedgerEntryServer, securityVerifyAttemptStore, isUserRecordSubAccountServer, activeResolvingTransactions, verifySecret, FRIEND_REQUESTS_SPLIT_DIR } from '../api/index';
 import { storageService, clearVaultCacheForTest, resetVaultModuleStateForTest, AppSettings, SecurityConfig, inMemoryStorage, safeLocalStorageSet, resetQuotaExceededState, quotaExceededDetected, flushPendingVaultEncryption, hydrateVaultAesGcmCache, unprotectLocalStorageValue, protectLocalStorageValue, protectVaultAesGcmAsync, unprotectVaultAesGcmAsync } from '../src/services/storageService';
 import { calculateContactDebtMetrics, canArchiveContact, cleanUsername, recalculateAndSummarizeContacts, pruneExpiredPendingRequests, PENDING_TX_REQUEST_EXPIRATION_MS, getPendingPeerLimitReachedMessage, reconcilePendingAmountModification, mergeClientExtensionHistories, getTotalRepaidInDebtCurrency, getRepaymentCreditInDebtCurrency, getDailyNewRequestCountForPeer, getDailyGlobalOnlineRequestCount, getPendingRequestCountForPeer, isDailyPeerRejectionShieldActive, isDuplicateDirectTransaction, isConfirmOutflowTransaction, isTransactionForContact, isTransactionDeleteDisabled, isOverdueTransaction, computeDirectDeletionWalletCash, getTransactionCancelOrRejectDisplay, getRecordedTransactionNoteText, filterLedgerTransactions, isCancelledOrRejectedTransaction, isDirectTransactionEntity, isRequestOrBilateralTransaction, isFriendContact, isLocalContact, deduplicateContactsForCategory, filterContactsForTab, resolveCategoryAfterContactCreation, MAX_DAILY_LOCAL_CONTACT_CREATIONS, pruneRolling24hContactTimestamps, countRolling24hContactCreations, generateRandomLocalContactId, isTransactionAssociatedWithContact, getSettlementRequestCountInLast24Hours, getTimeUntilNextSettlementRequestSlot, getPendingEditCountInLast24Hours, getNegotiationCountInLast24Hours, getDailyDirectTransactionCount, getActiveUnsettledTransactionCount, getUnifiedLimitReachedMessage, MAX_PENDING_REQUESTS_PER_PEER, getNormalizedSignedAmount, isContactOnline, isTransactionOnline, applyContactUpdateToState, hasTransactionDueDate, requiresPeerModificationApproval, computeRepaymentDeltaInUSD, isAcceptedFriendTarget, isSelfUsername, canEditTransactionDirectly, isOnlineDirectTransaction, getTransactionCashflowKind, isDebtTransaction, isUndatedConfirmedCashflow, isTransactionSettled, isTransactionUnsettled, isSettledOverdueTransaction, computeIsSettlementFilterVisible, computeLedgerPredictiveSubCounts, evaluateEditAmountWalletSufficiency, isSettlementTransaction, MAX_DIRECT_WAIVERS_PER_24H, MAX_REQUEST_WAIVERS_PER_24H, MAX_DIRECT_EXTENSIONS_PER_24H, MAX_REQUEST_EXTENSIONS_PER_24H, MAX_DIRECT_EDITS_PER_24H, MAX_DIRECT_SETTLEMENTS_PER_24H, UNIFIED_LIMIT_REACHED_AR, UNIFIED_LIMIT_REACHED_EN, isDirectTransactionForLimits, getWaiverCountInLast24Hours, getWaiverLimitForTransaction, isWaiverLimitReachedInLast24Hours, getExtensionCountInLast24Hours, getExtensionLimitForTransaction, isExtensionLimitReachedInLast24Hours, getDirectEditCountInLast24Hours, isDirectEditLimitReachedInLast24Hours, getDirectSettlementCountInLast24Hours, isDirectSettlementLimitReachedInLast24Hours, generateRandomFriendContactId, generateRandomTransactionId, generateRandomAccountId, isTransactionImmutableHistoryRecord, getTransactionCounterpartyDisplayName, computeArchivePersonsCount, createUuidV4, generateSecureIdSuffix, getSecureRandomInt, isSelfAccountName, getTimeUntilNextPendingEditSlot, evaluateIncomingDebtModificationWalletSufficiency } from '../src/utils/debtMatching';
 import { computeOptimisticLedgerSnapshot, applySurgicalDeleteRollback, applySurgicalExtensionRollback, applySurgicalSettlementRollback, applySurgicalEditRollback, applySurgicalVerificationRollback, shouldBilateralTxKeepLocalFinalStatus, computePreSyncOfflineWalletDelta, resolveMountRestoreWalletCash, canDeleteOfflineLocalContactSafely, executeOptimisticMutationWithRollback, resolveAuthoritativeDirectCash, executeSequentialDirectTxDeletes, isBilateralPeerDebtTransaction } from '../src/utils/optimisticSync';
@@ -3916,6 +3916,7 @@ describe('Comprehensive System & Daily Limits Verification (Zero-Duplication Cov
       } finally {
         transportSpy.mockRestore();
         process.env.NODE_ENV = origNodeEnv;
+        resetMailTransporterCache();
         if (origSecret === undefined) {
           delete process.env.LIVE_TEST_BOT_SECRET;
         } else {
@@ -87928,6 +87929,13 @@ describe('Deep Security Audit Fixes Verification Suite', () => {
       expect(blocked6.body.rateLimitExceeded).toBe(true);
     } finally {
       dateSpy.mockRestore();
+      const realNow = Date.now();
+      for (const [k, val] of globalRateLimitStore.entries()) {
+        if (Array.isArray(val?.timestamps)) {
+          val.timestamps = val.timestamps.filter((ts) => ts <= realNow);
+          if (val.timestamps.length === 0) globalRateLimitStore.delete(k);
+        }
+      }
       try {
         const cleanup = JSON.parse(fs.readFileSync(pendingFile, 'utf-8') || '{}');
         delete cleanup[pendEmail];
@@ -91925,22 +91933,29 @@ describe('Remaining Security Vulnerabilities Closure Regression Suite', () => {
 
     // #10 Rotating x-device-id does NOT bypass global IP rate limit (SIMULATED_STRICT_RATE_LIMIT = 5 allowed -> 6th gets 429)
     const testIp = `198.51.100.${(baseSeed % 200) + 10}`;
-    for (let i = 0; i < 5; i++) {
-      const r = await request(app)
+    const prevTrustProxyIpLimit = process.env.TRUST_PROXY;
+    process.env.TRUST_PROXY = 'true';
+    try {
+      for (let i = 0; i < 5; i++) {
+        const r = await request(app)
+          .get('/api/config/cloud-provider')
+          .set('x-forwarded-for', testIp)
+          .set('x-device-id', `spoof-dev-${i}`)
+          .set('x-simulate-rate-limit-test', 'true');
+        expect(r.status).toBe(200);
+      }
+      const ipBlocked6 = await request(app)
         .get('/api/config/cloud-provider')
         .set('x-forwarded-for', testIp)
-        .set('x-device-id', `spoof-dev-${i}`)
+        .set('x-device-id', 'spoof-dev-6')
         .set('x-simulate-rate-limit-test', 'true');
-      expect(r.status).toBe(200);
+      expect(ipBlocked6.status).toBe(429);
+      expect(ipBlocked6.body.success).toBe(false);
+      expect(ipBlocked6.body.retryAfter).toBeGreaterThanOrEqual(1);
+    } finally {
+      if (prevTrustProxyIpLimit === undefined) delete process.env.TRUST_PROXY;
+      else process.env.TRUST_PROXY = prevTrustProxyIpLimit;
     }
-    const ipBlocked6 = await request(app)
-      .get('/api/config/cloud-provider')
-      .set('x-forwarded-for', testIp)
-      .set('x-device-id', 'spoof-dev-6')
-      .set('x-simulate-rate-limit-test', 'true');
-    expect(ipBlocked6.status).toBe(429);
-    expect(ipBlocked6.body.success).toBe(false);
-    expect(ipBlocked6.body.retryAfter).toBeGreaterThanOrEqual(1);
 
     // #11 /api/test/purge-unverified strips passwordHash & sensitive secrets on non-empty remainingUsers
     await createUser('rem11', baseSeed + 19);
@@ -101853,8 +101868,6 @@ describe('[Suite] Final 7 Security Hardening & Consistency Safeguards', () => {
   });
 
   it('7. returns 504/502 with smtpError=true on real SMTP timeout/failure in send-reset-otp while preserving anti-enumeration', async () => {
-    const nodemailerMod = (await import('nodemailer')).default;
-    const { resetMailTransporterCache } = await import('../api/index');
     const ts = Date.now() % 10000000;
     const email = `hsmtp_${ts}@fairshare-test.org`;
     const username = `hsmtp_${ts}`;
@@ -101905,7 +101918,7 @@ describe('[Suite] Final 7 Security Hardening & Consistency Safeguards', () => {
       SMTP_USER: process.env.SMTP_USER,
       SMTP_PASS: process.env.SMTP_PASS,
     };
-    const spy = jest.spyOn(nodemailerMod, 'createTransport');
+    const spy = jest.spyOn(nodemailer, 'createTransport');
     try {
       resetMailTransporterCache();
       process.env.NODE_ENV = 'development';
