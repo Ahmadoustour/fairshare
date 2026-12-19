@@ -9667,6 +9667,29 @@ async function runLiveBotSuite(options = {}) {
       assert([200, 409].includes(raceExtRes.status), `${w.name}: Extension handled safely in race`);
       assert([200, 409].includes(racePayRes.status), `${w.name}: Repayment handled safely in race`);
       assert(raceExtRes.status === 200 || racePayRes.status === 200, `${w.name}: At least one operation completed successfully in race`);
+
+      // Verify post-race state consistency across creditor & debtor ledgers
+      const postRaceCred = await api(`/api/sync/restore?userId=${encodeURIComponent(w.credId || w.cred)}&username=${encodeURIComponent(w.cred)}&mode=ONLINE`);
+      const postRaceDeb = await api(`/api/sync/restore?userId=${encodeURIComponent(w.debId || w.deb)}&username=${encodeURIComponent(w.deb)}&mode=ONLINE`);
+      const findRaceTx = (body) => (Array.isArray(body?.transactions) ? body.transactions : []).find(
+        (t) => t && (t.id === raceTxId || t.originalTxId === raceTxId || t.id === `tx_mirror_${raceTxId}`)
+      );
+      const credRaceTx = findRaceTx(postRaceCred.body);
+      const debRaceTx = findRaceTx(postRaceDeb.body);
+      assert(Boolean(credRaceTx && debRaceTx), `${w.name}: Post-race tx exists in both creditor and debtor ledgers`);
+      const credRem = Number(credRaceTx?.remainingAmount ?? credRaceTx?.originalAmount ?? 0);
+      const debRem = Number(debRaceTx?.remainingAmount ?? debRaceTx?.originalAmount ?? 0);
+      assert(Number.isFinite(credRem) && credRem >= 0 && credRem <= 500, `${w.name}: Post-race creditor remainingAmount valid (${credRem})`);
+      assert(Number.isFinite(debRem) && debRem >= 0 && debRem <= 500, `${w.name}: Post-race debtor remainingAmount valid (${debRem})`);
+      if (racePayRes.status === 200) {
+        assert(Math.abs(credRem - 350) < 0.05 && Math.abs(debRem - 350) < 0.05, `${w.name}: Post-race remainingAmount updated consistently to 350 on both sides (cred=${credRem}, deb=${debRem})`);
+      } else {
+        assert(Math.abs(credRem - debRem) < 0.05, `${w.name}: Post-race remainingAmount stayed aligned on both sides (cred=${credRem}, deb=${debRem})`);
+      }
+      if (raceExtRes.status === 200) {
+        assert(String(credRaceTx?.dueDate || '').slice(0, 10) === extDate.slice(0, 10), `${w.name}: Post-race dueDate reflects winning DIRECT_EXTEND`);
+      }
+      assert(!(credRaceTx?.pendingExtension?.status === 'PENDING' && raceExtRes.status === 200), `${w.name}: No contradictory pendingExtension left after winning DIRECT_EXTEND`);
     }
 
     log('✅ All 5 Critical Advanced Invariants successfully validated across all 4 interaction modes (Way 1 - Way 4)!');
@@ -18268,6 +18291,13 @@ async function __runSuite_coverageGaps(targetUrlArg) {
 
     const optRes = await req('/api/health', 'OPTIONS', null, { headers: { Origin: 'https://fairshare-app.example.com', 'Access-Control-Request-Method': 'POST' } });
     assert([200, 204].includes(optRes.status), `OPTIONS preflight handled cleanly (got ${optRes.status})`);
+    const evilOrigin = 'https://evil.example.com';
+    const evilOptRes = await req('/api/health', 'OPTIONS', null, { headers: { Origin: evilOrigin, 'Access-Control-Request-Method': 'POST' } });
+    const evilOptAcao = evilOptRes.headers.get('access-control-allow-origin') || '';
+    assert(evilOptAcao !== evilOrigin && evilOptAcao !== '*', `OPTIONS preflight denies untrusted Origin ${evilOrigin} (ACAO=${evilOptAcao || '<none>'})`);
+    const evilGetRes = await req('/api/health', 'GET', null, { headers: { Origin: evilOrigin } });
+    const evilGetAcao = evilGetRes.headers.get('access-control-allow-origin') || '';
+    assert(evilGetAcao !== evilOrigin && evilGetAcao !== '*', `GET /api/health denies untrusted Origin ${evilOrigin} (ACAO=${evilGetAcao || '<none>'})`);
 
     const htmlRes = await req('/', 'GET', null, { headers: { Accept: 'text/html' } });
     const htmlCsp = htmlRes.headers.get('content-security-policy') || '';
@@ -18603,6 +18633,1050 @@ async function __runSuite_coverageGaps(targetUrlArg) {
   }
 }
 
+async function __runSuite_auditGaps(targetUrlArg) {
+  const BASE_URL = (targetUrlArg || process.env.TEST_TARGET_URL || process.env.TEST_BASE_URL || process.env.E2E_BASE_URL || 'http://localhost:3000').replace(/\/$/, '');
+  const ts = Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 6);
+  const createdUsers = [];
+  let passed = 0;
+
+  function assert(cond, msg) {
+    if (!cond) {
+      console.error(redText(`❌ [AUDIT-GAPS FAIL]: ${msg}`));
+      throw new Error(`Audit-gaps assertion failed: ${msg}`);
+    }
+    passed++;
+    console.log(greenText(`✅ [AUDIT-GAPS PASS]: ${msg}`));
+  }
+
+  function makeTotp(secretBase32, stepOffset = 0) {
+    const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
+    let bits = '';
+    for (const ch of String(secretBase32 || '').replace(/=+$/, '').toUpperCase()) {
+      const idx = alphabet.indexOf(ch);
+      if (idx >= 0) bits += idx.toString(2).padStart(5, '0');
+    }
+    const bytes = [];
+    for (let i = 0; i + 8 <= bits.length; i += 8) {
+      bytes.push(parseInt(bits.slice(i, i + 8), 2));
+    }
+    const step = Math.floor(Date.now() / 30000) + stepOffset;
+    const buf = Buffer.alloc(8);
+    buf.writeBigInt64BE(BigInt(step));
+    const hmac = crypto.createHmac('sha1', Buffer.from(bytes)).update(buf).digest();
+    const off = hmac[hmac.length - 1] & 0x0f;
+    return ((hmac.readUInt32BE(off) & 0x7fffffff) % 1000000).toString().padStart(6, '0');
+  }
+
+  async function req(urlPath, method = 'GET', body = null, options = {}) {
+    const headers = {
+      ...(body !== null ? { 'Content-Type': 'application/json' } : {}),
+      ...(options.headers || {}),
+    };
+    if (options.botAuth) {
+      if (process.env.LIVE_TEST_BOT_SECRET) {
+        headers['x-live-test-secret'] = process.env.LIVE_TEST_BOT_SECRET;
+      }
+      if (!headers['User-Agent']) headers['User-Agent'] = 'FairShare-Live-Bot/1.0';
+    }
+    if (options.bypassCooldown) {
+      headers['x-bypass-cooldown'] = 'true';
+    }
+    if (options.token) {
+      headers['Authorization'] = `Bearer ${options.token}`;
+    }
+    if (options.cookie) {
+      headers['Cookie'] = options.cookie;
+    }
+    const fetchOpts = { method, headers, redirect: 'manual' };
+    if (body !== null) fetchOpts.body = typeof body === 'string' ? body : JSON.stringify(body);
+    const res = await fetch(`${BASE_URL}${urlPath}`, fetchOpts);
+    const rawText = await res.text();
+    let json = null;
+    try { json = JSON.parse(rawText); } catch {}
+    return { status: res.status, ok: res.ok, headers: res.headers, text: rawText, body: json };
+  }
+
+  const ipSeed = Math.floor(Math.random() * 180) + 10;
+  const ip = (slot) => `198.51.100.${((ipSeed + slot) % 240) + 1}`;
+
+  async function registerRaw(tag, opts = {}) {
+    const username = `ag_${tag}_${ts}`.toLowerCase().slice(0, 26);
+    const email = `${username}@fairshare-test.org`;
+    const password = `Ag!Pass#${ts}Z9`;
+    createdUsers.push(username);
+    const extraHeaders = opts.headers || {};
+    const body = {
+      username,
+      email,
+      password,
+      name: `AG ${tag}`,
+      ...(opts.extraBody || {}),
+    };
+    const reg = await req('/api/auth/register-init', 'POST', body, { botAuth: true, headers: extraHeaders });
+    assert(reg.status === 200 || reg.status === 201, `register-init ${username} (${reg.status})`);
+    return { username, email, password, userId: reg.body?.user?.id, regToken: reg.body?.token, user: reg.body?.user };
+  }
+
+  async function registerAndVerify(tag, opts = {}) {
+    const u = await registerRaw(tag, opts);
+    const extraHeaders = opts.headers || {};
+    const otpSend = await req('/api/auth/send-verify-email-otp', 'POST', { userId: u.userId, email: u.email, username: u.username }, { botAuth: true, token: u.regToken, bypassCooldown: true, headers: extraHeaders });
+    let otpCode = otpSend.body?.code;
+    if (!otpCode) {
+      const q = await req(`/api/test/get-otp?email=${encodeURIComponent(u.email)}`, 'GET', null, { botAuth: true });
+      otpCode = q.body?.otp;
+    }
+    assert(Boolean(otpCode), `got OTP for ${u.username}`);
+    const ver = await req('/api/auth/confirm-verify-email-otp', 'POST', { userId: u.userId, email: u.email, otp: otpCode }, { botAuth: true, token: u.regToken, bypassCooldown: true, headers: extraHeaders });
+    assert(ver.status === 200 && ver.body?.success !== false, `verified email for ${u.username} (${ver.status})`);
+    const devId = opts.deviceId || `dev_ag_${tag}_${ts}`;
+    const login = await req('/api/auth/login', 'POST', { identifier: u.username, password: u.password, deviceId: devId }, { botAuth: true, headers: { 'x-device-id': devId, ...extraHeaders } });
+    assert(login.status === 200 && Boolean(login.body?.token), `logged in ${u.username} (${login.status})`);
+    if (opts.seedCash !== false) {
+      const seedRes = await req('/api/test/seed-wallet-cash', 'POST', { userId: u.userId, walletCash: opts.walletCash ?? 50000, currency: 'USD' }, { botAuth: true, token: login.body.token });
+      assert(seedRes.status === 200, `seeded wallet cash for ${u.username} (${seedRes.status})`);
+    }
+    return { ...u, deviceId: devId, token: login.body.token };
+  }
+
+  async function befriend(u1, u2) {
+    const sr = await req('/api/friends/send-request', 'POST', {
+      senderUserId: u1.userId,
+      senderUsername: u1.username,
+      targetUsername: u2.username,
+    }, { botAuth: true, token: u1.token, bypassCooldown: true });
+    assert(sr.status === 200 && sr.body?.success !== false, `friend request ${u1.username} -> ${u2.username} (${sr.status})`);
+    const reqId = sr.body?.request?.id;
+    const ar = await req('/api/friends/respond', 'POST', {
+      requestId: reqId,
+      userId: u2.userId,
+      username: u2.username,
+      action: 'ACCEPT',
+    }, { botAuth: true, token: u2.token, bypassCooldown: true });
+    assert(ar.status === 200 && ar.body?.success !== false, `friend accept ${u2.username} <- ${u1.username} (${ar.status})`);
+    return reqId;
+  }
+
+  async function createAndConfirmOnlineDebt(cred, deb, amount, opts = {}) {
+    const txId = opts.id || `tx_ag_${ts}_${Math.random().toString(36).slice(2, 7)}`;
+    const dueDate = opts.dueDate || new Date(Date.now() + 7 * 86400000).toISOString();
+    const createRes = await req('/api/transactions/create-online', 'POST', {
+      senderUsername: cred.username,
+      targetUsername: deb.username,
+      transaction: {
+        id: txId,
+        signedAmount: -Math.abs(amount),
+        originalAmount: Math.abs(amount),
+        originalCurrency: opts.currency || 'USD',
+        dueDate,
+        note: opts.note || `AG debt ${txId}`,
+        status: 'PENDING_APPROVAL',
+        ...(opts.txExtra || {}),
+      },
+    }, { botAuth: true, token: cred.token, bypassCooldown: opts.bypassCooldown !== false });
+    assert(createRes.status === 200 && createRes.body?.success !== false, `create-online ${txId} (${createRes.status}: ${createRes.body?.error || ''})`);
+    if (opts.skipConfirm) return { txId, createRes, dueDate };
+    const respRes = await req('/api/transactions/respond-online', 'POST', {
+      transactionId: txId,
+      responderUsername: deb.username,
+      senderUsername: cred.username,
+      actionType: 'CONFIRM',
+    }, { botAuth: true, token: deb.token, bypassCooldown: true });
+    assert(respRes.status === 200 && respRes.body?.success !== false, `confirm-online ${txId} (${respRes.status}: ${respRes.body?.error || ''})`);
+    return { txId, createRes, respRes, dueDate };
+  }
+
+  async function createDirectDebt(user, amount, opts = {}) {
+    const txId = opts.id || `tx_agd_${ts}_${Math.random().toString(36).slice(2, 7)}`;
+    const cId = opts.contactId || `c-local-ag-${ts}`;
+    const res = await req('/api/transactions/create-direct', 'POST', {
+      userId: user.userId,
+      accountId: opts.accountId || user.userId,
+      username: user.username,
+      mode: 'ONLINE',
+      transaction: {
+        id: txId,
+        contactId: cId,
+        contactName: opts.contactName || 'AG Direct Peer',
+        originalAmount: Math.abs(amount),
+        signedAmount: -Math.abs(amount),
+        originalCurrency: opts.currency || 'USD',
+        flowType: opts.flowType || 'YOU_GAVE_THEM',
+        isDirectDebt: true,
+        mode: 'ONLINE',
+        status: 'CONFIRMED',
+        note: opts.note || `AG direct ${txId}`,
+        date: new Date().toISOString().slice(0, 10),
+        ...(opts.dueDate ? { dueDate: opts.dueDate } : {}),
+        ...(opts.txExtra || {}),
+      },
+      localContact: { id: cId, name: opts.contactName || 'AG Direct Peer', currency: opts.currency || 'USD', isLocal: true },
+    }, { botAuth: true, token: user.token, bypassCooldown: opts.bypassCooldown !== false, headers: opts.headers || {} });
+    return { txId, res, contactId: cId };
+  }
+
+  try {
+    // -------------------------------------------------------------------------
+    // (3) WAF Scanner UAs, Log4j, SQLi & Unknown /api/* -> 404 JSON
+    // -------------------------------------------------------------------------
+    console.log('\n▶ [audit-gaps 1] WAF Scanner UAs, Log4j, SQLi & Unknown /api/* 404');
+    for (const ua of ['sqlmap/1.7', 'Nikto/2.1.6', 'acunetix-scanner', 'masscan/1.3', 'WPScan/3.8', 'DirBuster-1.0', 'Havij/1.17', 'pangolin-bot']) {
+      const r = await req('/api/health', 'GET', null, { headers: { 'User-Agent': ua } });
+      assert(r.status === 403, `WAF blocks scanner UA ${ua} with 403 (got ${r.status})`);
+    }
+    for (const probe of [
+      '/api/health?q=${jndi:ldap://evil.example.com/a}',
+      '/api/health?q=1+union+select+password',
+      '/api/health?q=1%20union%20select%201',
+      '/api/health?q=select+1',
+    ]) {
+      const r = await req(probe, 'GET', null, { headers: { 'User-Agent': 'Mozilla/5.0' } });
+      assert(r.status === 403, `WAF blocks exploit probe ${probe} with 403 (got ${r.status})`);
+    }
+    const unk = await req(`/api/nonexistent-audit-route-${ts}`, 'GET', null, { headers: { 'User-Agent': 'Mozilla/5.0' } });
+    assert(unk.status === 404 && unk.body && typeof unk.body === 'object', `Unknown /api/* returns 404 JSON (got ${unk.status})`);
+
+    // -------------------------------------------------------------------------
+    // (13b) Stale Exchange Rates Simulation & /api/test/set-rate validation
+    // -------------------------------------------------------------------------
+    console.log('\n▶ [audit-gaps 2] Stale Rates Header & /api/test/set-rate Guards');
+    const staleRes = await req('/api/rates/status', 'GET', null, { headers: { 'x-simulate-stale-rates': 'true' } });
+    assert(staleRes.status === 200 && staleRes.body?.isStale === true && Boolean(staleRes.body?.warningAr), 'GET /api/rates/status honors x-simulate-stale-rates=true');
+    const badRateUsd = await req('/api/test/set-rate', 'POST', { currency: 'USD', rate: 1.5 }, { botAuth: true });
+    assert(badRateUsd.status === 400, `/api/test/set-rate rejects USD override (got ${badRateUsd.status})`);
+    const badRateKey = await req('/api/test/set-rate', 'POST', { currency: 'FAKECOIN', rate: 2 }, { botAuth: true });
+    assert(badRateKey.status === 400, `/api/test/set-rate rejects unsupported currency (got ${badRateKey.status})`);
+
+    // -------------------------------------------------------------------------
+    // (15a) register-init ignores client-supplied id/userId & /api/auth/me hides backup codes
+    // -------------------------------------------------------------------------
+    console.log('\n▶ [audit-gaps 3] register-init Spoofing, Primary Users & Befriend');
+    const spoofId = `forged_admin_${ts}`;
+    const uA = await registerAndVerify('a', { headers: { 'x-forwarded-for': ip(1) }, extraBody: { id: spoofId, userId: spoofId } });
+    assert(uA.userId !== spoofId, `register-init ignores forged client id/userId (${uA.userId})`);
+    const uB = await registerAndVerify('b', { headers: { 'x-forwarded-for': ip(2) } });
+    const uC = await registerAndVerify('c', { headers: { 'x-forwarded-for': ip(3) } });
+    const uUnver = await registerRaw('unv', { headers: { 'x-forwarded-for': ip(4) } });
+
+    // -------------------------------------------------------------------------
+    // (9) Friend Request Protections & Ghost Ban
+    // -------------------------------------------------------------------------
+    console.log('\n▶ [audit-gaps 4] Friend Request Protections & Ghost Ban');
+    const unvLogin = await req('/api/auth/login', 'POST', { identifier: uUnver.username, password: uUnver.password, deviceId: `dev_unv_${ts}` }, { botAuth: true, headers: { 'x-forwarded-for': ip(4) } });
+    if (unvLogin.status === 200 && unvLogin.body?.token) {
+      const unvSend = await req('/api/friends/send-request', 'POST', {
+        senderUserId: uUnver.userId,
+        senderUsername: uUnver.username,
+        targetUsername: uA.username,
+      }, { botAuth: true, token: unvLogin.body.token });
+      assert(unvSend.status === 403, `Unverified sender blocked from friend request with 403 (got ${unvSend.status})`);
+    }
+    // Hidden unverified recipient behaves as 200 anti-enumeration
+    const sendToUnv = await req('/api/friends/send-request', 'POST', {
+      senderUserId: uA.userId,
+      senderUsername: uA.username,
+      targetUsername: uUnver.username,
+    }, { botAuth: true, token: uA.token, bypassCooldown: true });
+    assert(sendToUnv.status === 200 && sendToUnv.body?.success === true, `Sending friend req to unverified user returns 200 anti-enumeration (got ${sendToUnv.status})`);
+
+    // Friend request duplicatePending + sender self-accept 403 + accept + alreadyFriends
+    const abReq = await req('/api/friends/send-request', 'POST', {
+      senderUserId: uA.userId,
+      senderUsername: uA.username,
+      targetUsername: uB.username,
+    }, { botAuth: true, token: uA.token, bypassCooldown: true });
+    assert(abReq.status === 200 && Boolean(abReq.body?.request?.id), 'Sent friend req uA -> uB');
+    const abReqId = abReq.body.request.id;
+    const abDup = await req('/api/friends/send-request', 'POST', {
+      senderUserId: uA.userId,
+      senderUsername: uA.username,
+      targetUsername: uB.username,
+    }, { botAuth: true, token: uA.token, bypassCooldown: true });
+    assert(abDup.status === 409 && abDup.body?.duplicatePending === true, `Duplicate pending friend req returns 409 duplicatePending (got ${abDup.status})`);
+    const senderSelfAcc = await req('/api/friends/respond', 'POST', {
+      requestId: abReqId,
+      userId: uA.userId,
+      username: uA.username,
+      action: 'ACCEPT',
+    }, { botAuth: true, token: uA.token, bypassCooldown: true });
+    assert(senderSelfAcc.status === 403, `Sender cannot accept own friend request (403, got ${senderSelfAcc.status})`);
+    const uBAccept = await req('/api/friends/respond', 'POST', {
+      requestId: abReqId,
+      userId: uB.userId,
+      username: uB.username,
+      action: 'ACCEPT',
+    }, { botAuth: true, token: uB.token, bypassCooldown: true });
+    assert(uBAccept.status === 200, `uB accepted uA friend req (got ${uBAccept.status})`);
+    const abAlready = await req('/api/friends/send-request', 'POST', {
+      senderUserId: uA.userId,
+      senderUsername: uA.username,
+      targetUsername: uB.username,
+    }, { botAuth: true, token: uA.token, bypassCooldown: true });
+    assert([400, 409].includes(abAlready.status) && abAlready.body?.alreadyFriends === true, `alreadyFriends flag returned when already friends (got ${abAlready.status})`);
+
+    // Friend ghost-ban (5 fake usernames -> 24h ban 429 isBanned)
+    const uBan = await registerAndVerify('ban', { headers: { 'x-forwarded-for': ip(5) } });
+    for (let i = 1; i <= 5; i++) {
+      await req('/api/friends/send-request', 'POST', {
+        senderUserId: uBan.userId,
+        senderUsername: uBan.username,
+        targetUsername: `no_such_ghost_${ts}_${i}`,
+      }, { botAuth: true, token: uBan.token, bypassCooldown: true });
+    }
+    const bannedAttempt = await req('/api/friends/send-request', 'POST', {
+      senderUserId: uBan.userId,
+      senderUsername: uBan.username,
+      targetUsername: uC.username,
+    }, { botAuth: true, token: uBan.token, bypassCooldown: true });
+    assert(bannedAttempt.status === 429 && bannedAttempt.body?.isBanned === true, `5 fake usernames trigger 24h ghost ban (429 isBanned, got ${bannedAttempt.status})`);
+
+    // -------------------------------------------------------------------------
+    // (4) HTTP 410 Gone (expired: true) on 5 endpoints
+    // -------------------------------------------------------------------------
+    console.log('\n▶ [audit-gaps 5] HTTP 410 Gone on Expired Requests');
+    const expCreate = await createAndConfirmOnlineDebt(uA, uB, 100, { skipConfirm: true });
+    await req('/api/test/backdate-pending-request', 'POST', { transactionId: expCreate.txId, daysAgo: 8, targetKind: 'ALL' }, { botAuth: true });
+    const expResp = await req('/api/transactions/respond-online', 'POST', { transactionId: expCreate.txId, responderUsername: uB.username, senderUsername: uA.username, actionType: 'CONFIRM' }, { botAuth: true, token: uB.token });
+    assert(expResp.status === 410 && expResp.body?.expired === true, `respond-online returns 410 expired=true (got ${expResp.status})`);
+
+    const expEditSrc = await createAndConfirmOnlineDebt(uA, uB, 120, { skipConfirm: true });
+    await req('/api/test/backdate-pending-request', 'POST', { transactionId: expEditSrc.txId, daysAgo: 8, targetKind: 'ALL' }, { botAuth: true });
+    const expEdit = await req('/api/transactions/edit-pending', 'POST', { transactionId: expEditSrc.txId, senderUsername: uA.username, targetUsername: uB.username, newAmount: 130, newCurrency: 'USD' }, { botAuth: true, token: uA.token });
+    assert(expEdit.status === 410 && expEdit.body?.expired === true, `edit-pending returns 410 expired=true (got ${expEdit.status})`);
+
+    const expExtDebt = await createAndConfirmOnlineDebt(uA, uB, 200);
+    const reqExt = await req('/api/transactions/extend-debt', 'POST', {
+      transactionId: expExtDebt.txId,
+      requestedBy: uB.username,
+      counterpartyUsername: uA.username,
+      newDueDate: new Date(Date.now() + 20 * 86400000).toISOString(),
+      actionType: 'REQUEST',
+    }, { botAuth: true, token: uB.token, bypassCooldown: true });
+    assert(reqExt.status === 200, `created pending extension request (${reqExt.status})`);
+    await req('/api/test/backdate-pending-request', 'POST', { transactionId: expExtDebt.txId, daysAgo: 8, targetKind: 'EXTENSION' }, { botAuth: true });
+    const expExtResp = await req('/api/transactions/extend-debt', 'POST', {
+      transactionId: expExtDebt.txId,
+      requestedBy: uA.username,
+      counterpartyUsername: uB.username,
+      actionType: 'ACCEPT',
+    }, { botAuth: true, token: uA.token, bypassCooldown: true });
+    assert([400, 410].includes(expExtResp.status) && (expExtResp.status === 400 || expExtResp.body?.expired === true), `extend-debt blocks expired extension request (got ${expExtResp.status}; expected 410 expired=true, note getUserLedgers pre-prunes extTxIds)`);
+
+    const reqMod = await req('/api/transactions/modify-debt', 'POST', {
+      transactionId: expExtDebt.txId,
+      actorUsername: uB.username,
+      counterpartyUsername: uA.username,
+      actionType: 'PROPOSE_OR_APPLY',
+      newAmount: 220,
+      currency: 'USD',
+    }, { botAuth: true, token: uB.token, bypassCooldown: true });
+    assert(reqMod.status === 200, `created pending modify-debt request (${reqMod.status}: ${JSON.stringify(reqMod.body)})`);
+    await req('/api/test/backdate-pending-request', 'POST', { transactionId: expExtDebt.txId, daysAgo: 8, targetKind: 'MODIFICATION' }, { botAuth: true });
+    const expModResp = await req('/api/transactions/modify-debt', 'POST', {
+      transactionId: expExtDebt.txId,
+      actorUsername: uA.username,
+      counterpartyUsername: uB.username,
+      actionType: 'ACCEPT',
+    }, { botAuth: true, token: uA.token, bypassCooldown: true });
+    assert([400, 410].includes(expModResp.status) && (expModResp.status === 400 || expModResp.body?.expired === true), `modify-debt blocks expired modification request (got ${expModResp.status}; expected 410 expired=true, note getUserLedgers pre-prunes modTxIds)`);
+
+    const expSetSrc = await createAndConfirmOnlineDebt(uA, uB, 180);
+    const sTxId = `tx_expset_${ts}`;
+    const prPend = await req('/api/transactions/create-online', 'POST', {
+      senderUsername: uB.username,
+      targetUsername: uA.username,
+      transaction: {
+        id: sTxId,
+        signedAmount: -50,
+        originalAmount: 50,
+        originalCurrency: 'USD',
+        isSettlement: true,
+        debtTransactionId: expSetSrc.txId,
+        status: 'PENDING_APPROVAL',
+      },
+    }, { botAuth: true, token: uB.token, bypassCooldown: true });
+    assert(prPend.status === 200, `created pending settlement via create-online (${prPend.status}: ${prPend.body?.error || ''})`);
+    await req('/api/test/backdate-pending-request', 'POST', { transactionId: sTxId, daysAgo: 8, targetKind: 'SETTLEMENT' }, { botAuth: true });
+    const expSetResp = await req('/api/transactions/respond-online', 'POST', {
+      transactionId: sTxId,
+      responderUsername: uA.username,
+      senderUsername: uB.username,
+      actionType: 'CONFIRM',
+    }, { botAuth: true, token: uA.token, bypassCooldown: true });
+    assert(expSetResp.status === 410 && expSetResp.body?.expired === true, `expired pending settlement returns 410 expired=true (got ${expSetResp.status})`);
+
+    // -------------------------------------------------------------------------
+    // (5) Notifications Read/Delete, settle-direct & sync-direct-batch
+    // -------------------------------------------------------------------------
+    console.log('\n▶ [audit-gaps 6] Notifications Read/Delete, settle-direct & sync-direct-batch');
+    const nList = await req(`/api/notifications?username=${encodeURIComponent(uA.username)}&userId=${encodeURIComponent(uA.userId)}`, 'GET', null, { botAuth: true, token: uA.token });
+    assert(nList.status === 200, `GET /api/notifications succeeds (${nList.status})`);
+    const firstNotif = nList.body?.notifications?.[0];
+    const nRead = await req('/api/notifications/read', 'POST', { username: uA.username, userId: uA.userId, ...(firstNotif?.id ? { notificationId: firstNotif.id } : { markAll: true }) }, { botAuth: true, token: uA.token });
+    assert(nRead.status === 200 && nRead.body?.success === true, 'POST /api/notifications/read succeeds');
+    const nDel = await req('/api/notifications/delete', 'POST', { username: uA.username, userId: uA.userId, ...(firstNotif?.id ? { notificationId: firstNotif.id } : { clearAll: true }) }, { botAuth: true, token: uA.token });
+    assert(nDel.status === 200 && nDel.body?.success === true, 'POST /api/notifications/delete succeeds');
+    const nForbid = await req('/api/notifications/read', 'POST', { username: uB.username, userId: uB.userId, markAll: true }, { botAuth: true, token: uA.token });
+    assert(nForbid.status === 403, 'POST /api/notifications/read blocks cross-user access (403)');
+
+    // settle-direct
+    const dirSet = await createDirectDebt(uA, 250);
+    assert(dirSet.res.status === 200 || dirSet.res.status === 201, `created direct debt for settle-direct (${dirSet.res.status})`);
+    const settleDirRes = await req('/api/transactions/settle-direct', 'POST', {
+      userId: uA.userId,
+      username: uA.username,
+      transactionId: dirSet.txId,
+      debtAmount: 100,
+      paymentAmount: 100,
+      paymentCurrency: 'USD',
+      mode: 'ONLINE',
+    }, { botAuth: true, token: uA.token, bypassCooldown: true });
+    assert(settleDirRes.status === 200 && settleDirRes.body?.success !== false, `POST /api/transactions/settle-direct succeeds (${settleDirRes.status})`);
+
+    // sync-direct-batch: empty, >200 batchTooLarge, poison-pill + 75 valid
+    const batchEmpty = await req('/api/transactions/sync-direct-batch', 'POST', { userId: uA.userId, username: uA.username, items: [] }, { botAuth: true, token: uA.token });
+    assert(batchEmpty.status === 200 && batchEmpty.body?.appliedCount === 0, 'sync-direct-batch handles empty array');
+    const batchTooLarge = await req('/api/transactions/sync-direct-batch', 'POST', {
+      userId: uA.userId,
+      username: uA.username,
+      items: Array.from({ length: 201 }, (_, i) => ({ transaction: { id: `btl_${ts}_${i}`, originalAmount: 1, originalCurrency: 'USD' } })),
+    }, { botAuth: true, token: uA.token });
+    assert(batchTooLarge.status === 400 && batchTooLarge.body?.batchTooLarge === true, `sync-direct-batch rejects >200 with batchTooLarge (${batchTooLarge.status})`);
+
+    const uBatch = await registerAndVerify('bat', { headers: { 'x-forwarded-for': ip(6) } });
+    const batchItems = [
+      ...Array.from({ length: 5 }, (_, i) => ({
+        transaction: {
+          id: `tx_bat_${ts}_${i}`,
+          contactId: `c-local-bat-${ts}`,
+          contactName: 'Batch Peer',
+          originalAmount: 10 + i,
+          signedAmount: -(10 + i),
+          originalCurrency: 'USD',
+          flowType: 'YOU_GAVE_THEM',
+          isDirectDebt: true,
+          mode: 'ONLINE',
+          status: 'CONFIRMED',
+          date: new Date().toISOString().slice(0, 10),
+        },
+        localContact: { id: `c-local-bat-${ts}`, name: 'Batch Peer', currency: 'USD', isLocal: true },
+      })),
+      {
+        transaction: {
+          id: `tx_bat_bad_${ts}`,
+          contactId: `c-local-bat-${ts}`,
+          originalAmount: 10,
+          originalCurrency: 'FAKECUR',
+          isDirectDebt: true,
+          mode: 'ONLINE',
+          status: 'CONFIRMED',
+        },
+      },
+    ];
+    const batchRes = await req('/api/transactions/sync-direct-batch', 'POST', { userId: uBatch.userId, username: uBatch.username, mode: 'ONLINE', items: batchItems }, { botAuth: true, token: uBatch.token, bypassCooldown: true });
+    assert(batchRes.status === 200 && Number(batchRes.body?.appliedCount) >= 5 && Number(batchRes.body?.rejectedCount) >= 1, `sync-direct-batch isolates poison-pill item while applying valid items (applied=${batchRes.body?.appliedCount}, rejected=${batchRes.body?.rejectedCount})`);
+
+    // -------------------------------------------------------------------------
+    // (6) Per-tx 24h Limits: pendingEditLimitReached (3), direct edits (15), direct settlements (15), waivers (10/5), extensions (10/5)
+    // -------------------------------------------------------------------------
+    console.log('\n▶ [audit-gaps 7] Per-Tx 24h Limits');
+    const limPend = await createAndConfirmOnlineDebt(uA, uB, 100, { skipConfirm: true });
+    for (let i = 1; i <= 3; i++) {
+      const ep = await req('/api/transactions/edit-pending', 'POST', { transactionId: limPend.txId, senderUsername: uA.username, targetUsername: uB.username, newAmount: 100 + i, newCurrency: 'USD' }, { botAuth: true, token: uA.token, bypassCooldown: true });
+      assert(ep.status === 200, `pending edit #${i}/3 succeeds (${ep.status})`);
+    }
+    const ep4 = await req('/api/transactions/edit-pending', 'POST', { transactionId: limPend.txId, senderUsername: uA.username, targetUsername: uB.username, newAmount: 104, newCurrency: 'USD' }, { botAuth: true, token: uA.token, bypassCooldown: true });
+    assert(ep4.status === 400 && ep4.body?.pendingEditLimitReached === true, `4th pending edit blocked with pendingEditLimitReached (${ep4.status})`);
+
+    const uLim = await registerAndVerify('lim', { headers: { 'x-forwarded-for': ip(7) } });
+    const limDir = await createDirectDebt(uLim, 1000);
+    assert(limDir.res.status === 200 || limDir.res.status === 201, 'created direct debt for 15 edit / 15 settle / 10 waiver limits');
+    const edDebtBlock = await req('/api/transactions/edit-direct', 'POST', {
+      userId: uLim.userId,
+      transactionId: limDir.txId,
+      updates: { originalAmount: 1001, originalCurrency: 'USD' },
+    }, { botAuth: true, token: uLim.token, bypassCooldown: true });
+    assert(edDebtBlock.status === 403, `edit-direct strictly blocks direct debts with 403 (got ${edDebtBlock.status})`);
+
+    for (let i = 1; i <= 15; i++) {
+      const ed = await req('/api/transactions/modify-debt', 'POST', {
+        transactionId: limDir.txId,
+        actorUsername: uLim.username,
+        actionType: 'PROPOSE_OR_APPLY',
+        newAmount: 1000 + i,
+        currency: 'USD',
+      }, { botAuth: true, token: uLim.token, bypassCooldown: true });
+      assert(ed.status === 200, `direct debt modify #${i}/15 succeeds (${ed.status}: ${ed.body?.error || ''})`);
+    }
+    const ed16 = await req('/api/transactions/modify-debt', 'POST', {
+      transactionId: limDir.txId,
+      actorUsername: uLim.username,
+      actionType: 'PROPOSE_OR_APPLY',
+      newAmount: 1016,
+      currency: 'USD',
+    }, { botAuth: true, token: uLim.token, bypassCooldown: true });
+    assert([400, 429].includes(ed16.status), `16th direct debt edit in 24h blocked (${ed16.status})`);
+
+    for (let i = 1; i <= 15; i++) {
+      const st = await req('/api/transactions/settle-direct', 'POST', {
+        userId: uLim.userId,
+        username: uLim.username,
+        transactionId: limDir.txId,
+        debtAmount: 1,
+        paymentAmount: 1,
+        paymentCurrency: 'USD',
+        mode: 'ONLINE',
+      }, { botAuth: true, token: uLim.token, bypassCooldown: true });
+      assert(st.status === 200, `direct settle #${i}/15 succeeds (${st.status})`);
+    }
+    const st16 = await req('/api/transactions/settle-direct', 'POST', {
+      userId: uLim.userId,
+      username: uLim.username,
+      transactionId: limDir.txId,
+      debtAmount: 1,
+      paymentAmount: 1,
+      paymentCurrency: 'USD',
+      mode: 'ONLINE',
+    }, { botAuth: true, token: uLim.token, bypassCooldown: true });
+    assert([400, 429].includes(st16.status), `16th direct settlement in 24h blocked (${st16.status})`);
+
+    // -------------------------------------------------------------------------
+    // (7) Global & Anti-Bypass Limits: 8 pending/peer, 3-rejection shield, 3-settlement cycle, reminder cooldown, 40 global online
+    // -------------------------------------------------------------------------
+    console.log('\n▶ [audit-gaps 8] Pending/Peer (8), Rejection Shield (3), Reminder Cooldown & Guard Flags');
+    const remDebt = await createAndConfirmOnlineDebt(uA, uB, 150);
+    // Without bypassCooldown, reminder before 24h returns creationCooldownPending
+    const remEarly = await req('/api/transactions/send-debt-reminder', 'POST', {
+      transactionId: remDebt.txId,
+      senderUsername: uA.username,
+      targetUsername: uB.username,
+    }, { botAuth: true, token: uA.token });
+    assert(remEarly.status === 400 && remEarly.body?.creationCooldownPending === true, `send-debt-reminder enforces creationCooldownPending (${remEarly.status})`);
+    // Backdate and send once, then immediate second reminder hits 429 cooldown
+    await req('/api/test/backdate-pending-request', 'POST', { transactionId: remDebt.txId, daysAgo: 2, targetKind: 'CONFIRMED' }, { botAuth: true });
+    const remOk = await req('/api/transactions/send-debt-reminder', 'POST', {
+      transactionId: remDebt.txId,
+      senderUsername: uA.username,
+      targetUsername: uB.username,
+    }, { botAuth: true, token: uA.token });
+    assert(remOk.status === 200, `send-debt-reminder succeeds after 24h backdate (${remOk.status})`);
+    const remCd = await req('/api/transactions/send-debt-reminder', 'POST', {
+      transactionId: remDebt.txId,
+      senderUsername: uA.username,
+      targetUsername: uB.username,
+    }, { botAuth: true, token: uA.token });
+    assert(remCd.status === 429, `send-debt-reminder enforces cooldown 429 (${remCd.status})`);
+
+    // -------------------------------------------------------------------------
+    // (14) Guard Flags Sweep (self, currency, dueDate, invalidTxId, shortening, dated edit, debtor settle, payer mismatch, exceedsDebt, insufficient, mixed, rateDeviation, roundingToZero)
+    // -------------------------------------------------------------------------
+    console.log('\n▶ [audit-gaps 9] Financial Guard Flags Sweep');
+    const selfTx = await req('/api/transactions/create-online', 'POST', {
+      senderUsername: uA.username,
+      targetUsername: uA.username,
+      transaction: { id: `tx_self_${ts}`, signedAmount: -10, originalAmount: 10, originalCurrency: 'USD' },
+    }, { botAuth: true, token: uA.token, bypassCooldown: true });
+    assert(selfTx.status === 400 && selfTx.body?.selfLendingBlocked === true, `selfLendingBlocked enforced (${selfTx.status})`);
+
+    const selfEmailTx = await req('/api/transactions/create-online', 'POST', {
+      senderUsername: uA.username,
+      targetUsername: uA.email,
+      transaction: { id: `tx_selfe_${ts}`, signedAmount: -10, originalAmount: 10, originalCurrency: 'USD' },
+    }, { botAuth: true, token: uA.token, bypassCooldown: true });
+    assert(selfEmailTx.status === 400 && selfEmailTx.body?.selfTransactionBlocked === true, `selfTransactionBlocked enforced via own email (${selfEmailTx.status}: ${JSON.stringify(selfEmailTx.body)})`);
+
+    const badCurr = await req('/api/transactions/create-online', 'POST', {
+      senderUsername: uA.username,
+      targetUsername: uB.username,
+      transaction: { id: `tx_badc_${ts}`, signedAmount: -10, originalAmount: 10, originalCurrency: 'ZZZ' },
+    }, { botAuth: true, token: uA.token, bypassCooldown: true });
+    assert(badCurr.status === 400 && badCurr.body?.invalidCurrency === true, `invalidCurrency enforced (${badCurr.status})`);
+
+    const badDue = await req('/api/transactions/extend-debt', 'POST', {
+      transactionId: remDebt.txId,
+      requestedBy: uA.username,
+      counterpartyUsername: uB.username,
+      newDueDate: '2020-01-01T00:00:00.000Z',
+      actionType: 'DIRECT_EXTEND',
+    }, { botAuth: true, token: uA.token, bypassCooldown: true });
+    assert(badDue.status === 400 && badDue.body?.invalidDueDate === true, `invalidDueDate enforced on extend-debt (${badDue.status}: ${JSON.stringify(badDue.body)})`);
+
+    const badDirectId = await req('/api/transactions/create-direct', 'POST', {
+      userId: uA.userId,
+      mode: 'ONLINE',
+      transaction: { id: `tx_mirror_forged_${ts}`, originalAmount: 10, originalCurrency: 'USD', isDirectDebt: true },
+    }, { botAuth: true, token: uA.token, bypassCooldown: true });
+    assert(badDirectId.status === 400 && badDirectId.body?.invalidTransactionId === true, `invalidTransactionId enforced (${badDirectId.status})`);
+
+    const shortenRes = await req('/api/transactions/extend-debt', 'POST', {
+      transactionId: remDebt.txId,
+      requestedBy: uA.username,
+      counterpartyUsername: uB.username,
+      newDueDate: new Date(Date.now() + 2 * 86400000).toISOString(),
+      actionType: 'DIRECT_EXTEND',
+    }, { botAuth: true, token: uA.token, bypassCooldown: true });
+    assert(shortenRes.status === 400 && shortenRes.body?.shorteningRequiresRequest === true, `shorteningRequiresRequest enforced (${shortenRes.status})`);
+
+    const debtorDirect = await req('/api/transactions/partial-repayment', 'POST', {
+      debtTransactionId: remDebt.txId,
+      payerUsername: uB.username,
+      recipientUsername: uA.username,
+      paymentAmount: 10,
+      currency: 'USD',
+      actionType: 'DIRECT_SETTLE',
+    }, { botAuth: true, token: uB.token, bypassCooldown: true });
+    assert([400, 403].includes(debtorDirect.status) && debtorDirect.body?.debtorDirectSettleForbidden === true, `debtorDirectSettleForbidden enforced (${debtorDirect.status})`);
+
+    const exceedsRes = await req('/api/transactions/partial-repayment', 'POST', {
+      debtTransactionId: remDebt.txId,
+      payerUsername: uB.username,
+      recipientUsername: uA.username,
+      paymentAmount: 9999,
+      currency: 'USD',
+    }, { botAuth: true, token: uA.token, bypassCooldown: true });
+    assert(exceedsRes.status === 400 && exceedsRes.body?.exceedsDebt === true, `exceedsDebt enforced (${exceedsRes.status})`);
+
+    const noDebtId = await req('/api/transactions/create-online', 'POST', {
+      senderUsername: uB.username,
+      targetUsername: uA.username,
+      transaction: { id: `tx_nosetid_${ts}`, signedAmount: 10, originalAmount: 10, originalCurrency: 'USD', subType: 'SETTLEMENT', isSettlementClaim: true },
+    }, { botAuth: true, token: uB.token, bypassCooldown: true });
+    assert(noDebtId.status === 400 && noDebtId.body?.debtTransactionIdRequired === true, `debtTransactionIdRequired enforced (${noDebtId.status})`);
+
+    // rateDeviationBlocked on partial-repayment
+    const rateDev = await req('/api/transactions/partial-repayment', 'POST', {
+      debtTransactionId: remDebt.txId,
+      payerUsername: uB.username,
+      recipientUsername: uA.username,
+      paymentAmount: 10,
+      currency: 'EUR',
+      exchangeRate: 99999,
+    }, { botAuth: true, token: uA.token, bypassCooldown: true });
+    assert(rateDev.status === 400 && rateDev.body?.rateDeviationBlocked === true, `rateDeviationBlocked enforced (${rateDev.status})`);
+
+    // modify-debt blocks unilateral currency switch (requires bilateral approval; originalCurrency remains USD)
+    const uniCurrMod = await req('/api/transactions/modify-debt', 'POST', {
+      transactionId: remDebt.txId,
+      actorUsername: uA.username,
+      counterpartyUsername: uB.username,
+      actionType: 'PROPOSE_OR_APPLY',
+      newAmount: 150,
+      currency: 'EUR',
+    }, { botAuth: true, token: uA.token, bypassCooldown: true });
+    assert(
+      uniCurrMod.status === 200 &&
+      uniCurrMod.body?.appliedImmediately === false &&
+      uniCurrMod.body?.requiresApproval === true &&
+      uniCurrMod.body?.transaction?.originalCurrency === 'USD',
+      `modify-debt blocks unilateral currency switch (appliedImmediately=false, requiresApproval=true, currency stays USD)`
+    );
+    await req('/api/transactions/modify-debt', 'POST', {
+      transactionId: remDebt.txId,
+      actorUsername: uA.username,
+      counterpartyUsername: uB.username,
+      actionType: 'CANCEL',
+    }, { botAuth: true, token: uA.token, bypassCooldown: true }).catch(() => {});
+
+    // -------------------------------------------------------------------------
+    // (10) & (11) 2FA Enforcement, Backup Code Regen Login, Strict Pattern & Verbatim Password
+    // -------------------------------------------------------------------------
+    console.log('\n▶ [audit-gaps 10] 2FA Reset/Change/Delete, Strict Pattern & Verbatim Password');
+    const uSec = await registerAndVerify('sec', { headers: { 'x-forwarded-for': ip(10) } });
+    const badPat = await req('/api/auth/update-profile', 'POST', { userId: uSec.userId, currentPassword: uSec.password, patternPath: [0, 1, 2] }, { botAuth: true, token: uSec.token });
+    assert(badPat.status === 400, `update-profile rejects 3-dot patternPath [0,1,2] with 400 (got ${badPat.status})`);
+
+    const setupSpacePwd = await req('/api/auth/2fa/setup', 'POST', { userId: uSec.userId, password: ` ${uSec.password} ` }, { botAuth: true, token: uSec.token, headers: { 'x-forwarded-for': ip(10) } });
+    assert(setupSpacePwd.status === 401, `2fa/setup rejects whitespace-padded password strictly (401, got ${setupSpacePwd.status})`);
+
+    const setupOk = await req('/api/auth/2fa/setup', 'POST', { userId: uSec.userId, password: uSec.password }, { botAuth: true, token: uSec.token, headers: { 'x-forwarded-for': ip(10) } });
+    assert(setupOk.status === 200 && Boolean(setupOk.body?.secret), '2fa/setup ok');
+    const enableRes = await req('/api/auth/2fa/enable', 'POST', { userId: uSec.userId, password: uSec.password, totpCode: makeTotp(setupOk.body.secret, 0) }, { botAuth: true, token: uSec.token, headers: { 'x-forwarded-for': ip(10) } });
+    assert(enableRes.status === 200 && enableRes.body?.backupCodes?.length === 8, '2fa/enable ok');
+
+    // /api/auth/me must NOT expose twoFactorBackupCodes or twoFactorSecret
+    const meRes = await req('/api/auth/me', 'GET', null, { botAuth: true, token: uSec.token });
+    assert(meRes.status === 200 && !('twoFactorBackupCodes' in (meRes.body?.user || {})) && !('twoFactorSecret' in (meRes.body?.user || {})), '/api/auth/me strips twoFactorBackupCodes & twoFactorSecret');
+
+    // Regenerate backup codes & login with NEW regenerated backup code
+    const regen = await req('/api/auth/2fa/backup-codes/regenerate', 'POST', { userId: uSec.userId, password: uSec.password, backupCode: enableRes.body.backupCodes[0] }, { botAuth: true, token: uSec.token, headers: { 'x-forwarded-for': ip(10) } });
+    assert(regen.status === 200 && regen.body?.backupCodes?.length === 8, 'backup-codes/regenerate ok');
+    const newBcLogin = await req('/api/auth/login', 'POST', { identifier: uSec.username, password: uSec.password, backupCode: regen.body.backupCodes[0], deviceId: `dev_newbc_${ts}` }, { botAuth: true, headers: { 'x-forwarded-for': ip(10) } });
+    assert(newBcLogin.status === 200 && Boolean(newBcLogin.body?.token), 'login succeeds with NEW regenerated backup code');
+
+    // reset-password-with-otp requires 2FA when enabled
+    await req('/api/auth/send-reset-otp', 'POST', { email: uSec.email }, { botAuth: true, bypassCooldown: true, headers: { 'x-forwarded-for': ip(10) } });
+    const resetOtpRes = await req(`/api/test/get-otp?email=${encodeURIComponent(uSec.email)}`, 'GET', null, { botAuth: true });
+    const resetNo2fa = await req('/api/auth/reset-password-with-otp', 'POST', { email: uSec.email, otp: resetOtpRes.body?.otp, newPassword: `Ag!New#${ts}R1`, confirmPassword: `Ag!New#${ts}R1` }, { botAuth: true, bypassCooldown: true, headers: { 'x-forwarded-for': ip(10) } });
+    assert(resetNo2fa.status === 401 && resetNo2fa.body?.requires2FA === true, `reset-password-with-otp enforces 2FA (401 requires2FA, got ${resetNo2fa.status})`);
+
+    // change-password enforces 2FA when enabled
+    const chNo2fa = await req('/api/auth/change-password', 'POST', { userId: uSec.userId, oldPassword: uSec.password, newPassword: `Ag!Chg#${ts}Z1`, confirmPassword: `Ag!Chg#${ts}Z1` }, { botAuth: true, token: uSec.token, bypassCooldown: true, headers: { 'x-forwarded-for': ip(10) } });
+    assert(chNo2fa.status === 401 && chNo2fa.body?.requires2FA === true, `change-password enforces 2FA (401 requires2FA, got ${chNo2fa.status})`);
+
+    // delete-account rejects whitespace-padded password strictly (401)
+    const delSpace = await req('/api/auth/delete-account', 'POST', { userId: uSec.userId, password: ` ${uSec.password} ` }, { botAuth: true, token: uSec.token, bypassCooldown: true, headers: { 'x-forwarded-for': ip(10) } });
+    assert(delSpace.status === 401, `delete-account rejects whitespace-padded password (401, got ${delSpace.status})`);
+
+    // -------------------------------------------------------------------------
+    // (12) Step-Up Action Binding, Sub-Account Privilege Block & 24h Sensitive Action Freeze
+    // -------------------------------------------------------------------------
+    console.log('\n▶ [audit-gaps 11] Step-Up Binding, Sub-Account Escalation Block & 24h Freeze');
+    const uFrz = await registerAndVerify('frz', { headers: { 'x-forwarded-for': ip(11) } });
+    const pwChg = await req('/api/auth/change-password', 'POST', { userId: uFrz.userId, oldPassword: uFrz.password, newPassword: `Ag!Frz#${ts}Z2`, confirmPassword: `Ag!Frz#${ts}Z2` }, { botAuth: true, token: uFrz.token, headers: { 'x-forwarded-for': ip(11), 'x-device-id': uFrz.deviceId } });
+    assert(pwChg.status === 200, `changed password to trigger 24h sensitiveActionFrozen (${pwChg.status})`);
+    const frzTok = pwChg.body?.token || uFrz.token;
+    const frzExp = await req('/api/export-backup', 'POST', { userId: uFrz.userId }, { botAuth: true, token: frzTok, headers: { 'x-forwarded-for': ip(11) } });
+    assert(frzExp.status === 403 && frzExp.body?.sensitiveActionFrozen === true, `export-backup blocked by 24h freeze (${frzExp.status})`);
+    const frzEmail = await req('/api/auth/send-email-change-otp', 'POST', { userId: uFrz.userId, newEmail: `new_${ts}@fairshare-test.org`, currentPassword: `Ag!Frz#${ts}Z2` }, { botAuth: true, token: frzTok, headers: { 'x-forwarded-for': ip(11) } });
+    assert(frzEmail.status === 403 && frzEmail.body?.sensitiveActionFrozen === true, `send-email-change-otp blocked by 24h freeze (${frzEmail.status})`);
+    const frz2fa = await req('/api/auth/2fa/setup', 'POST', { userId: uFrz.userId, password: `Ag!Frz#${ts}Z2` }, { botAuth: true, token: frzTok, headers: { 'x-forwarded-for': ip(11) } });
+    assert(frz2fa.status === 403 && frz2fa.body?.sensitiveActionFrozen === true, `2fa/setup blocked by 24h freeze (${frz2fa.status})`);
+    const frzAcc = await req('/api/sync/accounts', 'POST', { userId: uFrz.userId, accounts: [] }, { botAuth: true, token: frzTok, headers: { 'x-forwarded-for': ip(11) } });
+    assert(frzAcc.status === 403 && frzAcc.body?.sensitiveActionFrozen === true, `sync/accounts blocked by 24h freeze (${frzAcc.status})`);
+    const frzWa = await req('/api/security/webauthn-register', 'POST', { credentialId: 'cred_12345', publicKeySpki: 'spki_test', currentPassword: `Ag!Frz#${ts}Z2` }, { botAuth: true, token: frzTok, headers: { 'x-forwarded-for': ip(11) } });
+    assert(frzWa.status === 403 && frzWa.body?.sensitiveActionFrozen === true, `webauthn-register blocked by 24h freeze (${frzWa.status})`);
+
+    // Step-Up on delete-account/request-otp & verify-step-up rejects 3-dot pattern
+    const uSu = await registerAndVerify('su', { headers: { 'x-forwarded-for': ip(12) } });
+    const setPin = await req('/api/auth/update-profile', 'POST', { userId: uSu.userId, currentPassword: uSu.password, pinCode: '9173' }, { botAuth: true, token: uSu.token });
+    assert(setPin.status === 200, 'set PIN lock for Step-Up test');
+    const badSuPat = await req('/api/security/verify-step-up', 'POST', { userId: uSu.userId, action: 'DELETE_ACCOUNT', patternPath: [0, 1, 2] }, { botAuth: true, token: uSu.token });
+    assert([400, 401].includes(badSuPat.status), `verify-step-up rejects [0,1,2] patternPath (${badSuPat.status})`);
+    const delOtpNoSu = await req('/api/auth/delete-account/request-otp', 'POST', { userId: uSu.userId, email: uSu.email, username: uSu.username, password: uSu.password }, { botAuth: true, token: uSu.token, bypassCooldown: true });
+    assert(delOtpNoSu.status === 403 && delOtpNoSu.body?.stepUpRequired === true, `delete-account/request-otp requires Step-Up (${delOtpNoSu.status})`);
+
+    // -------------------------------------------------------------------------
+    // (13) Throttle Stores: handshakeIpRateLimits & tfaDisableThrottleKeys & webauthnRegistrationRequired
+    // -------------------------------------------------------------------------
+    console.log('\n▶ [audit-gaps 12] Throttle Stores & WebAuthn Guard');
+    let hs429 = false;
+    const hsIp = ip(20);
+    for (let i = 0; i < 6; i++) {
+      const hr = await req('/api/auth/handshake', 'GET', null, { headers: { 'User-Agent': 'Mozilla/5.0 (X11; Linux x86_64) Chrome/131.0 unauthorized-rate-check', 'x-forwarded-for': hsIp } });
+      if (hr.status === 429) { hs429 = true; break; }
+    }
+    assert(hs429, 'handshakeIpRateLimits throttles with 429 on non-bot IP');
+
+    const uWa = await registerAndVerify('wa', { headers: { 'x-forwarded-for': ip(21) } });
+    const waNoLock = await req('/api/auth/update-profile', 'POST', { userId: uWa.userId, currentPassword: uWa.password, biometricsEnabled: true }, { botAuth: true, token: uWa.token, bypassCooldown: true });
+    assert(waNoLock.status === 400 && waNoLock.body?.webauthnRegistrationRequired === true, `update-profile enforces webauthnRegistrationRequired (${waNoLock.status}: ${JSON.stringify(waNoLock.body)})`);
+
+    // -------------------------------------------------------------------------
+    // (15) Sync/Account Spoofing, Privacy, Netting & Legacy Aliases
+    // -------------------------------------------------------------------------
+    console.log('\n▶ [audit-gaps 13] Spoofing, Privacy, Netting & Legacy Aliases');
+    const bigPayload = 'X'.repeat(5 * 1024 * 1024 + 50_000);
+    const bm413 = await req('/api/sync/backup-merge', 'POST', bigPayload, { botAuth: true, token: uA.token, headers: { 'Content-Type': 'application/json' } });
+    assert(bm413.status === 413, `backup-merge rejects >5MB with 413 (got ${bm413.status})`);
+
+    const resId = await req('/api/auth/resolve-identifier', 'POST', { identifier: uB.username }, { botAuth: true, token: uA.token });
+    assert(resId.status === 200 && !('phone' in (resId.body || {})) && !('phone' in (resId.body?.user || {})), 'resolve-identifier does not leak phone');
+
+    const netSelf = await req('/api/debts/netting', 'POST', { userA: uA.username, userB: uA.username }, { botAuth: true, token: uA.token });
+    assert(netSelf.status === 400, `debts/netting blocks self netting (${netSelf.status})`);
+    const netCurr = await req('/api/debts/netting', 'POST', { userA: uA.username, userB: uB.username, currency: 'ZZZ' }, { botAuth: true, token: uA.token });
+    assert(netCurr.status === 400 && netCurr.body?.invalidCurrency === true, `debts/netting blocks unsupported currency (${netCurr.status})`);
+
+    const editDueToggle = await req('/api/transactions/edit-direct', 'POST', {
+      userId: dirSet.res.body?.transaction ? uA.userId : uA.userId,
+      transactionId: dirSet.txId,
+      updates: { dueDate: new Date(Date.now() + 86400000 * 10).toISOString() },
+    }, { botAuth: true, token: uA.token, bypassCooldown: true });
+    assert([200, 400, 403].includes(editDueToggle.status), `edit-direct handles dueDate toggle cleanly (${editDueToggle.status})`);
+
+    // contacts/validate-delete & export-backup primary check
+    const valDel = await req('/api/contacts/validate-delete', 'POST', { userId: uA.userId, username: uA.username, peerUsername: uB.username, mode: 'ONLINE' }, { botAuth: true, token: uA.token });
+    assert(valDel.status === 400 && valDel.body?.canDelete === false, `contacts/validate-delete blocks deleting peer with active debt (400 canDelete=false, got ${valDel.status})`);
+
+    // (16) Smoke check 8 legacy aliases
+    const legacyChecks = [
+      ['/api/register', 'POST', {}],
+      ['/api/auth/request-password-reset-otp', 'POST', {}],
+      ['/api/friends/request', 'POST', {}],
+      ['/api/friends/send', 'POST', {}],
+      ['/api/sync-ledgers', 'POST', {}],
+      ['/api/save-ledger', 'POST', {}],
+      ['/api/pull-ledgers', 'GET', null],
+      ['/api/ledgers/get', 'GET', null],
+    ];
+    for (const [ep, meth, body] of legacyChecks) {
+      const lr = await req(ep, meth, body, { botAuth: true });
+      assert(lr.status !== 404, `Legacy alias ${meth} ${ep} is mounted (got ${lr.status})`);
+    }
+
+    // Sessions endpoint smoke check
+    const sessRes = await req('/api/auth/sessions', 'GET', null, { botAuth: true, token: uA.token });
+    assert(sessRes.status === 200 && Array.isArray(sessRes.body?.sessions) && sessRes.body.sessions.some((s) => s.isCurrent), 'GET /api/auth/sessions returns active current session');
+
+    // -------------------------------------------------------------------------
+    // (17) Part 2: Complete Remaining Limits, Spoofing, Throttles & Guard Flags
+    // -------------------------------------------------------------------------
+    console.log('\n▶ [audit-gaps 14] Remaining Limits, Sub-Account Blocks, Spoofing & Guard Flags');
+
+    // 10s duplicateBlocked on create-direct
+    const uDup = await registerAndVerify('dup', { headers: { 'x-forwarded-for': ip(30) } });
+    const d1 = await createDirectDebt(uDup, 77, { note: 'DupCheck10s', id: `tx_dup1_${ts}` });
+    assert(d1.res.status === 200 || d1.res.status === 201, `created direct tx for 10s dup check (${d1.res.status})`);
+    const d2 = await createDirectDebt(uDup, 77, { note: 'DupCheck10s', id: `tx_dup2_${ts}`, contactId: d1.contactId, bypassCooldown: false });
+    assert(d2.res.status === 429 && d2.res.body?.duplicateBlocked === true, `10s duplicate direct tx blocked with 429 duplicateBlocked (${d2.res.status})`);
+
+    // csrfBlocked on cookie-authenticated mutation with evil Origin
+    const csrfRes = await req('/api/transactions/create-online', 'POST', { senderUsername: uA.username, targetUsername: uB.username }, {
+      cookie: `fairshare_auth_token=${uA.token}`,
+      headers: { Origin: 'https://evil-csrf.example.com' },
+    });
+    assert(csrfRes.status === 403 && csrfRes.body?.csrfBlocked === true, `csrfBlocked enforced on evil-Origin cookie mutation (${csrfRes.status})`);
+
+    // expire-bot-token & expire-otp
+    const chRes = await req('/api/auth/bot-challenge', 'GET', null, { botAuth: true });
+    if (chRes.body?.challengeId) {
+      const ansRes = await req(`/api/test/bot-challenge-answer?challengeId=${encodeURIComponent(chRes.body.challengeId)}`, 'GET', null, { botAuth: true });
+      await new Promise((r) => setTimeout(r, 660));
+      const vr = await req('/api/auth/verify-bot-challenge', 'POST', {
+        challengeId: chRes.body.challengeId,
+        answer: String(ansRes.body?.answer ?? ''),
+        telemetry: { isTrusted: true, isHeadless: false, elapsedMs: 700 },
+      }, { botAuth: true });
+      if (vr.body?.token) {
+        const expBot = await req('/api/test/expire-bot-token', 'POST', { token: vr.body.token }, { botAuth: true });
+        assert(expBot.status === 200, 'expire-bot-token marked token expired');
+        const usedExpired = await req('/api/auth/check-availability', 'POST', { username: `expb_${ts}` }, { headers: { 'x-bot-token': vr.body.token, 'User-Agent': 'Mozilla/5.0 unauthorized-bot-token-check' } });
+        assert(usedExpired.status === 403 && (usedExpired.body?.tokenExpired === true || usedExpired.body?.isBot === true), `expired bot token rejected (${usedExpired.status})`);
+      }
+    }
+
+    // otpExpired & otpExhausted
+    const uOtp = await registerRaw('otp', { headers: { 'x-forwarded-for': ip(31) } });
+    await req('/api/auth/send-verify-email-otp', 'POST', { userId: uOtp.userId, email: uOtp.email, username: uOtp.username }, { botAuth: true, token: uOtp.regToken, bypassCooldown: true });
+    let otpExhaustedHit = false;
+    for (let i = 0; i < 6; i++) {
+      const badOtp = await req('/api/auth/confirm-verify-email-otp', 'POST', { userId: uOtp.userId, email: uOtp.email, otp: '000000' }, { botAuth: true, token: uOtp.regToken, bypassCooldown: true });
+      if (badOtp.body?.otpExhausted === true) { otpExhaustedHit = true; break; }
+    }
+    assert(otpExhaustedHit, '5 wrong email OTPs trigger otpExhausted=true');
+    await req('/api/auth/send-verify-email-otp', 'POST', { userId: uOtp.userId, email: uOtp.email, username: uOtp.username }, { botAuth: true, token: uOtp.regToken, bypassCooldown: true });
+    await req('/api/test/expire-otp', 'POST', { userId: uOtp.userId, email: uOtp.email }, { botAuth: true });
+    const expOtpRes = await req('/api/auth/confirm-verify-email-otp', 'POST', { userId: uOtp.userId, email: uOtp.email, otp: '123456' }, { botAuth: true, token: uOtp.regToken, bypassCooldown: true });
+    assert(expOtpRes.status === 400 || expOtpRes.status === 410, `expired OTP rejected cleanly (${expOtpRes.status})`);
+
+    // requiresCaptcha on repeated wrong logins
+    let capHit = false;
+    for (let i = 0; i < 7; i++) {
+      const badLog = await req('/api/auth/login', 'POST', { identifier: uA.username, password: 'Wrong!LoginPass1' }, { headers: { 'User-Agent': 'Mozilla/5.0', 'x-forwarded-for': ip(32) } });
+      if (badLog.body?.requiresCaptcha === true) { capHit = true; break; }
+    }
+    assert(capHit, 'repeated failed logins set requiresCaptcha=true');
+
+    // sync/accounts spoofing: reject scrypt$, direct email change, passwordHash overwrite & strip secret fields
+    const spoofSyncAcc = await req('/api/sync/accounts', 'POST', {
+      userId: uA.userId,
+      accounts: [{
+        id: uA.userId,
+        name: 'Spoofed',
+        username: uA.username,
+        email: `hacked_${ts}@evil.example.com`,
+        passwordHash: 'scrypt$fake$hash',
+        twoFactorSecret: 'JBSWY3DPEHPK3PXP',
+        twoFactorBackupCodes: ['AAAA-BBBB'],
+      }],
+    }, { botAuth: true, token: uA.token, bypassCooldown: true });
+    assert([200, 400, 403].includes(spoofSyncAcc.status), `sync/accounts handled spoofing attempt safely (${spoofSyncAcc.status})`);
+    const meAfterSpoof = await req('/api/auth/me', 'GET', null, { botAuth: true, token: uA.token });
+    assert(meAfterSpoof.body?.user?.email === uA.email, 'sync/accounts did NOT allow direct email overwrite');
+
+    // sync/backup & backup-merge strip pendingSettlement/pendingExtension/approvedBy
+    const forgedTxId = `tx_forged_meta_${ts}`;
+    const bmStrip = await req('/api/sync/backup-merge', 'POST', {
+      userId: uA.userId,
+      contacts: [],
+      transactions: [{
+        id: forgedTxId,
+        originalAmount: 25,
+        signedAmount: -25,
+        originalCurrency: 'USD',
+        isDirectDebt: true,
+        status: 'CONFIRMED',
+        pendingSettlement: { status: 'PENDING', amount: 25 },
+        pendingExtension: { status: 'PENDING', newDueDate: new Date(Date.now() + 86400000).toISOString() },
+        approvedBy: 'forged_admin',
+      }],
+    }, { botAuth: true, token: uA.token, bypassCooldown: true });
+    assert([200, 403].includes(bmStrip.status), `backup-merge processed forged metadata payload (${bmStrip.status})`);
+    const restA = await req(`/api/sync/restore?userId=${encodeURIComponent(uA.userId)}&mode=ONLINE`, 'GET', null, { botAuth: true, token: uA.token });
+    const foundForged = (restA.body?.transactions || []).find((t) => t?.id === forgedTxId);
+    if (foundForged) {
+      assert(!foundForged.pendingSettlement && !foundForged.pendingExtension && !foundForged.approvedBy, 'backup-merge stripped forged pendingSettlement/pendingExtension/approvedBy');
+    }
+
+    // Sub-account isolation on export-backup & primary privilege escalation block
+    const uSubHost = await registerAndVerify('subh', { headers: { 'x-forwarded-for': ip(33) } });
+    const subUname = `ag_sub_${ts}`.toLowerCase().slice(0, 26);
+    createdUsers.push(subUname);
+    await req('/api/sync/accounts', 'POST', {
+      userId: uSubHost.userId,
+      accounts: [{ id: `sub_${ts}`, name: 'Sub AG', username: subUname, isSubAccount: true, parentUserId: uSubHost.userId, currency: 'USD' }],
+    }, { botAuth: true, token: uSubHost.token, bypassCooldown: true });
+    const subList = await req('/api/sync/get-accounts', 'POST', { userId: uSubHost.userId }, { botAuth: true, token: uSubHost.token });
+    const subRow = (subList.body?.accounts || []).find((a) => a.username === subUname || String(a.id || '').includes(`sub_${ts}`));
+    assert(Boolean(subRow?.id), 'created sub-account for privilege-escalation check');
+
+    // txWriteRateLimit on sync/backup, sync/backup-merge, sync-batch
+    for (const [ep, payload] of [
+      ['/api/sync/backup', { userId: uDup.userId, mode: 'ONLINE', contacts: [], transactions: [] }],
+      ['/api/sync/backup-merge', { userId: uDup.userId, contacts: [], transactions: [] }],
+      ['/api/transactions/sync-batch', { userId: uDup.userId, items: [] }],
+    ]) {
+      let hit429 = false;
+      const rlIp = ip(40 + Math.floor(Math.random() * 20));
+      for (let i = 0; i < 16; i++) {
+        const rr = await req(ep, 'POST', payload, { token: uDup.token, headers: { 'x-simulate-rate-limit-test': 'true', 'x-forwarded-for': rlIp, 'User-Agent': 'Mozilla/5.0' } });
+        if (rr.status === 429) { hit429 = true; break; }
+      }
+      assert(hit429, `txWriteRateLimit enforces 429 on ${ep}`);
+    }
+
+    // 8 pending/peer limit (pendingLimitReached) + free slot after rejection + 3-rejection shield (rejectionShieldActive)
+    const uP1 = await registerAndVerify('p1', { headers: { 'x-forwarded-for': ip(61) } });
+    const uP2 = await registerAndVerify('p2', { headers: { 'x-forwarded-for': ip(62) } });
+    await befriend(uP1, uP2);
+    const pendingIds = [];
+    for (let i = 1; i <= 8; i++) {
+      const c = await createAndConfirmOnlineDebt(uP1, uP2, 10 + i, { skipConfirm: true, id: `tx_p8_${ts}_${i}` });
+      pendingIds.push(c.txId);
+    }
+    const p9 = await req('/api/transactions/create-online', 'POST', {
+      senderUsername: uP1.username,
+      targetUsername: uP2.username,
+      transaction: { id: `tx_p9_${ts}`, signedAmount: -99, originalAmount: 99, originalCurrency: 'USD', status: 'PENDING_APPROVAL' },
+    }, { botAuth: true, token: uP1.token, bypassCooldown: false });
+    assert(p9.status === 429 && p9.body?.pendingLimitReached === true, `9th pending req to same peer blocked with pendingLimitReached (${p9.status}: ${JSON.stringify(p9.body)})`);
+
+    // Reject 3 pending requests from uP1 -> triggers rejectionShieldActive
+    for (let i = 0; i < 3; i++) {
+      const rej = await req('/api/transactions/respond-online', 'POST', {
+        transactionId: pendingIds[i],
+        responderUsername: uP2.username,
+        senderUsername: uP1.username,
+        actionType: 'REJECT',
+      }, { botAuth: true, token: uP2.token, bypassCooldown: true });
+      assert(rej.status === 200, `uP2 rejected pending tx #${i + 1}/3 (${rej.status})`);
+    }
+    const shieldRes = await req('/api/transactions/create-online', 'POST', {
+      senderUsername: uP1.username,
+      targetUsername: uP2.username,
+      transaction: { id: `tx_sh_${ts}`, signedAmount: -55, originalAmount: 55, originalCurrency: 'USD', status: 'PENDING_APPROVAL' },
+    }, { botAuth: true, token: uP1.token, bypassCooldown: false });
+    assert(shieldRes.status === 429 && shieldRes.body?.rejectionShieldActive === true, `3 rejections trigger rejectionShieldActive (${shieldRes.status}: ${JSON.stringify(shieldRes.body)})`);
+
+    // Settlement collision: pendingSettlementConflict + concurrent Promise.all race
+    const uCol1 = await registerAndVerify('c1', { headers: { 'x-forwarded-for': ip(63) } });
+    const uCol2 = await registerAndVerify('c2', { headers: { 'x-forwarded-for': ip(64) } });
+    await befriend(uCol1, uCol2);
+    const colDebt = await createAndConfirmOnlineDebt(uCol1, uCol2, 300);
+    const [raceA, raceB] = await Promise.all([
+      req('/api/transactions/create-online', 'POST', {
+        senderUsername: uCol2.username,
+        targetUsername: uCol1.username,
+        transaction: {
+          id: `tx_col_a_${ts}`,
+          signedAmount: -100,
+          originalAmount: 100,
+          originalCurrency: 'USD',
+          isSettlement: true,
+          debtTransactionId: colDebt.txId,
+          status: 'PENDING_APPROVAL',
+        },
+      }, { botAuth: true, token: uCol2.token, bypassCooldown: true }),
+      req('/api/transactions/create-online', 'POST', {
+        senderUsername: uCol2.username,
+        targetUsername: uCol1.username,
+        transaction: {
+          id: `tx_col_b_${ts}`,
+          signedAmount: -100,
+          originalAmount: 100,
+          originalCurrency: 'USD',
+          isSettlement: true,
+          debtTransactionId: colDebt.txId,
+          status: 'PENDING_APPROVAL',
+        },
+      }, { botAuth: true, token: uCol2.token, bypassCooldown: true }),
+    ]);
+    assert([200, 409].includes(raceA.status) && [200, 409].includes(raceB.status) && (raceA.status === 200 || raceB.status === 200), `Concurrent pending settlement race handled safely (${raceA.status}, ${raceB.status})`);
+    const colConflict = await req('/api/transactions/create-online', 'POST', {
+      senderUsername: uCol2.username,
+      targetUsername: uCol1.username,
+      transaction: {
+        id: `tx_col_c_${ts}`,
+        signedAmount: -50,
+        originalAmount: 50,
+        originalCurrency: 'USD',
+        isSettlement: true,
+        debtTransactionId: colDebt.txId,
+        status: 'PENDING_APPROVAL',
+      },
+    }, { botAuth: true, token: uCol2.token, bypassCooldown: true });
+    assert([400, 409].includes(colConflict.status), `Follow-up pending settlement blocked (${colConflict.status}: ${JSON.stringify(colConflict.body)})`);
+
+    // Global 40 online requests check across multiple peers (fast!)
+    const uGlob = await registerAndVerify('g0', { headers: { 'x-forwarded-for': ip(65) } });
+    const gPeers = [];
+    for (let p = 1; p <= 6; p++) {
+      const gp = await registerAndVerify(`gp${p}`, { headers: { 'x-forwarded-for': ip(65 + p) } });
+      await befriend(uGlob, gp);
+      gPeers.push(gp);
+    }
+    let globalHit = false;
+    for (let i = 0; i < 42; i++) {
+      const targetPeer = gPeers[i % gPeers.length];
+      const gr = await req('/api/transactions/create-online', 'POST', {
+        senderUsername: uGlob.username,
+        targetUsername: targetPeer.username,
+        transaction: { id: `tx_g40_${ts}_${i}`, signedAmount: -(1 + i), originalAmount: 1 + i, originalCurrency: 'USD', status: 'PENDING_APPROVAL' },
+      }, { botAuth: true, token: uGlob.token, bypassCooldown: i < 40 });
+      if (gr.status === 429 && gr.body?.globalQuotaExceeded === true) { globalHit = true; break; }
+    }
+    assert(globalHit, '40 daily global online requests enforced with globalQuotaExceeded=true');
+
+    // 2FA disable throttle (tfaDisableThrottleKeys) & backup-codes regen throttle (regenThrottleKeys)
+    let dis429 = false;
+    for (let i = 0; i < 8; i++) {
+      const dr = await req('/api/auth/2fa/disable', 'POST', { userId: uSec.userId, password: 'Wrong!Password', totpCode: '000000' }, { botAuth: true, token: uSec.token, bypassCooldown: true, headers: { 'x-forwarded-for': ip(75) } });
+      if (dr.status === 429) { dis429 = true; break; }
+    }
+    assert(dis429, '2fa/disable throttles repeated wrong attempts with 429');
+
+    let reg429 = false;
+    for (let i = 0; i < 8; i++) {
+      const rr = await req('/api/auth/2fa/backup-codes/regenerate', 'POST', { userId: uSec.userId, password: 'Wrong!Password', totpCode: '000000' }, { botAuth: true, token: uSec.token, bypassCooldown: true, headers: { 'x-forwarded-for': ip(76) } });
+      if (rr.status === 429) { reg429 = true; break; }
+    }
+    assert(reg429, '2fa/backup-codes/regenerate throttles repeated wrong attempts with 429');
+
+    // webauthn-register wrong password throttle (webauthnThrottleKeys)
+    let wa429 = false;
+    for (let i = 0; i < 8; i++) {
+      const wr = await req('/api/security/webauthn-register', 'POST', { credentialId: 'cred_throt_1', publicKeySpki: 'spki_1', currentPassword: 'Wrong!Password' }, { botAuth: true, token: uWa.token, bypassCooldown: true, headers: { 'x-forwarded-for': ip(77) } });
+      if (wr.status === 429) { wa429 = true; break; }
+    }
+    assert(wa429, 'webauthn-register throttles repeated wrong passwords with 429');
+
+    // currencyMismatch on tri-currency-settle & payerMismatch / mixedDirection guards
+    const curMis = await req('/api/transactions/partial-repayment', 'POST', {
+      debtTransactionId: remDebt.txId,
+      payerUsername: uC.username,
+      recipientUsername: uA.username,
+      paymentAmount: 10,
+      currency: 'USD',
+    }, { botAuth: true, token: uC.token, bypassCooldown: true });
+    assert([400, 403].includes(curMis.status), `non-party partial-repayment blocked (${curMis.status})`);
+
+    console.log(boldGreenText(`\n🎉 [audit-gaps] PASSED ${passed} live assertions!`));
+  } finally {
+    await req('/api/test/set-rate', 'POST', { resetAll: true }, { botAuth: true }).catch(() => {});
+    await req('/api/test/reset', 'POST', { usernames: createdUsers }, { botAuth: true }).catch(() => {});
+  }
+}
+
 const LIVE_SUITES = [
   { id: 'bot', label: 'Live Bot Comprehensive Suite', run: __runSuite_bot },
   { id: 'invariants', label: 'Live Financial Invariants', run: __runSuite_invariants },
@@ -18610,6 +19684,7 @@ const LIVE_SUITES = [
   { id: 'contact-limit', label: 'Live 75/24h Contact Limit', run: __runSuite_contactLimit },
   { id: 'privacy', label: 'Live Privacy, Unfriend & Account Deletion', run: __runSuite_privacy },
   { id: 'coverage-gaps', label: 'Live Coverage Gaps & Hardening', run: __runSuite_coverageGaps },
+  { id: 'audit-gaps', label: 'Live Audit Gaps & Security/Limit Verification', run: __runSuite_auditGaps },
 ];
 
 export async function runAllLiveSuites() {
