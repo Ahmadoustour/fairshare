@@ -74,6 +74,7 @@ jobs:
         env:
           LIVE_TEST_BOT_SECRET: ci-live-bot-${{ github.run_id }}-${{ github.run_attempt }}-secret-key
           MAIL_MODE: mock
+          TRUST_PROXY: 'true'
         run: |
           npx tsx server.ts &
           SERVER_PID=$!
@@ -131,6 +132,7 @@ jobs:
           MAIL_MODE: mock
         run: |
           if [ "${{ matrix.part }}" = "6" ]; then
+            npm run build
             node scripts/playwright-e2e.mjs --part=6
             exit 0
           fi

@@ -1,7 +1,7 @@
 /**
  * FairShare Unified Playwright Chromium E2E Test Suite
  * ---------------------------------------------------------------------------
- * Combines all 8 headless Chromium E2E verification suites without dropping any scenario:
+ * Combines all 9 headless Chromium E2E verification suites without dropping any scenario:
  *   1. e2e-browser          - Core Real-Browser Chromium E2E (Sections 1-7)
  *   2. all-12-reload        - All 12 Scenarios + Reload Persistence
  *   3. offline-70           - Offline Direct & Contacts 70 Scenarios Matrix
@@ -10,9 +10,10 @@
  *   6. floating-rate        - Compact Floating Market Rate + Mixed Appendix
  *   7. batch5               - Batch-5+ & Deep 15-Second (6x 2.5s) Stability (18 Units)
  *   8. account-delete-rereg - Account Delete & Re-Reg Notification Isolation (A-E)
+ *   9. coverage-gaps        - Browser Hardening & Coverage Gaps (BroadcastChannel, PWA, CSP, Quota, Keepalive, Self-Contact, Stale Rates, ErrorBoundary)
  *
  * Usage:
- *   node scripts/playwright-e2e.mjs                     # Runs ALL 8 Playwright suites
+ *   node scripts/playwright-e2e.mjs                     # Runs ALL 9 Playwright suites
  *   node scripts/playwright-e2e.mjs --part=1            # Runs CI Part 1..6
  *   node scripts/playwright-e2e.mjs --suite=batch5      # Runs a specific suite
  */
@@ -26201,6 +26202,713 @@ async function run() {
   await run();
 }
 
+async function __pw_coverageGaps() {
+  function loadChromium() {
+    const candidates = [
+      'playwright',
+      'playwright-core',
+      '/usr/local/share/bun-global/node_modules/playwright',
+      '/usr/local/share/bun-global/node_modules/playwright-core',
+      '/root/.npm/_npx/e41f203b7505f1fb/node_modules/playwright',
+    ];
+    for (const candidate of candidates) {
+      try {
+        const mod = require(candidate);
+        if (mod?.chromium) return mod.chromium;
+      } catch {}
+    }
+    throw new Error('Could not locate playwright or playwright-core module');
+  }
+
+  const chromium = loadChromium();
+  let BASE_URL = (process.env.E2E_BASE_URL || 'http://localhost:3000').replace(/\/$/, '');
+  const BOT_SECRET = process.env.LIVE_TEST_BOT_SECRET || 'pw_coverage_gaps_secret';
+  const CHROMIUM_EXECUTABLE = fs.existsSync('/ms-playwright/chromium_headless_shell-1247/chrome-headless-shell-linux64/chrome-headless-shell')
+    ? '/ms-playwright/chromium_headless_shell-1247/chrome-headless-shell-linux64/chrome-headless-shell'
+    : undefined;
+  const TEST_PASSWORD = 'Pass123!@#';
+  const DESKTOP_CHROME_UA =
+    'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
+  const STALE_RATES_WARNING_AR =
+    'أسعار الصرف غير محدثة بسبب انقطاع الاتصال - يرجى المراجعة يدوياً أو تشغيل الواي فاي أو 4G';
+
+  let passed = 0;
+  function assert(cond, msg) {
+    if (!cond) {
+      console.error(redText(`❌ [PW-COV-GAPS FAIL]: ${msg}`));
+      throw new Error(`Playwright Coverage Gaps Assertion failed: ${msg}`);
+    }
+    passed += 1;
+    console.log(greenText(`✅ [PW-COV-GAPS PASS]: ${msg}`));
+  }
+
+  const uidRun = `${Date.now().toString(36).slice(-4)}${Math.random().toString(36).slice(2, 5)}`;
+
+  async function getFreePort() {
+    return new Promise((resolve, reject) => {
+      const srv = net.createServer();
+      srv.unref();
+      srv.on('error', reject);
+      srv.listen(0, '127.0.0.1', () => {
+        const addr = srv.address();
+        const port = typeof addr === 'object' && addr ? addr.port : 3098;
+        srv.close(() => resolve(port));
+      });
+    });
+  }
+
+  async function ensureTestEnabledServer() {
+    if (process.env.E2E_FORCE_SPAWN_SERVER !== 'true') {
+      try {
+        const probe = await fetch(`${BASE_URL}/api/test/get-otp?email=probe@example.com`, {
+          headers: {
+            'x-live-test-secret': BOT_SECRET,
+            'User-Agent': 'FairShare-Live-Bot/1.0',
+          },
+        });
+        if (probe.status !== 403 && probe.status !== 404) {
+          return { spawnedChild: null };
+        }
+      } catch {}
+    }
+
+    const port = await getFreePort();
+    BASE_URL = `http://127.0.0.1:${port}`;
+    console.log(boldGreenText(`🚀 [coverage-gaps] Spawning isolated test server on ${BASE_URL}...`));
+    const tsxBin = fs.existsSync('./node_modules/.bin/tsx') ? './node_modules/.bin/tsx' : 'tsx';
+    const child = spawn(tsxBin, ['server.ts'], {
+      cwd: process.cwd(),
+      detached: true,
+      env: {
+        ...process.env,
+        PORT: String(port),
+        NODE_ENV: 'test',
+        ENABLE_TEST_ENDPOINTS: 'true',
+        LIVE_TEST_BOT_SECRET: BOT_SECRET,
+        DISABLE_HMR: 'true',
+        MAIL_MODE: 'mock',
+        TRUST_PROXY: 'true',
+      },
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+
+    let bootLogs = '';
+    child.stdout?.on('data', (d) => { bootLogs += d.toString(); });
+    child.stderr?.on('data', (d) => { bootLogs += d.toString(); });
+
+    const deadline = Date.now() + 30_000;
+    while (Date.now() < deadline) {
+      if (child.exitCode !== null) {
+        throw new Error(`Spawned server exited prematurely (${child.exitCode}): ${bootLogs}`);
+      }
+      try {
+        const r = await fetch(`${BASE_URL}/api/health`);
+        if (r.status === 200) {
+          console.log(greenText(`✅ [coverage-gaps] Isolated test server ready at ${BASE_URL}`));
+          return { spawnedChild: child };
+        }
+      } catch {}
+      await new Promise((r) => setTimeout(r, 250));
+    }
+    child.kill('SIGKILL');
+    throw new Error(`Timed out waiting for spawned test server at ${BASE_URL}: ${bootLogs}`);
+  }
+
+  async function apiReq(reqPath, method = 'GET', body = null, opts = {}) {
+    const headers = {
+      'Content-Type': 'application/json',
+      'x-live-test-secret': BOT_SECRET,
+      'User-Agent': opts.userAgent || 'FairShare-Live-Bot/1.0',
+      ...(opts.bypassCooldown ? { 'x-bypass-cooldown': 'true' } : {}),
+      ...(opts.token ? { Authorization: `Bearer ${opts.token}` } : {}),
+      ...(opts.headers || {}),
+    };
+    const fetchOpts = { method, headers };
+    if (body) fetchOpts.body = JSON.stringify(body);
+    const res = await fetch(`${BASE_URL}${reqPath}`, fetchOpts);
+    let data = null;
+    try { data = await res.json(); } catch {}
+    return { status: res.status, ok: res.ok, body: data, headers: res.headers };
+  }
+
+  async function getBotToken(userAgent = 'FairShare-Live-Bot/1.0') {
+    const ch = await apiReq('/api/auth/bot-challenge', 'GET', null, { userAgent });
+    assert(ch.status === 200 && Boolean(ch.body?.challengeId), `Fetched bot challenge (status=${ch.status})`);
+    const ansRes = await apiReq(`/api/test/bot-challenge-answer?challengeId=${encodeURIComponent(ch.body.challengeId)}`, 'GET');
+    const answer = ansRes.body?.answer;
+    assert(answer !== undefined && answer !== null, `Resolved bot challenge answer`);
+    await new Promise((r) => setTimeout(r, 660));
+    const vr = await apiReq(
+      '/api/auth/verify-bot-challenge',
+      'POST',
+      {
+        challengeId: ch.body.challengeId,
+        answer: String(answer),
+        telemetry: { isTrusted: true, isHeadless: false, elapsedMs: 700 },
+      },
+      { userAgent }
+    );
+    assert(vr.status === 200 && Boolean(vr.body?.token), `Verified bot challenge`);
+    return vr.body.token;
+  }
+
+  async function registerVerifyAndLogin(username, email, password, name, deviceId = 'pw_cov_dev') {
+    const botToken = await getBotToken();
+    const reg = await apiReq('/api/auth/register-init', 'POST', { username, email, password, name, botToken });
+    assert(reg.status === 200 || reg.status === 201, `Registered ${username}`);
+    const user = reg.body?.user;
+    const regToken = reg.body?.token;
+
+    const otpRes = await apiReq(
+      '/api/auth/send-verification-otp',
+      'POST',
+      { userId: user.id, email: user.email, username: user.username },
+      { bypassCooldown: true, token: regToken }
+    );
+    let otp = otpRes.body?.code;
+    if (!otp) {
+      const q = new URLSearchParams({ email: user.email, userId: user.id });
+      const fetched = await apiReq(`/api/test/get-otp?${q.toString()}`, 'GET');
+      otp = fetched.body?.otp;
+    }
+    const confirm = await apiReq(
+      '/api/auth/confirm-verify-email-otp',
+      'POST',
+      { userId: user.id, email: user.email, otp },
+      { token: regToken }
+    );
+    assert(confirm.status === 200 && confirm.body?.success, `Verified email for ${username}`);
+
+    const login = await apiReq(
+      '/api/auth/login',
+      'POST',
+      { identifier: username, password, deviceId },
+      { bypassCooldown: true, headers: { 'x-device-id': deviceId } }
+    );
+    assert(login.status === 200 && Boolean(login.body?.token), `Logged in ${username}`);
+    return { user: login.body.user, token: login.body.token, deviceId };
+  }
+
+  async function setupApiRoute(context) {
+    await context.route('**/api/**', async (route) => {
+      const req = route.request();
+      if (req.url().startsWith(BASE_URL)) {
+        await route.continue({
+          headers: {
+            ...req.headers(),
+            'x-live-test-secret': BOT_SECRET,
+            'x-bypass-cooldown': 'true',
+          },
+        });
+        return;
+      }
+      await route.continue();
+    });
+  }
+
+  async function createAuthContext(browser, authSession, opts = {}) {
+    const context = await browser.newContext({
+      viewport: { width: 1280, height: 900 },
+      locale: 'ar-SA',
+      userAgent: DESKTOP_CHROME_UA,
+    });
+    const userObj = authSession.user;
+    const userAcc = {
+      id: userObj.id,
+      name: userObj.name || userObj.username,
+      username: userObj.username,
+      email: userObj.email,
+      phone: userObj.phone || '',
+      avatarColor: userObj.avatarColor || 'from-emerald-500 to-teal-600',
+      createdAt: userObj.createdAt || new Date().toISOString(),
+      mode: 'ONLINE',
+      isCurrent: true,
+      emailVerified: Boolean(userObj.emailVerified),
+    };
+    if (authSession.token) {
+      await context.addCookies([
+        {
+          name: 'fairshare_auth_token',
+          value: authSession.token,
+          url: BASE_URL,
+          httpOnly: true,
+          sameSite: 'Lax',
+        },
+      ]);
+    }
+    await context.addInitScript(
+      ({ session, acc, devId, seedStorage }) => {
+        try {
+          Object.defineProperty(navigator, 'webdriver', { get: () => false });
+        } catch {}
+        if (devId) localStorage.setItem('fs_device_id', devId);
+        if (!sessionStorage.getItem('__pw_cov_seeded')) {
+          sessionStorage.setItem('__pw_cov_seeded', '1');
+          localStorage.setItem('fairshare_auth_session_v1', JSON.stringify(session));
+          localStorage.setItem('fairshare_user_accounts_v1', JSON.stringify([acc]));
+          localStorage.setItem('fairshare_active_account_id_v1', acc.id);
+          localStorage.setItem('fairshare_active_tab_v1', 'CONTACTS');
+          if (seedStorage && typeof seedStorage === 'object') {
+            for (const [k, v] of Object.entries(seedStorage)) {
+              localStorage.setItem(k, typeof v === 'string' ? v : JSON.stringify(v));
+            }
+          }
+        }
+      },
+      {
+        session: { user: userObj, token: authSession.token },
+        acc: userAcc,
+        devId: authSession.deviceId || 'pw_cov_dev',
+        seedStorage: opts.seedStorage || null,
+      }
+    );
+    await setupApiRoute(context);
+    return context;
+  }
+
+  async function waitForDashboard(page) {
+    await page.locator('aside').getByText('سجل المعاملات').first().waitFor({ state: 'visible', timeout: 20000 });
+  }
+
+  async function openAddContactModal(page) {
+    const addBtn = page.locator('button[title="إضافة جهة اتصال"]').first();
+    await addBtn.waitFor({ state: 'visible', timeout: 15000 });
+    await addBtn.click();
+    await page.getByPlaceholder('مثال: أحمد، محمد، زميل العمل...').first().waitFor({ state: 'visible', timeout: 10000 });
+  }
+
+  const { spawnedChild } = await ensureTestEnabledServer();
+  const browser = await chromium.launch({
+    headless: true,
+    executablePath: CHROMIUM_EXECUTABLE,
+    args: ['--no-sandbox', '--disable-setuid-sandbox', '--disable-dev-shm-usage'],
+  });
+
+  try {
+    const authUser = await registerVerifyAndLogin(
+      `pwcov_${uidRun}`,
+      `pwcov.${uidRun}@gmail.com`,
+      TEST_PASSWORD,
+      'Coverage Gaps User',
+      `pw_cov_${uidRun}`
+    );
+
+    // -------------------------------------------------------------------------
+    // 1. CSP & /env-init.js verification in real Chromium
+    // -------------------------------------------------------------------------
+    console.log(boldGreenText('\n▶ [1/8] CSP & /env-init.js in Real Chromium'));
+    {
+      const envRes = await fetch(`${BASE_URL}/env-init.js`);
+      const envText = await envRes.text();
+      assert(envRes.status === 200, `GET /env-init.js returned 200 (got ${envRes.status})`);
+      assert(/javascript/i.test(envRes.headers.get('content-type') || ''), `/env-init.js served with JavaScript content-type`);
+      assert(envText.includes('DummyWebSocket'), `/env-init.js defines DummyWebSocket class stub`);
+
+      const ctx = await browser.newContext({ viewport: { width: 1280, height: 900 }, locale: 'ar-SA', userAgent: DESKTOP_CHROME_UA });
+      await ctx.addInitScript(() => {
+        window.__cspViolations = [];
+        document.addEventListener('securitypolicyviolation', (ev) => {
+          window.__cspViolations.push({
+            directive: ev.violatedDirective,
+            blockedURI: ev.blockedURI,
+            sourceFile: ev.sourceFile,
+          });
+        });
+      });
+      const page = await ctx.newPage();
+      const docResp = await page.goto(BASE_URL, { waitUntil: 'networkidle' });
+      assert(docResp && docResp.status() === 200, `Root HTML loaded with HTTP 200`);
+      const docCsp = docResp.headers()['content-security-policy'] || '';
+      assert(/script-src\s+[^;]*'nonce-[^']+'/.test(docCsp) && !/script-src\s+[^;]*'unsafe-inline'/.test(docCsp), `Root HTML HTTP response carries CSP script nonce without unsafe-inline (got: ${docCsp})`);
+      const wsCheck = await page.evaluate(() => {
+        const ws = new window.WebSocket('ws://invalid.local');
+        return { name: window.WebSocket.name, readyState: ws.readyState };
+      });
+      assert(wsCheck.name === 'DummyWebSocket' && wsCheck.readyState === 3, `window.WebSocket stubbed as DummyWebSocket (readyState=3)`);
+      const cspViolations = await page.evaluate(() => window.__cspViolations || []);
+      assert(cspViolations.length === 0, `Zero CSP violations on initial boot (got ${JSON.stringify(cspViolations)})`);
+      await ctx.close();
+    }
+
+    // -------------------------------------------------------------------------
+    // 2. PWA Manifest, 3 Icons, Service Worker & beforeinstallprompt Banner
+    // -------------------------------------------------------------------------
+    console.log(boldGreenText('\n▶ [2/8] PWA Assets, SW Fallback Denylist & Install Banner'));
+    {
+      const iconNames = ['pwa-192x192.png', 'pwa-512x512.png', 'pwa-maskable-512x512.png'];
+      for (const iconName of iconNames) {
+        const iconRes = await fetch(`${BASE_URL}/${iconName}`);
+        const buf = Buffer.from(await iconRes.arrayBuffer());
+        assert(
+          iconRes.status === 200 &&
+          /image\/png/i.test(iconRes.headers.get('content-type') || '') &&
+          buf.length > 8 &&
+          buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47,
+          `PWA icon /${iconName} served as valid PNG (200, ${buf.length} bytes)`
+        );
+      }
+
+      const healthRes = await fetch(`${BASE_URL}/api/health`);
+      const healthCt = healthRes.headers.get('content-type') || '';
+      assert(healthRes.status === 200 && /application\/json/i.test(healthCt), `/api/health returns JSON (${healthCt}), not HTML fallback`);
+
+      const manifestPath = path.resolve('dist/manifest.webmanifest');
+      const swPath = path.resolve('dist/sw.js');
+      if (fs.existsSync(manifestPath) && fs.existsSync(swPath)) {
+        const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+        assert(manifest.display === 'standalone' && Boolean(manifest.short_name), `dist/manifest.webmanifest valid standalone manifest`);
+        const iconSrcs = (manifest.icons || []).map((i) => i.src);
+        for (const iconName of iconNames) {
+          assert(iconSrcs.includes(`/${iconName}`), `manifest.webmanifest lists /${iconName}`);
+        }
+        const swCode = fs.readFileSync(swPath, 'utf8');
+        assert(swCode.length > 100 && swCode.includes('denylist:'), `dist/sw.js generated with Workbox NavigationRoute denylist`);
+        for (const prefix of ['api', 'auth', 'transactions', 'sync', 'friends', 'notifications']) {
+          const expectedPattern = `/^\\/${prefix}($|\\/)/`;
+          assert(swCode.includes(expectedPattern), `dist/sw.js denylist includes ${expectedPattern}`);
+        }
+      } else {
+        const viteCfg = fs.readFileSync(path.resolve('vite.config.ts'), 'utf8');
+        assert(viteCfg.includes('PWA_NAVIGATE_FALLBACK_DENYLIST') && viteCfg.includes('pwa-maskable-512x512.png'), `vite.config.ts configures PWA manifest & navigateFallbackDenylist (dist not built in this run)`);
+      }
+
+      const ctx = await createAuthContext(browser, authUser);
+      const page = await ctx.newPage();
+      await page.addInitScript(() => {
+        try { sessionStorage.removeItem('pwa_install_dismissed'); } catch {}
+      });
+      await page.goto(BASE_URL, { waitUntil: 'networkidle' });
+      await waitForDashboard(page);
+      await page.evaluate(() => {
+        const ev = new Event('beforeinstallprompt', { cancelable: true });
+        ev.prompt = async () => ({ outcome: 'dismissed' });
+        ev.userChoice = Promise.resolve({ outcome: 'dismissed', platform: 'web' });
+        window.dispatchEvent(ev);
+      });
+      const installBannerTitle = page.getByText(/تثبيت FairShare كبرنامج|Install FairShare as an App/).first();
+      await installBannerTitle.waitFor({ state: 'visible', timeout: 8000 });
+      assert(true, `PWAInstallBanner appeared on beforeinstallprompt event`);
+      const dismissBtn = page.locator('button[aria-label="إغلاق"], button[aria-label="Dismiss"]').first();
+      await dismissBtn.click();
+      await installBannerTitle.waitFor({ state: 'hidden', timeout: 5000 });
+      const dismissedFlag = await page.evaluate(() => sessionStorage.getItem('pwa_install_dismissed'));
+      assert(dismissedFlag === 'true', `PWAInstallBanner dismiss persisted pwa_install_dismissed=true`);
+      await ctx.close();
+    }
+
+    // -------------------------------------------------------------------------
+    // 3. BroadcastChannel('fairshare_realtime_sync') Cross-Tab Live Sync
+    // -------------------------------------------------------------------------
+    console.log(boldGreenText('\n▶ [3/8] BroadcastChannel Cross-Tab Realtime Sync'));
+    {
+      const ctx = await createAuthContext(browser, authUser);
+      const pageA = await ctx.newPage();
+      const pageB = await ctx.newPage();
+      await pageB.addInitScript(() => {
+        window.__bcReceived = [];
+        if (typeof BroadcastChannel !== 'undefined') {
+          const spy = new BroadcastChannel('fairshare_realtime_sync');
+          spy.onmessage = (e) => window.__bcReceived.push(e.data);
+        }
+      });
+
+      await pageA.goto(BASE_URL, { waitUntil: 'networkidle' });
+      await pageB.goto(BASE_URL, { waitUntil: 'networkidle' });
+      await waitForDashboard(pageA);
+      await waitForDashboard(pageB);
+      await pageB.waitForTimeout(800);
+
+      let restoreHitsAfterBroadcast = 0;
+      const onResp = (r) => {
+        if (r.url().includes('/api/sync/restore')) restoreHitsAfterBroadcast += 1;
+      };
+      pageB.on('request', onResp);
+
+      await pageA.evaluate(() => {
+        const bc = new BroadcastChannel('fairshare_realtime_sync');
+        bc.postMessage({ type: 'SYNC_NOW', timestamp: Date.now(), source: 'pw_cov' });
+        bc.close();
+      });
+
+      const deadline = Date.now() + 6000;
+      while (Date.now() < deadline && restoreHitsAfterBroadcast === 0) {
+        await pageB.waitForTimeout(150);
+      }
+      pageB.off('request', onResp);
+      const bcReceived = await pageB.evaluate(() => window.__bcReceived || []);
+      assert(bcReceived.some((m) => m?.source === 'pw_cov'), `Tab B received BroadcastChannel message from Tab A`);
+      assert(restoreHitsAfterBroadcast >= 1, `Tab B triggered /api/sync/restore poll upon BroadcastChannel SYNC_NOW (hits=${restoreHitsAfterBroadcast})`);
+      await ctx.close();
+    }
+
+    // -------------------------------------------------------------------------
+    // 4. AddContactModal Self-Contact Block in Real UI
+    // -------------------------------------------------------------------------
+    console.log(boldGreenText('\n▶ [4/8] AddContactModal Self-Contact Block'));
+    {
+      const ctx = await createAuthContext(browser, authUser);
+      const page = await ctx.newPage();
+      await page.goto(BASE_URL, { waitUntil: 'networkidle' });
+      await waitForDashboard(page);
+      await openAddContactModal(page);
+
+      const nameInput = page.getByPlaceholder('مثال: أحمد، محمد، زميل العمل...').first();
+      await nameInput.fill(`@${authUser.user.username}`);
+      await page.locator('form button[type="submit"]').first().click();
+
+      const errEl = page.getByText('لا يمكنك إضافة جهة اتصال بنفس اسم المستخدم الخاص بك').first();
+      await errEl.waitFor({ state: 'visible', timeout: 5000 });
+      assert(true, `AddContactModal blocked self-contact @${authUser.user.username} with expected Arabic error`);
+      assert(await nameInput.isVisible(), `AddContactModal stayed open after rejecting @username self-contact`);
+
+      await nameInput.fill(authUser.user.username);
+      await page.locator('form button[type="submit"]').first().click();
+      await errEl.waitFor({ state: 'visible', timeout: 5000 });
+      assert(true, `AddContactModal blocked bare self-contact ${authUser.user.username} without @`);
+      await ctx.close();
+    }
+
+    // -------------------------------------------------------------------------
+    // 5. localStorage QuotaExceededError Graceful Degradation
+    // -------------------------------------------------------------------------
+    console.log(boldGreenText('\n▶ [5/8] localStorage QuotaExceededError Graceful Degradation'));
+    {
+      const ctx = await createAuthContext(browser, authUser);
+      const page = await ctx.newPage();
+      const pageErrors = [];
+      page.on('pageerror', (e) => pageErrors.push(e.message));
+      await page.addInitScript(() => {
+        window.__simulateQuotaFull = false;
+        window.__quotaEventCount = 0;
+        window.addEventListener('fairshare:storage-quota-exceeded', () => {
+          window.__quotaEventCount += 1;
+        });
+        const origSetItem = Storage.prototype.setItem;
+        Storage.prototype.setItem = function (key, value) {
+          if (window.__simulateQuotaFull && String(key).startsWith('fairshare_')) {
+            throw new DOMException('Simulated storage quota exceeded', 'QuotaExceededError');
+          }
+          return origSetItem.call(this, key, value);
+        };
+      });
+
+      await page.goto(BASE_URL, { waitUntil: 'networkidle' });
+      await waitForDashboard(page);
+      await page.evaluate(() => { window.__simulateQuotaFull = true; });
+
+      // 1) Trigger real storageService.saveSettings via theme toggle while setItem throws QuotaExceededError
+      const hadDarkBefore = await page.evaluate(() => document.documentElement.classList.contains('dark'));
+      await page.locator('button[aria-label="تبديل المظهر"], button[aria-label="Toggle Theme"]').first().click();
+      await page.waitForTimeout(300);
+      const evCount = await page.evaluate(() => window.__quotaEventCount);
+      assert(evCount >= 1, `Real safeLocalStorageSet intercepted QuotaExceededError and dispatched fairshare:storage-quota-exceeded (${evCount})`);
+      const hasDarkAfter = await page.evaluate(() => document.documentElement.classList.contains('dark'));
+      assert(hasDarkAfter !== hadDarkBefore, `App degraded gracefully to in-memory state (theme toggled despite QuotaExceededError)`);
+
+      // 2) Confirm App.tsx listener renders the bilingual quota warning toast (not masked by handleToggleTheme's synchronous toast)
+      await page.evaluate(() => {
+        window.dispatchEvent(new CustomEvent('fairshare:storage-quota-exceeded', { detail: { key: 'fairshare_probe' } }));
+      });
+      await page.getByText(/مساحة التخزين المحلية بالمتصفح ممتلئة|Browser storage is full/).first().waitFor({ state: 'visible', timeout: 6000 });
+      assert(true, `App.tsx rendered QuotaExceededError warning toast visibly`);
+      assert(await page.locator('aside').isVisible(), `App remained responsive and mounted after QuotaExceededError`);
+      assert(pageErrors.length === 0, `Zero uncaught pageerrors on QuotaExceededError (got ${pageErrors.join(' | ')})`);
+      await ctx.close();
+    }
+
+    // -------------------------------------------------------------------------
+    // 6. Unload Backup keepalive (<=60KB vs >60KB) & preserveExistingAvatars
+    // -------------------------------------------------------------------------
+    console.log(boldGreenText('\n▶ [6/8] Unload Backup keepalive (<=60KB / >60KB) & preserveExistingAvatars'));
+    {
+      const captureInit = () => {
+        window.__backupCalls = [];
+        const origFetch = window.fetch.bind(window);
+        window.fetch = async (input, init) => {
+          const url = typeof input === 'string' ? input : (input?.url || '');
+          if (url.includes('/api/sync/backup')) {
+            const bodyStr = typeof init?.body === 'string' ? init.body : '';
+            let parsed = null;
+            try { parsed = JSON.parse(bodyStr); } catch {}
+            window.__backupCalls.push({
+              keepalive: Boolean(init?.keepalive),
+              hasKeepaliveProp: Boolean(init && 'keepalive' in init),
+              bodyBytes: new TextEncoder().encode(bodyStr).length,
+              preserveExistingAvatars: Boolean(parsed?.preserveExistingAvatars),
+              hasAvatarInPayload: Boolean(
+                Array.isArray(parsed?.contacts) && parsed.contacts.some((c) => Boolean(c?.avatarImage))
+              ),
+              contactsCount: Array.isArray(parsed?.contacts) ? parsed.contacts.length : 0,
+            });
+          }
+          return origFetch(input, init);
+        };
+      };
+
+      const runUnloadCase = async (seedContacts, label) => {
+        const ctx = await createAuthContext(browser, authUser);
+        const page = await ctx.newPage();
+        await page.addInitScript(captureInit);
+
+        // Hold first /api/sync/backup in-flight so the second update queues inside pendingBackups
+        let releaseFirst;
+        let backupReqNum = 0;
+        await page.route('**/api/sync/backup', async (route) => {
+          backupReqNum += 1;
+          if (backupReqNum === 1) {
+            await new Promise((res) => { releaseFirst = res; });
+          }
+          await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ success: true }) });
+        });
+        await page.route('**/api/sync/restore**', async (route) => {
+          await route.fulfill({
+            status: 200,
+            contentType: 'application/json',
+            body: JSON.stringify({
+              success: true,
+              hasData: seedContacts.length > 0,
+              contacts: seedContacts,
+              transactions: [],
+              settings: { currency: 'USD', secondaryCurrency: 'LBP', language: 'ar', currentWalletCash: 0 },
+              walletCash: 0,
+              updatedAt: new Date().toISOString(),
+            }),
+          });
+        });
+
+        await page.goto(BASE_URL, { waitUntil: 'networkidle' });
+        await waitForDashboard(page);
+        await page.waitForTimeout(400);
+
+        // Trigger first backup (held in-flight) via AddContactModal
+        await openAddContactModal(page);
+        await page.getByPlaceholder('مثال: أحمد، محمد، زميل العمل...').first().fill(`c1_${label}_${uidRun}`);
+        await page.locator('form button[type="submit"]').first().click();
+        await page.waitForTimeout(300);
+
+        // Trigger second backup (queued in pendingBackups while first is in-flight)
+        await openAddContactModal(page);
+        await page.getByPlaceholder('مثال: أحمد، محمد، زميل العمل...').first().fill(`c2_${label}_${uidRun}`);
+        await page.locator('form button[type="submit"]').first().click();
+        await page.waitForTimeout(150);
+
+        // Synchronously fire pagehide -> flushPendingBackupsOnUnload()
+        await page.evaluate(() => {
+          window.dispatchEvent(new Event('pagehide'));
+        });
+        await page.waitForTimeout(250);
+        if (releaseFirst) releaseFirst();
+        await page.waitForTimeout(200);
+
+        const calls = await page.evaluate(() => window.__backupCalls || []);
+        await ctx.close();
+        return calls;
+      };
+
+      // Case A: Small payload (<= 60KB) => keepalive: true, preserveExistingAvatars: false
+      const smallCalls = await runUnloadCase([], 'sm');
+      const smallUnload = smallCalls.find((c) => c.hasKeepaliveProp);
+      assert(Boolean(smallUnload), `Small unload backup captured with explicit keepalive property (${smallCalls.length} calls)`);
+      assert(smallUnload.keepalive === true && smallUnload.bodyBytes <= 60 * 1024, `Small backup (<=60KB) sent with keepalive=true (${smallUnload.bodyBytes} bytes)`);
+      assert(smallUnload.preserveExistingAvatars === false, `Small backup did NOT set preserveExistingAvatars`);
+
+      // Case B: Oversized avatar (> 60KB) => compact fallback strips avatarImage & sets preserveExistingAvatars: true
+      const bigAvatar = `data:image/png;base64,${'A'.repeat(72 * 1024)}`;
+      const bigAvatarCalls = await runUnloadCase(
+        [{ id: `c-bigav-${uidRun}`, name: 'BigAvatarContact', mode: 'ONLINE', isLocal: true, avatarColor: 'from-emerald-500 to-teal-600', avatarImage: bigAvatar }],
+        'av'
+      );
+      const compactUnload = bigAvatarCalls.find((c) => c.preserveExistingAvatars === true);
+      assert(Boolean(compactUnload), `Oversized avatar backup triggered compact fallback with preserveExistingAvatars=true (calls=${JSON.stringify(bigAvatarCalls)})`);
+      assert(compactUnload.hasAvatarInPayload === false, `Compact unload fallback stripped avatarImage`);
+      assert(compactUnload.keepalive === true && compactUnload.bodyBytes <= 60 * 1024, `Compact unload fallback fit within 60KB with keepalive=true (${compactUnload.bodyBytes} bytes)`);
+
+      // Case C: Non-avatar payload still > 60KB even after stripping avatars => keepalive omitted
+      const hugeNotes = 'N'.repeat(72 * 1024);
+      const hugeNotesCalls = await runUnloadCase(
+        [{ id: `c-hugent-${uidRun}`, name: 'HugeNotesContact', mode: 'ONLINE', isLocal: true, avatarColor: 'from-emerald-500 to-teal-600', notes: hugeNotes }],
+        'nt'
+      );
+      const nonKeepAliveUnload = hugeNotesCalls.find((c) => c.preserveExistingAvatars === true && c.bodyBytes > 60 * 1024);
+      assert(Boolean(nonKeepAliveUnload), `Still-oversized compact backup (>60KB) sent with preserveExistingAvatars=true (calls=${JSON.stringify(hugeNotesCalls)})`);
+      assert(nonKeepAliveUnload.keepalive === false, `Still-oversized compact backup omitted keepalive (${nonKeepAliveUnload.bodyBytes} bytes)`);
+    }
+
+    // -------------------------------------------------------------------------
+    // 7. isRateStale Warning Banner in Real UI
+    // -------------------------------------------------------------------------
+    console.log(boldGreenText('\n▶ [7/8] isRateStale Warning Banner in Header UI'));
+    {
+      const staleTs = String(Date.now() - 48 * 60 * 60 * 1000);
+      const ctx = await createAuthContext(browser, authUser, {
+        seedStorage: { fairshare_rates_last_updated_v1: staleTs },
+      });
+      const page = await ctx.newPage();
+      await page.route('**/api/rates/status**', async (route) => {
+        await route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({
+            success: true,
+            isStale: true,
+            rates: { USD: 1, EUR: 0.92, LBP: 89500 },
+            lastUpdated: Number(staleTs),
+          }),
+        });
+      });
+      await page.route('https://open.er-api.com/**', async (route) => {
+        await route.abort('failed');
+      });
+      await page.goto(BASE_URL, { waitUntil: 'networkidle' });
+      await waitForDashboard(page);
+      await page.getByText(STALE_RATES_WARNING_AR).first().waitFor({ state: 'visible', timeout: 10000 });
+      assert(true, `Header rendered STALE_RATES_WARNING_AR banner when rates are >24h stale`);
+      await ctx.close();
+    }
+
+    // -------------------------------------------------------------------------
+    // 8. ErrorBoundary Wiring & Corrupt localStorage Resilience
+    // -------------------------------------------------------------------------
+    console.log(boldGreenText('\n▶ [8/8] ErrorBoundary Root Wiring & Corrupt localStorage Resilience'));
+    {
+      const mainSrc = fs.readFileSync(path.resolve('src/main.tsx'), 'utf8');
+      const ebSrc = fs.readFileSync(path.resolve('src/components/ErrorBoundary.tsx'), 'utf8');
+      assert(mainSrc.includes('<ErrorBoundary>') && mainSrc.includes('</ErrorBoundary>'), `src/main.tsx mounts <ErrorBoundary> around <App />`);
+      assert(
+        ebSrc.includes('getDerivedStateFromError') &&
+        ebSrc.includes('حدث خطأ غير متوقع في واجهة التطبيق') &&
+        ebSrc.includes('إعادة تحميل / Reload') &&
+        ebSrc.includes('محاولة المتابعة / Try to continue'),
+        `ErrorBoundary implements bilingual recovery fallback UI`
+      );
+
+      const ctx = await createAuthContext(browser, authUser, {
+        seedStorage: {
+          [`fairshare_contacts_${authUser.user.id}_ONLINE`]: '{CORRUPT_JSON!!!',
+          [`fairshare_transactions_${authUser.user.id}_ONLINE`]: 'not-an-array{{{',
+        },
+      });
+      const page = await ctx.newPage();
+      const pageErrors = [];
+      page.on('pageerror', (e) => pageErrors.push(e.message));
+      await page.goto(BASE_URL, { waitUntil: 'networkidle' });
+      await waitForDashboard(page);
+      const fallbackVisible = await page.getByText('حدث خطأ غير متوقع في واجهة التطبيق').isVisible().catch(() => false);
+      assert(!fallbackVisible && pageErrors.length === 0, `Corrupt localStorage handled safely with zero crash and no ErrorBoundary fallback`);
+      await ctx.close();
+    }
+
+    console.log(boldGreenText(`\n🎉 [coverage-gaps] PASSED ${passed} real Chromium E2E assertions!`));
+  } finally {
+    await browser.close().catch(() => {});
+    if (spawnedChild && spawnedChild.pid) {
+      try { process.kill(-spawnedChild.pid, 'SIGTERM'); } catch {
+        try { spawnedChild.kill('SIGKILL'); } catch {}
+      }
+    }
+  }
+}
+
 const PLAYWRIGHT_SUITES = [
   { id: 'e2e-browser', label: 'Core Chromium E2E (Sections 1-7)', run: __pw_e2eBrowser },
   { id: 'all-12-reload', label: 'All 12 Scenarios + Reload Persistence', run: __pw_all12Reload },
@@ -26210,6 +26918,7 @@ const PLAYWRIGHT_SUITES = [
   { id: 'floating-rate', label: 'Compact Floating Rate + Mixed Appendix E2E', run: __pw_floatingRate },
   { id: 'batch5', label: 'Batch-5+ 15s Stability E2E (18 Units)', run: __pw_batch5 },
   { id: 'account-delete-rereg', label: 'Account Delete & Re-Reg Notification Isolation E2E', run: __pw_accountDeleteRereg },
+  { id: 'coverage-gaps', label: 'Coverage Gaps & Browser Hardening E2E', run: __pw_coverageGaps },
 ];
 
 export async function runAllPlaywrightSuites() {
@@ -26247,6 +26956,7 @@ export async function runAllPlaywrightSuites() {
         { label: 'Compact Floating Rate E2E', run: __pw_floatingRate, env: { E2E_FORCE_SPAWN_SERVER: 'true' } },
         { label: 'Batch-5+ 15s Stability E2E', run: __pw_batch5, env: { E2E_FORCE_SPAWN_SERVER: 'true' } },
         { label: 'Account Delete & Re-Reg Notification Isolation E2E', run: __pw_accountDeleteRereg, env: { E2E_FORCE_SPAWN_SERVER: 'true' } },
+        { label: 'Coverage Gaps & Browser Hardening E2E', run: __pw_coverageGaps, env: { E2E_FORCE_SPAWN_SERVER: 'true' } },
       ];
     } else {
       throw new Error(`Unknown --part=${partArg}. Valid: 1..6`);

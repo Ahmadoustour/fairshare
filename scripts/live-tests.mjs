@@ -18140,12 +18140,476 @@ async function runLiveSuite() {
   await runLiveSuite();
 }
 
+async function __runSuite_coverageGaps(targetUrlArg) {
+  const BASE_URL = (targetUrlArg || process.env.TEST_TARGET_URL || process.env.TEST_BASE_URL || process.env.E2E_BASE_URL || 'http://localhost:3000').replace(/\/$/, '');
+  const ts = Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 6);
+  const createdUsers = [];
+  let passed = 0;
+
+  function assert(cond, msg) {
+    if (!cond) {
+      console.error(redText(`❌ [FAIL]: ${msg}`));
+      throw new Error(`Coverage-gaps assertion failed: ${msg}`);
+    }
+    passed++;
+    console.log(greenText(`✅ [PASS]: ${msg}`));
+  }
+
+  function makeTotp(secretBase32, stepOffset = 0) {
+    const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
+    let bits = '';
+    for (const ch of String(secretBase32 || '').replace(/=+$/, '').toUpperCase()) {
+      const idx = alphabet.indexOf(ch);
+      if (idx >= 0) bits += idx.toString(2).padStart(5, '0');
+    }
+    const bytes = [];
+    for (let i = 0; i + 8 <= bits.length; i += 8) {
+      bytes.push(parseInt(bits.slice(i, i + 8), 2));
+    }
+    const step = Math.floor(Date.now() / 30000) + stepOffset;
+    const buf = Buffer.alloc(8);
+    buf.writeBigInt64BE(BigInt(step));
+    const hmac = crypto.createHmac('sha1', Buffer.from(bytes)).update(buf).digest();
+    const off = hmac[hmac.length - 1] & 0x0f;
+    const code = ((hmac.readUInt32BE(off) & 0x7fffffff) % 1000000).toString().padStart(6, '0');
+    return code;
+  }
+
+  function parseSetCookies(res) {
+    if (typeof res.headers.getSetCookie === 'function') return res.headers.getSetCookie();
+    const single = res.headers.get('set-cookie');
+    return single ? [single] : [];
+  }
+
+  function mergeCookieJar(jar, res) {
+    const list = parseSetCookies(res);
+    for (const raw of list) {
+      const first = String(raw).split(';')[0] || '';
+      const eq = first.indexOf('=');
+      if (eq <= 0) continue;
+      const name = first.slice(0, eq).trim();
+      const val = first.slice(eq + 1);
+      if (/max-age=0/i.test(raw) || val === '') {
+        jar.delete(name);
+      } else {
+        jar.set(name, val);
+      }
+    }
+    return list;
+  }
+
+  function jarHeader(jar) {
+    return [...jar.entries()].map(([k, v]) => `${k}=${v}`).join('; ');
+  }
+
+  async function req(urlPath, method = 'GET', body = null, options = {}) {
+    const headers = {
+      ...(body !== null ? { 'Content-Type': 'application/json' } : {}),
+      ...(options.headers || {}),
+    };
+    if (options.botAuth) {
+      if (process.env.LIVE_TEST_BOT_SECRET) {
+        headers['x-live-test-secret'] = process.env.LIVE_TEST_BOT_SECRET;
+      }
+      if (!headers['User-Agent']) headers['User-Agent'] = 'FairShare-Live-Bot/1.0';
+    }
+    if (options.bypassCooldown) {
+      headers['x-bypass-cooldown'] = 'true';
+    }
+    if (options.token) {
+      headers['Authorization'] = `Bearer ${options.token}`;
+    }
+    if (options.cookie) {
+      headers['Cookie'] = options.cookie;
+    }
+    const fetchOpts = { method, headers, redirect: 'manual' };
+    if (body !== null) fetchOpts.body = typeof body === 'string' ? body : JSON.stringify(body);
+    const res = await fetch(`${BASE_URL}${urlPath}`, fetchOpts);
+    const rawText = await res.text();
+    let json = null;
+    try { json = JSON.parse(rawText); } catch {}
+    return { status: res.status, ok: res.ok, headers: res.headers, text: rawText, body: json, setCookies: parseSetCookies(res) };
+  }
+
+  async function registerAndVerify(tag, extraHeaders = {}) {
+    const username = `cg_${tag}_${ts}`.toLowerCase().slice(0, 28);
+    const email = `${username}@fairshare-test.org`;
+    const password = `Cg!Pass#${ts}A9`;
+    createdUsers.push(username);
+    const reg = await req('/api/auth/register-init', 'POST', { username, email, password, name: `CG ${tag}` }, { botAuth: true, headers: extraHeaders });
+    assert(reg.status === 200 || reg.status === 201, `Registered ${username} (got ${reg.status})`);
+    const userId = reg.body?.user?.id;
+    const regToken = reg.body?.token;
+    assert(Boolean(userId && regToken), `Got userId & regToken for ${username}`);
+    const otpSend = await req('/api/auth/send-verify-email-otp', 'POST', { userId, email, username }, { botAuth: true, token: regToken, bypassCooldown: true, headers: extraHeaders });
+    let otpCode = otpSend.body?.code;
+    if (!otpCode) {
+      const q = await req(`/api/test/get-otp?email=${encodeURIComponent(email)}`, 'GET', null, { botAuth: true });
+      otpCode = q.body?.otp;
+    }
+    assert(Boolean(otpCode), `Got verification OTP for ${username}`);
+    const ver = await req('/api/auth/confirm-verify-email-otp', 'POST', { userId, email, otp: otpCode }, { botAuth: true, token: regToken, bypassCooldown: true, headers: extraHeaders });
+    assert(ver.status === 200 && ver.body?.success !== false, `Verified email for ${username} (got ${ver.status})`);
+    const login = await req('/api/auth/login', 'POST', { identifier: username, password, deviceId: `dev_${tag}_${ts}` }, { botAuth: true, headers: extraHeaders });
+    assert(login.status === 200 && Boolean(login.body?.token), `Logged in ${username} (got ${login.status})`);
+    return { username, email, password, userId, token: login.body.token, loginRes: login };
+  }
+
+  try {
+    // 1. Security Headers, CORS OPTIONS, HSTS, X-XSS-Protection, CSP Nonce, X-Forwarded-Host
+    const healthHttps = await req('/api/health', 'GET', null, { headers: { 'x-forwarded-proto': 'https', 'x-forwarded-host': 'evil.example.com' } });
+    assert(healthHttps.status === 200, 'GET /api/health returns 200');
+    assert(healthHttps.headers.get('x-content-type-options') === 'nosniff', 'Header X-Content-Type-Options: nosniff');
+    assert(healthHttps.headers.get('x-xss-protection') === '1; mode=block', 'Header X-XSS-Protection: 1; mode=block');
+    assert(healthHttps.headers.get('referrer-policy') === 'strict-origin-when-cross-origin', 'Header Referrer-Policy set');
+    assert(healthHttps.headers.get('x-frame-options') === 'SAMEORIGIN', 'Header X-Frame-Options: SAMEORIGIN (clickjacking shield)');
+    assert(/max-age=31536000/i.test(healthHttps.headers.get('strict-transport-security') || ''), 'Header Strict-Transport-Security emitted on HTTPS');
+    assert(!String(healthHttps.headers.get('location') || '').includes('evil.example.com'), 'X-Forwarded-Host not reflected in redirect/Location');
+
+    const optRes = await req('/api/health', 'OPTIONS', null, { headers: { Origin: 'https://fairshare-app.example.com', 'Access-Control-Request-Method': 'POST' } });
+    assert([200, 204].includes(optRes.status), `OPTIONS preflight handled cleanly (got ${optRes.status})`);
+
+    const htmlRes = await req('/', 'GET', null, { headers: { Accept: 'text/html' } });
+    const htmlCsp = htmlRes.headers.get('content-security-policy') || '';
+    assert(htmlRes.status === 200, 'GET / returns 200 HTML');
+    assert(/script-src\s+[^;]*'nonce-[^']+'/.test(htmlCsp) && !/script-src\s+[^;]*'unsafe-inline'/.test(htmlCsp), `HTML CSP uses script nonce without unsafe-inline (got: ${htmlCsp})`);
+
+    // 2. Unprefixed /api-less aliases security
+    const unprefRestore = await req('/sync/restore', 'GET');
+    assert(unprefRestore.status === 401, `Unprefixed GET /sync/restore requires auth (401, got ${unprefRestore.status})`);
+    assert(/no-store/i.test(unprefRestore.headers.get('cache-control') || ''), 'Unprefixed /sync/restore sets Cache-Control: no-store');
+    assert(/default-src\s+'none'/i.test(unprefRestore.headers.get('content-security-policy') || ''), "Unprefixed /sync/restore sets CSP default-src 'none'");
+
+    const unprefCsrf = await req('/transactions/create-online', 'POST', { amount: 10 }, { cookie: 'fairshare_auth_token=fake.cookie.token', headers: { Origin: 'https://evil-attacker.example.com' } });
+    assert(unprefCsrf.status === 403, `Unprefixed POST /transactions/create-online blocks cross-origin cookie-only CSRF (403, got ${unprefCsrf.status})`);
+
+    // 3. Invalid Bearer token -> 401
+    const badBearer = await req('/api/auth/me', 'GET', null, { token: 'invalid.garbage.token.value' });
+    assert(badBearer.status === 401, `Invalid Authorization Bearer token returns 401 (got ${badBearer.status})`);
+
+    // 4. Config & Cloud Provider Endpoints
+    for (const ep of ['/api/config/firebase', '/config/firebase']) {
+      const r = await req(ep, 'GET');
+      assert(r.status === 200 && r.body?.provider === 'cloudflare' && r.body?.apiKey === '', `${ep} returns safe firebase config`);
+    }
+    for (const ep of ['/api/cloudflare/status', '/cloudflare/status']) {
+      const r = await req(ep, 'GET');
+      assert(r.status === 200 && typeof r.body === 'object' && !('apiToken' in (r.body || {})), `${ep} returns status without leaking token`);
+    }
+    for (const ep of ['/api/config/cloud-provider', '/config/cloud-provider']) {
+      const r = await req(ep, 'GET');
+      assert(r.status === 200 && typeof r.body?.cloudflare === 'boolean' && r.body?.provider === 'cloudflare', `${ep} returns cloud provider info`);
+    }
+
+    // 5. Keyring Cookie Lifecycle, Set-Cookie Flags, and POST /api/auth/switch-session (0/3 Gap!)
+    const uA = await registerAndVerify('swA');
+    const uB = await registerAndVerify('swB');
+
+    const jar = new Map();
+    const loginAHttps = await req('/api/auth/login', 'POST', { identifier: uA.username, password: uA.password, deviceId: `dev_jarA_${ts}` }, { botAuth: true, headers: { 'x-forwarded-proto': 'https' } });
+    assert(loginAHttps.status === 200, 'Login uA over HTTPS proto succeeds');
+    const cookiesA = mergeCookieJar(jar, loginAHttps);
+    const authCookieA = cookiesA.find((c) => c.startsWith('fairshare_auth_token=')) || '';
+    assert(/httponly/i.test(authCookieA) && /samesite=/i.test(authCookieA) && /secure/i.test(authCookieA), `Set-Cookie has HttpOnly, SameSite, and Secure on HTTPS (got: ${authCookieA.replace(/=[^;]+/, '=***')})`);
+
+    const loginBJar = await req('/api/auth/login', 'POST', { identifier: uB.username, password: uB.password, deviceId: `dev_jarB_${ts}` }, { botAuth: true, cookie: jarHeader(jar), headers: { Origin: BASE_URL } });
+    assert(loginBJar.status === 200, `Login uB with uA keyring cookie succeeds (got ${loginBJar.status})`);
+    mergeCookieJar(jar, loginBJar);
+    assert(jar.has('fairshare_account_keyring'), 'Keyring cookie fairshare_account_keyring maintained after two logins');
+
+    const swUnauth = await req('/api/auth/switch-session', 'POST', { targetUserId: uA.userId }, { headers: { Origin: BASE_URL } });
+    assert(swUnauth.status === 401, `POST /api/auth/switch-session without cookie/token returns 401 (got ${swUnauth.status})`);
+
+    const swToA = await req('/api/auth/switch-session', 'POST', { targetUserId: uA.userId }, { cookie: jarHeader(jar), headers: { Origin: BASE_URL } });
+    assert(swToA.status === 200 && swToA.body?.switched === true && swToA.body?.user?.id === uA.userId, `switch-session switches from uB back to uA via keyring cookie (got ${swToA.status})`);
+    mergeCookieJar(jar, swToA);
+
+    // Sub-account switch check via primary ownership (canActForUser)
+    const subUsername = `cg_sub_${ts}`.toLowerCase().slice(0, 28);
+    createdUsers.push(subUsername);
+    const syncSub = await req('/api/sync/accounts', 'POST', {
+      userId: uA.userId,
+      accounts: [{ id: `sub_${ts}`, name: 'CG Sub', username: subUsername, isSubAccount: true, parentUserId: uA.userId, currency: 'USD' }],
+    }, { botAuth: true, token: uA.token, bypassCooldown: true });
+    assert([200, 201].includes(syncSub.status), `Synced sub-account for uA (got ${syncSub.status})`);
+    const subLookup = await req('/api/sync/get-accounts', 'POST', { userId: uA.userId }, { botAuth: true, token: uA.token });
+    const subServerId = subLookup.body?.accounts?.find((a) => a.username === subUsername || String(a.id || '').includes(ts))?.id;
+    assert(Boolean(subServerId), 'Resolved synced sub-account server ID for switch-session check');
+    const swSub = await req('/api/auth/switch-session', 'POST', { targetUserId: subServerId }, { cookie: jarHeader(jar), headers: { Origin: BASE_URL, 'x-forwarded-proto': 'http' } });
+    assert(swSub.status === 200 && swSub.body?.switched === true && swSub.body?.user?.id === subServerId, 'switch-session allows primary -> sub-account via ownership');
+    const swBackA = await req('/api/auth/switch-session', 'POST', { targetUserId: uA.userId }, { cookie: jarHeader(jar), headers: { Origin: BASE_URL } });
+    mergeCookieJar(jar, swBackA);
+
+    const logoutA = await req('/api/auth/logout', 'POST', {}, { cookie: jarHeader(jar), headers: { Origin: BASE_URL } });
+    assert(logoutA.status === 200 && logoutA.body?.loggedOut === true, `Logout uA succeeds (got ${logoutA.status})`);
+    mergeCookieJar(jar, logoutA);
+    const swARevoked = await req('/api/auth/switch-session', 'POST', { targetUserId: uA.userId }, { cookie: jarHeader(jar), headers: { Origin: BASE_URL } });
+    assert(swARevoked.status === 401, `Logged-out uA cannot be switched back via keyring (401, got ${swARevoked.status})`);
+    const swBAlive = await req('/api/auth/switch-session', 'POST', { targetUserId: uB.userId }, { cookie: jarHeader(jar), headers: { Origin: BASE_URL } });
+    assert(swBAlive.status === 200 && swBAlive.body?.user?.id === uB.userId, `uB remains active and switchable in keyring after uA logout (got ${swBAlive.status})`);
+
+    // Re-login uA for subsequent tests
+    const reLoginA = await req('/api/auth/login', 'POST', { identifier: uA.username, password: uA.password, deviceId: `dev_reA_${ts}` }, { botAuth: true });
+    assert(reLoginA.status === 200 && Boolean(reLoginA.body?.token), 'Re-login uA succeeds');
+    uA.token = reLoginA.body.token;
+
+    // 6. Registration Alias Routes (register-verify / verify-otp / register-resend-otp / resend-otp) + resolve-identifier / resolve-email
+    const aliasUser = `cg_al_${ts}`.toLowerCase().slice(0, 28);
+    const aliasEmail = `${aliasUser}@fairshare-test.org`;
+    const aliasPwd = `Cg!Alias#${ts}Z1`;
+    createdUsers.push(aliasUser);
+    const alInit = await req('/api/auth/register-init', 'POST', { username: aliasUser, email: aliasEmail, password: aliasPwd, name: 'CG Alias' }, { botAuth: true });
+    assert(alInit.status === 200 || alInit.status === 201, `register-init for alias route test (got ${alInit.status})`);
+    const badResendBot = await req('/api/auth/resend-otp', 'POST', { email: aliasEmail }, { headers: { 'User-Agent': 'curl/8.0.0' } });
+    assert(badResendBot.status === 403 && badResendBot.body?.isBot === true, 'POST /api/auth/resend-otp blocks bot UA with 403 isBot=true');
+    const badBotTok = await req('/api/auth/register-resend-otp', 'POST', { email: aliasEmail }, { headers: { 'x-bot-token': 'forged-invalid-bot-token', 'User-Agent': 'Mozilla/5.0' } });
+    assert(badBotTok.status === 403 && badBotTok.body?.isBot === true, 'Invalid x-bot-token rejected with 403 isBot=true');
+    const badVerify = await req('/api/auth/verify-otp', 'POST', { email: aliasEmail, otp: '000000' }, { botAuth: true });
+    assert(badVerify.status === 400 && badVerify.body?.success === false, `POST /api/auth/verify-otp rejects wrong OTP with 400 (got ${badVerify.status})`);
+    const resendOk = await req('/api/auth/register-resend-otp', 'POST', { email: aliasEmail }, { botAuth: true, bypassCooldown: true });
+    assert(resendOk.status === 400 && resendOk.body?.success === false, `POST /api/auth/register-resend-otp rejects missing pending registration cleanly (400, got ${resendOk.status})`);
+
+    // Resolve identifier / email (GET & POST + alias)
+    const resPost = await req('/api/auth/resolve-identifier', 'POST', { identifier: uB.username }, { botAuth: true, token: uA.token });
+    assert(resPost.status === 200 && resPost.body?.success !== false, `POST /api/auth/resolve-identifier resolves uB (got ${resPost.status})`);
+    const resGet = await req(`/api/auth/resolve-email?identifier=${encodeURIComponent(uB.username)}`, 'GET', null, { botAuth: true, token: uA.token });
+    assert(resGet.status === 200 && resGet.body?.success !== false, `GET /api/auth/resolve-email alias resolves uB (got ${resGet.status})`);
+    // Simulated lookup rate limit header (x-simulate-lookup-rate-limit-test)
+    let lookup429 = false;
+    for (let i = 0; i < 22; i++) {
+      const lr = await req('/api/auth/resolve-identifier', 'POST', { identifier: uB.username }, { token: uA.token, headers: { 'x-simulate-lookup-rate-limit-test': 'true', 'x-forwarded-for': '203.0.113.10', 'User-Agent': 'Mozilla/5.0' } });
+      if (lr.status === 429) { lookup429 = true; break; }
+    }
+    assert(lookup429, 'x-simulate-lookup-rate-limit-test triggers 429 on /api/auth/resolve-identifier');
+
+    // 7. Honeypot (403 isBot=true) on ALL 6 required endpoints
+    const hpEndpoints = [
+      '/api/auth/send-verify-email-otp',
+      '/api/auth/confirm-verify-email-otp',
+      '/api/auth/register-verify',
+      '/api/auth/delete-account/preflight',
+      '/api/auth/delete-account/request-otp',
+      '/api/auth/delete-account',
+    ];
+    for (const ep of hpEndpoints) {
+      const hr = await req(ep, 'POST', { userId: uA.userId, email: uA.email, otp: '123456', fax_number: 'bot-trap' }, { token: uA.token, botAuth: true });
+      assert(hr.status === 403 && hr.body?.isBot === true, `Honeypot trap returns 403 isBot=true on ${ep} (got ${hr.status})`);
+    }
+
+    // 8. 2FA Setup wrong-password + 429 throttle + x-totp-code header + 8 backup codes consume & regenerate
+    const u2fa = await registerAndVerify('2fa', { 'x-forwarded-for': '203.0.113.20', 'x-real-ip': '203.0.113.20' });
+    const bad2faSetup = await req('/api/auth/2fa/setup', 'POST', { userId: u2fa.userId, password: 'Wrong!Password123' }, { botAuth: true, token: u2fa.token, headers: { 'x-forwarded-for': '203.0.113.20' } });
+    assert(bad2faSetup.status === 401, `2fa/setup rejects wrong password with 401 (got ${bad2faSetup.status})`);
+    let tfaSetup429 = false;
+    for (let i = 0; i < 8; i++) {
+      const tr = await req('/api/auth/2fa/setup', 'POST', { userId: u2fa.userId, password: 'Wrong!Password123' }, { token: u2fa.token, headers: { 'x-forwarded-for': '203.0.113.20', 'User-Agent': 'Mozilla/5.0' } });
+      if (tr.status === 429) { tfaSetup429 = true; break; }
+    }
+    assert(tfaSetup429, '2fa/setup throttles repeated wrong-password attempts with 429');
+
+    const u2faOk = await registerAndVerify('2fa2', { 'x-forwarded-for': '203.0.113.21', 'x-real-ip': '203.0.113.21' });
+    const setupOk = await req('/api/auth/2fa/setup', 'POST', { userId: u2faOk.userId, password: u2faOk.password }, { botAuth: true, token: u2faOk.token, headers: { 'x-forwarded-for': '203.0.113.21' } });
+    assert(setupOk.status === 200 && Boolean(setupOk.body?.secret), '2fa/setup returns secret on valid password');
+    const enableTotp = makeTotp(setupOk.body.secret, 0);
+    const enableRes = await req('/api/auth/2fa/enable', 'POST', { userId: u2faOk.userId, password: u2faOk.password, totpCode: enableTotp }, { botAuth: true, token: u2faOk.token, headers: { 'x-forwarded-for': '203.0.113.21' } });
+    assert(enableRes.status === 200 && Array.isArray(enableRes.body?.backupCodes) && enableRes.body.backupCodes.length === 8, '2fa/enable returns 8 backup codes');
+    const oldCodes = enableRes.body.backupCodes;
+
+    // Login using x-totp-code header (with next step offset to avoid replay)
+    const totpHdrLogin = await req('/api/auth/login', 'POST', { identifier: u2faOk.username, password: u2faOk.password, deviceId: `dev_totpHdr_${ts}` }, { botAuth: true, headers: { 'x-totp-code': makeTotp(setupOk.body.secret, 1), 'x-forwarded-for': '203.0.113.21' } });
+    assert(totpHdrLogin.status === 200 && Boolean(totpHdrLogin.body?.token), 'Login succeeds with 2FA code supplied via x-totp-code header');
+
+    // Consume backup code #0 once, reject reuse
+    const bcLogin1 = await req('/api/auth/login', 'POST', { identifier: u2faOk.username, password: u2faOk.password, backupCode: oldCodes[0], deviceId: `dev_bc1_${ts}` }, { botAuth: true, headers: { 'x-forwarded-for': '203.0.113.21' } });
+    assert(bcLogin1.status === 200 && Boolean(bcLogin1.body?.token), 'Backup code login consumes unused code');
+    const bcReuse = await req('/api/auth/login', 'POST', { identifier: u2faOk.username, password: u2faOk.password, backupCode: oldCodes[0], deviceId: `dev_bc2_${ts}` }, { botAuth: true, headers: { 'x-forwarded-for': '203.0.113.21' } });
+    assert(bcReuse.status === 401 && bcReuse.body?.success === false && !bcReuse.body?.token && !bcReuse.body?.user, `Used backup code cannot be reused (got ${bcReuse.status})`);
+
+    // Regenerate invalidates old codes
+    const regenRes = await req('/api/auth/2fa/backup-codes/regenerate', 'POST', { userId: u2faOk.userId, password: u2faOk.password, backupCode: oldCodes[1] }, { botAuth: true, token: u2faOk.token, headers: { 'x-forwarded-for': '203.0.113.21' } });
+    assert(regenRes.status === 200 && Array.isArray(regenRes.body?.backupCodes) && regenRes.body.backupCodes.length === 8, '2fa/backup-codes/regenerate issues 8 new codes');
+    const oldCodeAfterRegen = await req('/api/auth/login', 'POST', { identifier: u2faOk.username, password: u2faOk.password, backupCode: oldCodes[2], deviceId: `dev_bcOld_${ts}` }, { botAuth: true, headers: { 'x-forwarded-for': '203.0.113.21' } });
+    assert(oldCodeAfterRegen.status === 401 && oldCodeAfterRegen.body?.success === false && !oldCodeAfterRegen.body?.token && !oldCodeAfterRegen.body?.user, `Old backup codes invalidated after regeneration (got ${oldCodeAfterRegen.status})`);
+
+    // 9. Password Change 3/24h trusted-device limit & 48h new-device/IP lock
+    const trustedDevice = `dev_pwlim_${ts}`;
+    const uPw = await registerAndVerify('pwlim', { 'x-device-id': trustedDevice, 'x-forwarded-for': '203.0.113.30', 'x-real-ip': '203.0.113.30' });
+    let curPwd = uPw.password;
+    let curTok = uPw.token;
+    for (let i = 1; i <= 3; i++) {
+      const nextPwd = `Cg!Rot#${ts}_${i}Z`;
+      const ch = await req('/api/auth/change-password', 'POST', { userId: uPw.userId, oldPassword: curPwd, newPassword: nextPwd, confirmPassword: nextPwd, deviceId: trustedDevice }, { botAuth: true, token: curTok, headers: { 'x-device-id': trustedDevice, 'x-forwarded-for': '203.0.113.30', 'x-real-ip': '203.0.113.30' } });
+      assert(ch.status === 200 && ch.body?.success !== false, `Trusted-device password change #${i}/3 succeeds (got ${ch.status})`);
+      curPwd = nextPwd;
+      if (ch.body?.token) curTok = ch.body.token;
+    }
+    const ch4 = await req('/api/auth/change-password', 'POST', { userId: uPw.userId, oldPassword: curPwd, newPassword: `Cg!Rot#${ts}_4Z`, confirmPassword: `Cg!Rot#${ts}_4Z`, deviceId: trustedDevice }, { botAuth: true, token: curTok, headers: { 'x-device-id': trustedDevice, 'x-forwarded-for': '203.0.113.30', 'x-real-ip': '203.0.113.30' } });
+    assert(ch4.status === 429, `4th password change within 24h blocked with 429 (got ${ch4.status})`);
+
+    const uPwNewDev = await registerAndVerify('pw48h', { 'x-forwarded-for': '203.0.113.31', 'x-real-ip': '203.0.113.31' });
+    const newDevLogin = await req('/api/auth/login', 'POST', { identifier: uPwNewDev.username, password: uPwNewDev.password, deviceId: `dev_brand_new_${ts}` }, { botAuth: true, headers: { 'x-device-id': `dev_brand_new_${ts}`, 'x-forwarded-for': '203.0.113.55', 'x-real-ip': '203.0.113.55', 'x-vercel-forwarded-for': '203.0.113.55' } });
+    const pwNewDev1 = await req('/api/auth/change-password', 'POST', { userId: uPwNewDev.userId, oldPassword: uPwNewDev.password, newPassword: `Cg!NewDev1#${ts}Z`, confirmPassword: `Cg!NewDev1#${ts}Z`, deviceId: `dev_brand_new_${ts}` }, { botAuth: true, token: newDevLogin.body.token, headers: { 'x-device-id': `dev_brand_new_${ts}`, 'x-forwarded-for': '203.0.113.55', 'x-real-ip': '203.0.113.55' } });
+    assert(pwNewDev1.status === 200, `1st password change on new device/IP succeeds (got ${pwNewDev1.status})`);
+    const pwNewDev2 = await req('/api/auth/change-password', 'POST', { userId: uPwNewDev.userId, oldPassword: `Cg!NewDev1#${ts}Z`, newPassword: `Cg!NewDev2#${ts}Z`, confirmPassword: `Cg!NewDev2#${ts}Z`, deviceId: `dev_brand_new_${ts}` }, { botAuth: true, token: pwNewDev1.body?.token || newDevLogin.body.token, headers: { 'x-device-id': `dev_brand_new_${ts}`, 'x-forwarded-for': '203.0.113.55', 'x-real-ip': '203.0.113.55' } });
+    assert(pwNewDev2.status === 429, `2nd password change on new device/IP blocked by 48h cap with 429 (got ${pwNewDev2.status})`);
+
+    // 10. Step-Up on backup-merge + Action-Binding + Primary-only Sub-account block
+    const uLock = await registerAndVerify('lock', { 'x-forwarded-for': '203.0.113.40', 'x-real-ip': '203.0.113.40' });
+    const saveLock = await req('/api/auth/update-profile', 'POST', { userId: uLock.userId, currentPassword: uLock.password, pinCode: '4826' }, { botAuth: true, token: uLock.token, headers: { 'x-forwarded-for': '203.0.113.40' } });
+    assert(saveLock.status === 200, `Enabled PIN security lock via update-profile (got ${saveLock.status})`);
+    const bmNoStep = await req('/api/sync/backup-merge', 'POST', { userId: uLock.userId, contacts: [], transactions: [] }, { botAuth: true, token: uLock.token, headers: { 'x-forwarded-for': '203.0.113.40' } });
+    assert(bmNoStep.status === 403 && bmNoStep.body?.stepUpRequired === true, `backup-merge requires Step-Up when lock configured (403 stepUpRequired, got ${bmNoStep.status})`);
+
+    const stepUpX = await req('/api/security/verify-step-up', 'POST', { userId: uLock.userId, action: 'CREATE_TRANSACTION', pinCode: '4826' }, { botAuth: true, token: uLock.token, headers: { 'x-forwarded-for': '203.0.113.40' } });
+    assert(stepUpX.status === 200 && Boolean(stepUpX.body?.stepUpToken), `verify-step-up issued CREATE_TRANSACTION token (got ${stepUpX.status})`);
+    const bmWrongAction = await req('/api/sync/backup-merge', 'POST', { userId: uLock.userId, contacts: [], transactions: [] }, { botAuth: true, token: uLock.token, headers: { 'x-step-up-token': stepUpX.body.stepUpToken, 'x-forwarded-for': '203.0.113.40' } });
+    assert(bmWrongAction.status === 403 && bmWrongAction.body?.actionMismatch === true, `Step-up token bound to CREATE_TRANSACTION rejected on EXPORT_BACKUP backup-merge with actionMismatch (got ${bmWrongAction.status})`);
+
+    // 10b. Verify reused/mismatched step-up token is also rejected on sub-account backup-merge
+    const lockSubName = `cg_lsub_${ts}`.toLowerCase().slice(0, 28);
+    createdUsers.push(lockSubName);
+    await req('/api/sync/accounts', 'POST', {
+      userId: uLock.userId,
+      accounts: [{ id: `lsub_${ts}`, name: 'Lock Sub', username: lockSubName, isSubAccount: true, parentUserId: uLock.userId, currency: 'USD' }],
+    }, { botAuth: true, token: uLock.token, bypassCooldown: true, headers: { 'x-forwarded-for': '203.0.113.40' } });
+    const lockSubList = await req('/api/sync/get-accounts', 'POST', { userId: uLock.userId }, { botAuth: true, token: uLock.token, headers: { 'x-forwarded-for': '203.0.113.40' } });
+    const lockSubId = lockSubList.body?.accounts?.find((a) => a.username === lockSubName || String(a.id || '').includes(`lsub_${ts}`))?.id;
+    assert(Boolean(lockSubId), 'Resolved lock sub-account server ID for step-up check');
+    const subStepFail = await req('/api/sync/backup-merge', 'POST', { userId: uLock.userId, accountId: lockSubId, contacts: [], transactions: [] }, { botAuth: true, token: uLock.token, headers: { 'x-step-up-token': stepUpX.body.stepUpToken, 'x-forwarded-for': '203.0.113.40' } });
+    assert([401, 403].includes(subStepFail.status) && subStepFail.body?.stepUpRequired === true, `Mismatched/consumed step-up token rejected on sub-account backup-merge (got ${subStepFail.status})`);
+
+    // 11. Bulk-wipe routes guarded (403 without secret / 404 in prod)
+    for (const wipeRoute of ['/api/auth/delete-all-accounts', '/api/admin/clear-all-users', '/api/auth/reset-all-server-accounts']) {
+      const wr = await req(wipeRoute, 'POST', {}, { headers: { 'User-Agent': 'Mozilla/5.0', 'x-forwarded-for': '203.0.113.41' } });
+      assert([403, 404].includes(wr.status), `Bulk-wipe route ${wipeRoute} blocked without authorization (got ${wr.status})`);
+    }
+
+    // 12. Rate limits: Global IP simulated (5/min), users/search (20/min), txWrite (13/min)
+    let global429 = false;
+    for (let i = 0; i < 8; i++) {
+      const gr = await req('/api/config/cloud-provider', 'GET', null, { headers: { 'x-simulate-rate-limit-test': 'true', 'x-forwarded-for': '203.0.113.60', 'x-device-id': `cg_glob_${ts}_${i}`, 'User-Agent': 'Mozilla/5.0' } });
+      if (gr.status === 429) { global429 = true; break; }
+    }
+    assert(global429, 'Global IP rate limit returns 429 under x-simulate-rate-limit-test');
+
+    let search429 = false;
+    for (let i = 0; i < 24; i++) {
+      const sr = await req(`/api/users/search?q=${encodeURIComponent(uB.username)}`, 'GET', null, { token: uA.token, headers: { 'x-simulate-lookup-rate-limit-test': 'true', 'x-forwarded-for': '203.0.113.61', 'User-Agent': 'Mozilla/5.0' } });
+      if (sr.status === 429) { search429 = true; break; }
+    }
+    assert(search429, 'users/search enforces 20/min rate limit (429)');
+
+    const uRl = await registerAndVerify('txrl', { 'x-forwarded-for': '203.0.113.62', 'x-real-ip': '203.0.113.62' });
+    let txWrite429 = false;
+    for (let i = 0; i < 16; i++) {
+      const twr = await req('/api/transactions/create-direct', 'POST', {
+        userId: uRl.userId,
+        mode: 'ONLINE',
+        transaction: {
+          id: `tx_rl_${ts}_${i}`,
+          contactId: `c_rl_${ts}_${i}`,
+          amount: 10,
+          originalAmount: 10,
+          currency: 'USD',
+          originalCurrency: 'USD',
+          type: 'I_PAID',
+          note: `RL ${i}`,
+          date: new Date().toISOString().slice(0, 10),
+        },
+        localContact: { id: `c_rl_${ts}_${i}`, name: `RL Contact ${i}`, currency: 'USD', isLocal: true },
+      }, { token: uRl.token, headers: { 'x-simulate-rate-limit-test': 'true', 'x-forwarded-for': '203.0.113.62', 'User-Agent': 'Mozilla/5.0' } });
+      if (twr.status === 429) { txWrite429 = true; break; }
+    }
+    assert(txWrite429, 'txWriteRateLimit enforces 13/min cap (429)');
+
+    // 12b. txCancelRateLimit (60/min under x-simulate-rate-limit-test)
+    let txCancel429 = false;
+    for (let i = 0; i < 65; i++) {
+      const tcr = await req('/api/transactions/delete-direct', 'POST', { userId: uRl.userId, transactionId: `missing_${i}` }, { token: uRl.token, headers: { 'x-simulate-rate-limit-test': 'true', 'x-forwarded-for': '203.0.113.66', 'User-Agent': 'Mozilla/5.0' } });
+      if (tcr.status === 429) { txCancel429 = true; break; }
+    }
+    assert(txCancel429, 'txCancelRateLimit enforces 60/min cap (429)');
+
+    // 13. Bot-challenge invalid rejection, WAF path traversal & forged x-handshake-token on /api/auth/check-availability
+    // Note: Turnstile branch (x-simulate-turnstile-test) is only active when TURNSTILE_SECRET_KEY is configured on the server.
+    const invalidChallenge = await req('/api/auth/verify-bot-challenge', 'POST', { challengeId: 'invalid-challenge-id', answer: '0' }, { headers: { 'x-forwarded-for': '203.0.113.63', 'User-Agent': 'Mozilla/5.0' } });
+    assert(invalidChallenge.status === 400 && invalidChallenge.body?.success === false, `verify-bot-challenge rejects invalid challengeId/answer with 400 (got ${invalidChallenge.status})`);
+
+    const wafTrav = await req('/api?__url=' + encodeURIComponent('/api/users/search?q=../../etc/passwd'), 'GET', null, { headers: { 'x-forwarded-for': '203.0.113.64', 'User-Agent': 'Mozilla/5.0' } });
+    assert(wafTrav.status === 403, `WAF blocks path traversal probe with 403 (got ${wafTrav.status})`);
+
+    const badHandshake = await req('/api/auth/check-availability', 'POST', { username: `cg_hs_${ts}` }, { headers: { 'x-handshake-token': 'forged-invalid-handshake', 'x-forwarded-for': '203.0.113.65', 'User-Agent': 'Mozilla/5.0' } });
+    assert(badHandshake.status === 403 && badHandshake.body?.isBot === true, `Forged x-handshake-token rejected on /api/auth/check-availability with 403 isBot=true (got ${badHandshake.status})`);
+
+    // 14. MAX_SAFE_FINANCIAL_AMOUNT in edit-direct + x-expected-tx-version + JPY rounding + walletCashUpdatedAt
+    const uFin = await registerAndVerify('fin', { 'x-forwarded-for': '203.0.113.70', 'x-real-ip': '203.0.113.70' });
+    await req('/api/test/set-rate', 'POST', { currency: 'JPY', rate: 150 }, { botAuth: true });
+    await req('/api/test/seed-wallet-cash', 'POST', { userId: uFin.userId, walletCash: 5000, currency: 'USD' }, { botAuth: true });
+    const jpyTxIdInput = `tx_jpy_${ts}`;
+    const jpyContactId = `c_jpy_${ts}`;
+    const createJpy = await req('/api/transactions/create-direct', 'POST', {
+      userId: uFin.userId,
+      accountId: uFin.userId,
+      username: uFin.username,
+      mode: 'ONLINE',
+      transaction: {
+        id: jpyTxIdInput,
+        contactId: jpyContactId,
+        contactName: 'Tokyo Friend',
+        originalAmount: 100.6,
+        signedAmount: 0.67,
+        originalCurrency: 'JPY',
+        flowType: 'THEY_GAVE_YOU',
+        isDirectDebt: true,
+        mode: 'ONLINE',
+        status: 'CONFIRMED',
+        note: 'Tokyo lunch',
+        date: new Date().toISOString().slice(0, 10),
+      },
+      localContact: { id: jpyContactId, name: 'Tokyo Friend', currency: 'JPY', isLocal: true },
+    }, { botAuth: true, token: uFin.token, bypassCooldown: true, headers: { 'x-forwarded-for': '203.0.113.70' } });
+    assert(createJpy.status === 200 || createJpy.status === 201, `Created JPY direct tx (got ${createJpy.status}: ${JSON.stringify(createJpy.body)})`);
+    const jpyTxId = createJpy.body?.transaction?.id || createJpy.body?.id || jpyTxIdInput;
+    const jpyAmt = Number(createJpy.body?.transaction?.originalAmount);
+    assert(Number.isFinite(jpyAmt) && Number.isInteger(jpyAmt) && jpyAmt === 101, `JPY originalAmount rounded to integer 101 (got ${jpyAmt})`);
+    const overMax = await req('/api/transactions/edit-direct', 'POST', {
+      userId: uFin.userId,
+      transactionId: jpyTxId,
+      updates: { originalAmount: 10_000_000_000_001, originalCurrency: 'JPY' },
+    }, { botAuth: true, token: uFin.token, bypassCooldown: true, headers: { 'x-forwarded-for': '203.0.113.70' } });
+    assert(overMax.status === 400, `edit-direct rejects amount > MAX_SAFE_FINANCIAL_AMOUNT with 400 (got ${overMax.status})`);
+
+    const staleVer = await req('/api/transactions/edit-direct', 'POST', {
+      userId: uFin.userId,
+      transactionId: jpyTxId,
+      updates: { originalAmount: 200, originalCurrency: 'JPY' },
+    }, { botAuth: true, token: uFin.token, bypassCooldown: true, headers: { 'x-expected-tx-version': '999999', 'x-forwarded-for': '203.0.113.70' } });
+    assert(staleVer.status === 409, `x-expected-tx-version rejects stale version conflict with 409 (got ${staleVer.status})`);
+
+    // walletCashUpdatedAt: server-authoritative ONLINE walletCash (101) must NOT be clobbered by stale 0 or inflated client backup
+    const newerTs = Date.now();
+    const olderTs = newerTs - 60000;
+    const backupPos = await req('/api/sync/backup', 'POST', { userId: uFin.userId, accountId: uFin.userId, mode: 'ONLINE', contacts: [], transactions: [], walletCash: 750, walletCashUpdatedAt: newerTs }, { botAuth: true, token: uFin.token });
+    assert(backupPos.status === 200, `Backup with walletCash=750 responds 200 (got ${backupPos.status})`);
+    await req('/api/sync/backup', 'POST', { userId: uFin.userId, accountId: uFin.userId, mode: 'ONLINE', contacts: [], transactions: [], walletCash: 0, walletCashUpdatedAt: olderTs }, { botAuth: true, token: uFin.token });
+    const restoreAfterStale = await req(`/api/sync/restore?userId=${encodeURIComponent(uFin.userId)}&accountId=${encodeURIComponent(uFin.userId)}&mode=ONLINE`, 'GET', null, { botAuth: true, token: uFin.token });
+    assert(restoreAfterStale.status === 200, 'Restore after stale backup returns 200');
+    assert(Number(restoreAfterStale.body?.walletCash) === 101, `Authoritative ONLINE walletCash preserved as 101 against stale 0 and inflated backup (got ${restoreAfterStale.body?.walletCash})`);
+
+    console.log(boldGreenText(`\n🎉 [coverage-gaps] PASSED ${passed} live assertions!`));
+  } finally {
+    await req('/api/test/set-rate', 'POST', { resetAll: true }, { botAuth: true }).catch(() => {});
+    await req('/api/test/reset', 'POST', { usernames: createdUsers }, { botAuth: true }).catch(() => {});
+  }
+}
+
 const LIVE_SUITES = [
   { id: 'bot', label: 'Live Bot Comprehensive Suite', run: __runSuite_bot },
   { id: 'invariants', label: 'Live Financial Invariants', run: __runSuite_invariants },
   { id: 'modifications', label: 'Live Modifications & Bilateral Sufficiency', run: __runSuite_modifications },
   { id: 'contact-limit', label: 'Live 75/24h Contact Limit', run: __runSuite_contactLimit },
   { id: 'privacy', label: 'Live Privacy, Unfriend & Account Deletion', run: __runSuite_privacy },
+  { id: 'coverage-gaps', label: 'Live Coverage Gaps & Hardening', run: __runSuite_coverageGaps },
 ];
 
 export async function runAllLiveSuites() {
