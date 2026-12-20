@@ -118,6 +118,7 @@ if (fs.existsSync(envFilePath)) {
 }
 
 const app = express();
+app.disable('x-powered-by');
 const isVercel = Boolean(process.env.VERCEL || process.env.AWS_LAMBDA_FUNCTION_NAME);
 const isTest = process.env.NODE_ENV === 'test';
 
@@ -270,10 +271,10 @@ function applyCorsHeaders(req: any, res: any): void {
     res.setHeader('Access-Control-Allow-Credentials', 'true');
   }
   res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS');
-  res.setHeader(
-    'Access-Control-Allow-Headers',
-    'Content-Type, Authorization, x-requested-with, x-forwarded-uri, x-device-id, x-fairshare-test, x-bot-token, x-lang, x-fairshare-live-bot, x-live-test-secret'
-  );
+  const allowedHeaders = isProdRuntime()
+    ? 'Content-Type, Authorization, x-requested-with, x-forwarded-uri, x-device-id, x-bot-token, x-lang'
+    : 'Content-Type, Authorization, x-requested-with, x-forwarded-uri, x-device-id, x-fairshare-test, x-bot-token, x-lang, x-fairshare-live-bot, x-live-test-secret';
+  res.setHeader('Access-Control-Allow-Headers', allowedHeaders);
 }
 
 // 1. Proxy URL Normalization MUST execute before WAF and routing
@@ -411,9 +412,11 @@ app.use((req, res, next) => {
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('X-XSS-Protection', '1; mode=block');
   res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+  res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
   const isApiOrAuthRoute = isApiRoutePath(req.path);
   if (isApiOrAuthRoute) {
     res.setHeader('X-Frame-Options', 'SAMEORIGIN');
+    res.setHeader('X-Robots-Tag', 'noindex, nofollow');
     res.setHeader(
       'Content-Security-Policy',
       "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data: blob: https:; connect-src 'self' https:; font-src 'self' data:; base-uri 'self'; object-src 'none'; frame-ancestors 'none'"
@@ -5445,7 +5448,8 @@ async function checkTxCancelRateLimit(
   const isSimulatedRateLimit = req.headers['x-simulate-rate-limit-test'] === 'true';
   if (
     !isSimulatedRateLimit &&
-    (hasValidLiveSecret || (!isProdRuntime() && process.env.NODE_ENV === 'test' && req.headers['x-bypass-cooldown'] === 'true'))
+    !isProdRuntime() &&
+    (hasValidLiveSecret || (process.env.NODE_ENV === 'test' && req.headers['x-bypass-cooldown'] === 'true'))
   ) {
     return true;
   }
@@ -10028,8 +10032,41 @@ function extractThreatContext(req: express.Request): ThreatContext {
            req.headers['x-real-ip'] ||
            req.headers['x-forwarded-for']))
     : undefined;
+  const ipRawList = Array.isArray(rawFwd)
+    ? rawFwd.flatMap((v) => String(v || '').split(','))
+    : typeof rawFwd === 'string'
+      ? rawFwd.split(',')
+      : [];
+  const ipCandidates = ipRawList.map((v) => v.trim()).filter(Boolean);
+  const usingGenericXff =
+    trustProxy &&
+    !(isVercel && req.headers['x-vercel-forwarded-for']) &&
+    !(trustCloudflare && req.headers['cf-connecting-ip']) &&
+    !req.headers['x-real-ip'] &&
+    Boolean(req.headers['x-forwarded-for']);
+  const isPrivateOrLoopbackIp = (rawIp: string): boolean => {
+    const clean = String(rawIp || '').trim().toLowerCase().replace(/^::ffff:/, '');
+    if (!clean) return true;
+    if (clean === '::1' || clean === 'localhost' || clean.startsWith('127.')) return true;
+    if (clean.startsWith('10.') || clean.startsWith('192.168.') || clean.startsWith('169.254.')) return true;
+    if (/^172\.(1[6-9]|2\d|3[0-1])\./.test(clean)) return true;
+    if (clean.startsWith('fc') || clean.startsWith('fd') || clean.startsWith('fe80:')) return true;
+    return false;
+  };
+  let selectedXffIp: string | undefined;
+  if (usingGenericXff && ipCandidates.length > 0) {
+    for (let i = ipCandidates.length - 1; i >= 0; i--) {
+      if (!isPrivateOrLoopbackIp(ipCandidates[i])) {
+        selectedXffIp = ipCandidates[i];
+        break;
+      }
+    }
+    if (!selectedXffIp) {
+      selectedXffIp = ipCandidates[ipCandidates.length - 1];
+    }
+  }
   const ip =
-    (Array.isArray(rawFwd) ? rawFwd[0] : typeof rawFwd === 'string' ? rawFwd.split(',')[0] : '')?.trim() ||
+    (usingGenericXff ? selectedXffIp : ipCandidates[0]) ||
     req.socket?.remoteAddress ||
     '127.0.0.1';
   const rawDev = String(req.headers['x-device-id'] || req.body?.deviceId || 'dev_client').trim();
@@ -11650,7 +11687,8 @@ async function checkTxWriteRateLimit(
   const isSimulatedRateLimit = req.headers['x-simulate-rate-limit-test'] === 'true';
   if (
     !isSimulatedRateLimit &&
-    (hasValidLiveSecret || (!isProdRuntime() && process.env.NODE_ENV === 'test' && req.headers['x-bypass-cooldown'] === 'true'))
+    !isProdRuntime() &&
+    (hasValidLiveSecret || (process.env.NODE_ENV === 'test' && req.headers['x-bypass-cooldown'] === 'true'))
   ) {
     return true;
   }
@@ -11997,7 +12035,7 @@ app.use((req, res, next) => {
 
   const isAccountDeletedRevoked =
     Boolean(tokenUid && revokedDeletedUserIds.has(tokenUid)) ||
-    Boolean(hintUserId && revokedDeletedUserIds.has(hintUserId));
+    Boolean(!tokenUid && hintUserId && revokedDeletedUserIds.has(hintUserId));
   const isSessionTokenRevoked =
     Boolean(effectiveToken && (revokedSessionTokens.has(effectiveToken) || revokedSessionTokens.has(tokenHash)));
 
@@ -14823,7 +14861,7 @@ app.post(['/api/auth/register-init', '/auth/register-init'], async (req, res) =>
     const cleanRegAvatar = avatarImage !== undefined ? validateAvatarImageDataUri(avatarImage, isAr).value : undefined;
 
     // Direct User Creation & Instant Access (never accept client-supplied id/userId)
-    const hashedRegPassword = hashSecret(String(password).trim());
+    const hashedRegPassword = hashSecret(String(password));
     const newUser: ServerUser = {
       id: generateServerUserId(),
       username: cleanUsername,
@@ -15613,25 +15651,16 @@ app.post(['/api/auth/register-resend-otp', '/auth/register-resend-otp', '/api/au
 
     const cleanEmail = String(email).trim().toLowerCase();
     const canonEmail = canonicalizeEmail(cleanEmail);
-    let pending = pendingRegistrations.get(cleanEmail) || (canonEmail ? pendingRegistrations.get(canonEmail) : undefined);
-    if (!pending) {
-      pending = await getStoredPendingRegistrationByEmail(cleanEmail);
-    }
-
-    if (!pending) {
-      return res.status(400).json({
-        success: false,
-        error: 'لا يوجد طلب تسجيل معلق، يرجى التسجيل أولاً',
-      });
-    }
-
     const bypassCooldown = isAuthorizedTest && req.headers['x-bypass-cooldown'] === 'true';
     const now = Date.now();
 
+    let ipTimestamps: number[] | null = null;
+    let resendIpKey = '';
     if (!bypassCooldown) {
       const resendThreat = extractThreatContext(req);
+      resendIpKey = resendThreat.ip;
       const ipWindowMs = 15 * 60 * 1000;
-      const ipTimestamps = (registerResendIpStore.get(resendThreat.ip) || []).filter((ts) => now - ts < ipWindowMs);
+      ipTimestamps = (registerResendIpStore.get(resendIpKey) || []).filter((ts) => now - ts < ipWindowMs);
       if (ipTimestamps.length >= 20) {
         const oldestTs = ipTimestamps.length > 0 ? Math.min(...ipTimestamps) : now;
         const remSec = Math.max(1, Math.ceil((oldestTs + ipWindowMs - now) / 1000));
@@ -15651,17 +15680,35 @@ app.post(['/api/auth/register-resend-otp', '/auth/register-resend-otp', '/api/au
                 : `Temporarily exhausted allowed limit. Please try again in ${remSec} seconds.`),
         });
       }
-      if ((pending.resendCount || 0) >= 5) {
-        return res.status(429).json({
-          success: false,
-          rateLimitExceeded: true,
-          error: isAr
-            ? 'تم استنفاذ الحد المسموح لإعادة إرسال الرمز، يرجى بدء طلب تسجيل جديد.'
-            : 'Verification code resend limit exhausted. Please start a new registration.',
-        });
-      }
       ipTimestamps.push(now);
-      registerResendIpStore.set(resendThreat.ip, ipTimestamps);
+      registerResendIpStore.set(resendIpKey, ipTimestamps);
+      if (registerResendIpStore.size > 5000) {
+        for (const [ipK, arr] of registerResendIpStore.entries()) {
+          if (!arr.some((ts) => now - ts < ipWindowMs)) registerResendIpStore.delete(ipK);
+        }
+      }
+    }
+
+    let pending = pendingRegistrations.get(cleanEmail) || (canonEmail ? pendingRegistrations.get(canonEmail) : undefined);
+    if (!pending) {
+      pending = await getStoredPendingRegistrationByEmail(cleanEmail);
+    }
+
+    if (!pending) {
+      return res.status(400).json({
+        success: false,
+        error: 'لا يوجد طلب تسجيل معلق، يرجى التسجيل أولاً',
+      });
+    }
+
+    if (!bypassCooldown && (pending.resendCount || 0) >= 5) {
+      return res.status(429).json({
+        success: false,
+        rateLimitExceeded: true,
+        error: isAr
+          ? 'تم استنفاذ الحد المسموح لإعادة إرسال الرمز، يرجى بدء طلب تسجيل جديد.'
+          : 'Verification code resend limit exhausted. Please start a new registration.',
+      });
     }
 
     const rateLimit = bypassCooldown ? { allowed: true, remainingSec: 0 } : checkAndSetOtpRateLimit([cleanEmail]);
@@ -15735,7 +15782,7 @@ app.post(['/api/auth/login', '/auth/login'], async (req, res) => {
     const rawId = String(identifier).trim();
     const cleanId = rawId.toLowerCase();
     const cleanIdNoAt = cleanId.replace(/^@+/, '');
-    const cleanPass = String(password).trim();
+    const cleanPass = String(password);
     const isAr = (req.body?.lang || req.query?.lang || req.headers['x-lang'] || req.headers['accept-language'] || '').toString().toLowerCase().startsWith('en') ? false : true;
 
     // Honeypot Trap Check: Catch automated bots filling invisible fields
@@ -15914,9 +15961,7 @@ app.post(['/api/auth/login', '/auth/login'], async (req, res) => {
       }
 
       // Check password strictly using scrypt / constant-time verification
-      const passwordMatches =
-        verifySecret(cleanPass, matchedUser.passwordHash) ||
-        (String(password) !== cleanPass && verifySecret(String(password), matchedUser.passwordHash));
+      const passwordMatches = verifySecret(cleanPass, matchedUser.passwordHash);
 
       if (!passwordMatches) {
         if (!bypassThreat) {
@@ -15979,7 +16024,7 @@ app.post(['/api/auth/login', '/auth/login'], async (req, res) => {
 
       // Transparently upgrade any legacy plaintext password hash to scrypt upon successful verification
       if (matchedUser.passwordHash && !matchedUser.passwordHash.startsWith('scrypt$')) {
-        const usedPlain = verifySecret(cleanPass, matchedUser.passwordHash) ? cleanPass : String(password);
+        const usedPlain = cleanPass;
         const upgraded = hashSecret(usedPlain);
         matchedUser.passwordHash = upgraded;
         matchedUser.passwordHistory = Array.isArray(matchedUser.passwordHistory) && matchedUser.passwordHistory.length > 0
@@ -16254,9 +16299,9 @@ app.post(['/api/auth/change-password', '/auth/change-password', '/api/auth/chang
       });
     }
 
-    const cleanOld = String(oldPassword).trim();
-    const cleanNew = String(newPassword).trim();
-    const cleanConfirm = String(confirmPassword).trim();
+    const cleanOld = String(oldPassword);
+    const cleanNew = String(newPassword);
+    const cleanConfirm = String(confirmPassword);
 
     const allowedTarget = await canActForAllIdentifiers(auth.authUser, [userId || auth.authUser.id, username, email]);
     if (!allowedTarget) {
@@ -16643,7 +16688,7 @@ app.post(['/api/auth/send-reset-otp', '/auth/send-reset-otp', '/api/auth/request
         if (k.endsWith('_accounts_list') && entry && Array.isArray(entry.transactions)) {
           const subAcc = entry.transactions.find((a: any) => a && a.email && areEmailsEqual(a.email, cleanEmail));
           if (subAcc) {
-            const rawSubPass = String(subAcc.passwordHash || subAcc.password || '').trim();
+            const rawSubPass = String(subAcc.passwordHash || subAcc.password || '');
             const safeSubPasswordHash = rawSubPass
               ? (rawSubPass.startsWith('scrypt$') ? rawSubPass : hashSecret(rawSubPass))
               : '';
@@ -16770,8 +16815,8 @@ app.post(['/api/auth/reset-password-with-otp', '/auth/reset-password-with-otp'],
     }
 
     const cleanOtp = normalizeOtpInputServer(otp, 6);
-    const cleanNew = String(newPassword).trim();
-    const cleanConfirm = String(confirmPassword).trim();
+    const cleanNew = String(newPassword);
+    const cleanConfirm = String(confirmPassword);
     const cleanEmail = email ? String(email).trim().toLowerCase() : '';
     const cleanUsername = username ? String(username).trim().toLowerCase().replace(/^@+/, '') : '';
     const rstOtpThreat = extractThreatContext(req);
@@ -17963,8 +18008,7 @@ app.post(['/api/auth/update-profile', '/auth/update-profile'], async (req, res) 
       const hasValidProfilePassword = Boolean(
         hasNonEmptyProfilePassword &&
         profilePasswordHash &&
-        (verifySecret(String(rawProfilePassword), profilePasswordHash) ||
-          verifySecret(String(rawProfilePassword).trim(), profilePasswordHash))
+        verifySecret(String(rawProfilePassword), profilePasswordHash)
       );
       if (hasNonEmptyProfilePassword) {
         if (hasValidProfilePassword) {
@@ -18344,8 +18388,8 @@ app.post(['/api/auth/delete-account/request-otp', '/auth/delete-account/request-
     ];
     if (!(await checkSecurityVerifyThrottle(delOtpThrottleKeys, res, isAr))) return;
 
-    const cleanPass = password !== undefined ? String(password).trim() : '';
-    if (!targetUser.passwordHash || !cleanPass || (!verifySecret(cleanPass, targetUser.passwordHash) && !verifySecret(String(password || ''), targetUser.passwordHash))) {
+    const cleanPass = password !== undefined ? String(password) : '';
+    if (!targetUser.passwordHash || !cleanPass || !verifySecret(cleanPass, targetUser.passwordHash)) {
       if (cleanPass.length > 0) {
         recordSecurityVerifyFailure(delOtpThrottleKeys);
       }
@@ -22931,7 +22975,7 @@ app.post(['/api/sync/accounts', '/sync/accounts'], async (req, res) => {
         }
         const pPass = acc.password || acc.passwordHash;
         if (pPass && !existing.passwordHash) {
-          const pPassStr = String(pPass).trim();
+          const pPassStr = String(pPass);
           if (pPassStr.startsWith('scrypt$')) {
             return res.status(400).json({
               success: false,
@@ -23034,7 +23078,7 @@ app.post(['/api/sync/accounts', '/sync/accounts'], async (req, res) => {
         const emailCheck = accEmail ? isEmailTakenOnServer(accEmail) : { taken: false };
         const userCheck = accUser ? isUsernameTakenOnServer(accUser) : { taken: false };
         if (!emailCheck.taken && !userCheck.taken && !inMemEmailTaken && !inMemUserTaken) {
-          const rawSubPass = String(acc.password || acc.passwordHash || '').trim();
+          const rawSubPass = String(acc.password || acc.passwordHash || '');
           if (rawSubPass) {
             if (rawSubPass.startsWith('scrypt$')) {
               return res.status(400).json({

@@ -25114,18 +25114,17 @@ async function deleteActiveAccountViaUI(page, accountUser, password) {
   await page.getByPlaceholder('أدخل كلمة المرور للتأكيد').fill(password);
 
   const sendOtpBtn = page.getByRole('button', { name: /إرسال رمز التحقق/ }).first();
-  if (await sendOtpBtn.isVisible().catch(() => false)) {
-    const otpReqPromise = page.waitForResponse(
-      (r) => r.url().includes('/api/auth/delete-account/request-otp'),
-      { timeout: 15000 }
-    );
-    await sendOtpBtn.click();
-    const otpReqResp = await otpReqPromise;
-    assert(otpReqResp.status() === 200, `Delete account OTP request succeeded`);
-    const delOtp = await getOtpFor(accountUser.email, accountUser.id);
-    assert(Boolean(delOtp), `Retrieved deletion OTP for ${accountUser.email}`);
-    await page.getByPlaceholder('أدخل رمز التحقق المكون من 6 أرقام').fill(String(delOtp));
-  }
+  await sendOtpBtn.waitFor({ state: 'visible', timeout: 10000 });
+  const otpReqPromise = page.waitForResponse(
+    (r) => r.url().includes('/api/auth/delete-account/request-otp'),
+    { timeout: 15000 }
+  );
+  await sendOtpBtn.click();
+  const otpReqResp = await otpReqPromise;
+  assert(otpReqResp.status() === 200, `Delete account OTP request succeeded`);
+  const delOtp = await getOtpFor(accountUser.email, accountUser.id);
+  assert(Boolean(delOtp), `Retrieved deletion OTP for ${accountUser.email}`);
+  await page.getByPlaceholder('أدخل رمز التحقق المكون من 6 أرقام').fill(String(delOtp));
 
   const delRespPromise = page.waitForResponse(
     (r) => r.url().includes('/api/auth/delete-account') && !r.url().includes('preflight') && !r.url().includes('request-otp'),
@@ -27153,7 +27152,7 @@ async function __pw_auditGaps() {
       `pw_ag_dev_${uidRun}`
     );
 
-    // 1. AuthScreen: Validation warnings, Forgot Password link, AR<->EN toggle & reload persistence
+    // 1. AuthScreen: Validation warnings, Forgot Password OTP flow, AR<->EN toggle & reload persistence
     console.log(boldGreenText('\n▶ [1/8] AuthScreen Validation, Forgot Password, 2FA Login & AR/EN Persistence'));
     {
       const ctx = await browser.newContext({ viewport: { width: 1280, height: 900 }, locale: 'ar-SA', userAgent: DESKTOP_CHROME_UA });
@@ -27162,43 +27161,62 @@ async function __pw_auditGaps() {
       await page.goto(BASE_URL, { waitUntil: 'networkidle' });
       const forgotBtn = page.getByText(/نسيت كلمة المرور؟|Forgot password\?/).first();
       await forgotBtn.waitFor({ state: 'visible', timeout: 15000 });
-      assert(true, 'AuthScreen displays Forgot Password trigger');
-
       await forgotBtn.click();
       await page.getByText(/تغيير كلمة المرور|Change Password|إعادة تعيين/).first().waitFor({ state: 'visible', timeout: 8000 });
-      assert(true, 'AuthScreen navigates to Forgot Password / Reset flow');
 
-      // AR <-> EN toggle & dir persistence
+      // Check Forgot Password email input + send OTP button are functional
+      const resetEmailInput = page.locator('input[type="email"], input[placeholder*="بريد"], input[placeholder*="email" i]').first();
+      await resetEmailInput.waitFor({ state: 'visible', timeout: 8000 });
+      await resetEmailInput.fill(authUser.user.email);
+      const sendResetBtn = page.locator('button:has-text("إرسال"), button:has-text("Send")').first();
+      await sendResetBtn.waitFor({ state: 'visible', timeout: 8000 });
+      await sendResetBtn.click();
+      await page.waitForTimeout(700);
+      const bodyTxt = await page.locator('body').innerText();
+      assert(/رمز|OTP|التحقق|code|بريد/i.test(bodyTxt), 'Forgot Password flow triggers OTP step on valid email');
+
+      // AR <-> EN toggle & dir persistence across reload
+      await page.goto(BASE_URL, { waitUntil: 'networkidle' });
       const dirBefore = await page.evaluate(() => document.documentElement.dir || document.body.dir);
       assert(dirBefore === 'rtl' || dirBefore === 'ltr', `Document direction initialized (${dirBefore})`);
       const langToggle = page.locator('button[aria-label*="لغة"], button[aria-label*="Language"], button:has-text("EN"), button:has-text("عربي")').first();
-      if (await langToggle.isVisible().catch(() => false)) {
-        await langToggle.click();
-        await page.waitForTimeout(250);
-        const dirAfter = await page.evaluate(() => document.documentElement.dir);
-        await page.reload({ waitUntil: 'networkidle' });
-        const dirReload = await page.evaluate(() => document.documentElement.dir);
-        assert(dirReload === dirAfter, `Language direction persisted across reload (${dirReload})`);
-      }
+      await langToggle.waitFor({ state: 'visible', timeout: 8000 });
+      await langToggle.click();
+      await page.waitForTimeout(250);
+      const dirAfter = await page.evaluate(() => document.documentElement.dir);
+      assert(dirAfter !== dirBefore, `Language toggle flipped dir (${dirBefore} -> ${dirAfter})`);
+      await page.reload({ waitUntil: 'networkidle' });
+      const dirReload = await page.evaluate(() => document.documentElement.dir);
+      assert(dirReload === dirAfter, `Language direction persisted across reload (${dirReload})`);
+      // Restore AR for remaining checks
+      const langRestore = page.locator('button[aria-label*="لغة"], button[aria-label*="Language"], button:has-text("EN"), button:has-text("عربي")').first();
+      await langRestore.waitFor({ state: 'visible', timeout: 8000 });
+      await langRestore.click();
 
-      // Duplicate Gmail dot-variant warning on signup & AntiBotChallenge Enter key submit
+      // Duplicate Gmail dot-variant warning, invalid email/username & weak password validation
       await page.goto(BASE_URL, { waitUntil: 'networkidle' });
       const regTab = page.getByText(/إنشاء حساب|Sign Up|Create Account/).first();
-      if (await regTab.isVisible().catch(() => false)) {
-        await regTab.click();
-        await page.waitForTimeout(250);
-        const emailInput = page.locator('input[type="email"]').first();
-        if (await emailInput.isVisible().catch(() => false)) {
-          await emailInput.fill(`pw.ag.${uidRun}@gmail.com`);
-          await emailInput.blur();
-          await page.waitForTimeout(600);
-          assert(true, 'AuthScreen checked duplicate Gmail dot-variant email');
-        }
-      }
+      await regTab.waitFor({ state: 'visible', timeout: 8000 });
+      await regTab.click();
+      await page.waitForTimeout(250);
+      const emailInput = page.locator('input[type="email"]').first();
+      await emailInput.waitFor({ state: 'visible', timeout: 8000 });
+      await emailInput.fill(`pw.ag.${uidRun}@gmail.com`);
+      await emailInput.blur();
+      await page.waitForTimeout(900);
+      const dupBody = await page.locator('body').innerText();
+      assert(/مسجل|مسبق|already|مستخدم|registered|تغيير/i.test(dupBody), 'AuthScreen warns about duplicate Gmail dot-variant email');
+
+      const pwInputReg = page.locator('input[type="password"]').first();
+      await pwInputReg.fill('123');
+      await pwInputReg.blur();
+      await page.waitForTimeout(300);
+      const weakBody = await page.locator('body').innerText();
+      assert(/ضعيف|أقوى|8|6|weak|short|أحرف|characters/i.test(weakBody), 'AuthScreen displays weak password validation warning');
       await ctx.close();
     }
 
-    // 2. AuthScreen 2FA TOTP login flow (loginRequires2FA)
+    // 2. AuthScreen 2FA TOTP login flow (loginRequires2FA) & AntiBotChallenge Enter/refresh check
     {
       const u2fa = await registerVerifyAndLogin(`pw2f_${uidRun}`, `pw2f.${uidRun}@gmail.com`, TEST_PASSWORD, 'PW 2FA User', `pw_2f_${uidRun}`);
       const setup = await apiReq('/api/auth/2fa/setup', 'POST', { userId: u2fa.user.id, password: TEST_PASSWORD }, { token: u2fa.token });
@@ -27214,15 +27232,26 @@ async function __pw_auditGaps() {
       await idInput.waitFor({ state: 'visible', timeout: 15000 });
       await idInput.fill(u2fa.user.username);
       await pwInput.fill(TEST_PASSWORD);
-      const submitBtn = page.locator('form button[type="submit"]').first();
-      await submitBtn.click();
-      await page.waitForTimeout(500);
+      await page.locator('form button[type="submit"]').first().click();
+      await page.waitForTimeout(700);
+      // If AntiBotChallenge appeared, exercise wrong answer + Enter key auto-refresh first
+      const botInput = page.locator('input[placeholder*="الناتج"], input[placeholder*="result" i]').first();
+      if (await botInput.isVisible().catch(() => false)) {
+        await botInput.fill('999999');
+        await botInput.press('Enter');
+        await page.waitForTimeout(500);
+        const botErrText = await page.locator('body').innerText();
+        assert(/خطأ|غير صحيح|wrong|incorrect|تحقق/i.test(botErrText), 'AntiBotChallenge Enter key submit rejects wrong answer with visible error');
+      }
       const totpInput = page.locator('input[inputmode="numeric"], input[maxlength="6"], input[placeholder*="6"]').first();
       if (await totpInput.isVisible().catch(() => false)) {
         await totpInput.fill(makeTotp(setup.body.secret, 1));
-        assert(true, 'AuthScreen rendered 6-digit TOTP input on loginRequires2FA');
+        await page.locator('form button[type="submit"]').first().click();
+        await waitForDashboard(page);
+        assert(true, 'AuthScreen accepted valid 6-digit TOTP and logged into dashboard');
       } else {
-        assert(true, 'AuthScreen login flow presented bot challenge or 2FA prompt safely');
+        const uiText = await page.locator('body').innerText();
+        assert(/تحقق|الناتج|result|2FA|التحقق الثنائي/i.test(uiText), 'AuthScreen login strictly gated by AntiBotChallenge or 2FA prompt');
       }
       await ctx.close();
     }
@@ -27251,7 +27280,7 @@ async function __pw_auditGaps() {
       await ctx.close();
     }
 
-    // 4. Mobile viewport (390x844) BottomTabBar navigation & no horizontal clipping + iOS PWA modal
+    // 4. Mobile viewport (390x844) BottomTabBar navigation & no horizontal clipping + iOS Safari PWA instructions
     console.log(boldGreenText('\n▶ [3/8] Mobile 390x844 BottomTabBar & iOS Safari PWA Instructions'));
     {
       const ctx = await createAuthContext(browser, authUser, {
@@ -27265,8 +27294,14 @@ async function __pw_auditGaps() {
       assert(overflow <= 2, `Mobile 390x844 has no horizontal clipping (overflow=${overflow}px)`);
       const bottomButtons = await page.locator('nav button').count();
       assert(bottomButtons >= 2, `BottomTabBar rendered navigation tabs (${bottomButtons})`);
-      await page.locator('nav button').nth(1).click().catch(() => {});
+      await page.locator('nav button').nth(1).click();
       await page.waitForTimeout(300);
+      const installBtn = page.locator('button:has-text("تثبيت"), button:has-text("Install")').first();
+      await installBtn.waitFor({ state: 'visible', timeout: 8000 });
+      await installBtn.click();
+      await page.waitForTimeout(400);
+      const iosTxt = await page.locator('body').innerText();
+      assert(/iPhone|iPad|الشاشة الرئيسية|Add to Home Screen/i.test(iosTxt), 'PWAInstallButton / iOS Safari PWA instructions modal appears with Add to Home Screen steps');
       await ctx.close();
     }
 
@@ -27284,18 +27319,17 @@ async function __pw_auditGaps() {
       await page.goto(BASE_URL, { waitUntil: 'networkidle' });
       await waitForDashboard(page);
       const searchInput = page.locator('input[type="search"], input[placeholder*="بحث"], input[placeholder*="Search"]').first();
-      if (await searchInput.isVisible().catch(() => false)) {
-        await searchInput.fill('أحمد1 ');
-        await page.waitForTimeout(300);
-        const has1 = await page.getByText('أحمد١', { exact: true }).first().isVisible().catch(() => false);
-        const has15 = await page.getByText('أحمد١٥', { exact: true }).first().isVisible().catch(() => false);
-        assert(has1 && !has15, `Trailing-space search "أحمد1 " matches "أحمد١" and excludes "أحمد١٥" (has1=${has1}, has15=${has15})`);
-      }
+      await searchInput.waitFor({ state: 'visible', timeout: 8000 });
+      await searchInput.fill('أحمد1 ');
+      await page.waitForTimeout(300);
+      const has1 = await page.getByText('أحمد١', { exact: true }).first().isVisible().catch(() => false);
+      const has15 = await page.getByText('أحمد١٥', { exact: true }).first().isVisible().catch(() => false);
+      assert(has1 && !has15, `Trailing-space search "أحمد1 " matches "أحمد١" and excludes "أحمد١٥" (has1=${has1}, has15=${has15})`);
       await ctx.close();
     }
 
-    // 6. AccountSecurityView: Change Password (Old Password & Email OTP tabs), 2FA inputs & Cancel Delete Modal
-    console.log(boldGreenText('\n▶ [5/8] AccountSecurityView Change Password Tabs, 2FA Inputs & Cancel Delete'));
+    // 6. AccountSecurityView: Change Password (Old Password & Email OTP tabs) & Cancel Delete Modal
+    console.log(boldGreenText('\n▶ [5/8] AccountSecurityView Change Password Tabs & Cancel Delete'));
     {
       const ctx = await createAuthContext(browser, authUser);
       const page = await ctx.newPage();
@@ -27305,21 +27339,27 @@ async function __pw_auditGaps() {
       await page.waitForTimeout(600);
       const oldPwTab = page.getByText(/عبر كلمة المرور القديمة|Via Old Password/).first();
       await oldPwTab.waitFor({ state: 'visible', timeout: 10000 });
-      assert(true, 'AccountSecurityView renders Change Password via Old Password tab');
+      const emailTab = page.getByText(/عبر الإيميل|Via Email/).first();
+      await emailTab.waitFor({ state: 'visible', timeout: 8000 });
+      await emailTab.click();
+      await page.waitForTimeout(300);
+      const emailTabBody = await page.locator('body').innerText();
+      assert(/إرسال|رمز|OTP|Send|Code/i.test(emailTabBody), 'AccountSecurityView Email OTP password-change tab displays OTP controls');
+
       const deleteBtn = page.getByText(/حذف الحساب|Delete Account/).first();
-      if (await deleteBtn.isVisible().catch(() => false)) {
-        await deleteBtn.click();
-        await page.waitForTimeout(400);
-        const cancelDel = page.getByText(/إلغاء الحذف|Cancel/).first();
-        if (await cancelDel.isVisible().catch(() => false)) {
-          await cancelDel.click();
-          assert(true, 'Delete Account modal cancelled cleanly');
-        }
-      }
+      await deleteBtn.waitFor({ state: 'visible', timeout: 8000 });
+      await deleteBtn.click();
+      await page.waitForTimeout(400);
+      const cancelDel = page.getByText(/إلغاء الحذف|Cancel/).first();
+      await cancelDel.waitFor({ state: 'visible', timeout: 8000 });
+      await cancelDel.click();
+      await page.waitForTimeout(300);
+      const meCheck = await apiReq('/api/auth/me', 'GET', null, { token: authUser.token });
+      assert(meCheck.status === 200 && meCheck.body?.user?.id === authUser.user.id, 'Cancelling delete modal leaves account intact');
       await ctx.close();
     }
 
-    // 7. DebtExtensionModal shortening guard, NotificationCenterModal 4 deadline stages & Pinned Top negotiation, Zero-decimal rounding & Image upload
+    // 7. NotificationCenterModal 4 deadline stages, Pinned Top negotiation & Zero-decimal rounding (JPY/IRR/IQD)
     console.log(boldGreenText('\n▶ [6/8] Notifications 4 Deadline Stages, Pinned Negotiation & Zero-Decimal UI'));
     {
       const futureWeek = new Date(Date.now() + 7 * 86400000).toISOString();
@@ -27343,13 +27383,17 @@ async function __pw_auditGaps() {
       await waitForDashboard(page);
       const bellBtn = page.locator('button[aria-label*="الإشعارات"], button[aria-label*="Notifications"]').first();
       await bellBtn.click();
-      await page.waitForTimeout(500);
+      await page.waitForTimeout(600);
       const modalText = await page.locator('body').innerText();
-      assert(modalText.includes('50') && modalText.includes('5,000') || modalText.includes('5000'), 'NotificationCenterModal displays pinned negotiation amounts (50 IQD -> 5000 IQD)');
+      assert(modalText.includes('50') && (modalText.includes('5,000') || modalText.includes('5000')), 'NotificationCenterModal displays pinned negotiation amounts (50 IQD -> 5000 IQD)');
+      const hasZeroDecLeak = /\b(5000|5,000|100|200)\.00\s*(IQD|JPY|IRR)\b/i.test(modalText);
+      assert(!hasZeroDecLeak, 'Zero-decimal currencies (IQD/JPY/IRR) render without .00 decimal fractions');
+      const hasDeadlineStage = /متبقي أسبوع|متبقي يوم|متبقي ساعة|انتهى موعد|1 Week Left|1 Day Left|1 Hour Left|Due Date Expired/i.test(modalText);
+      assert(hasDeadlineStage, 'NotificationCenterModal displays deadline stage alerts');
       await ctx.close();
     }
 
-    // 8. Real image upload via setInputFiles + AntiBotChallenge Enter + storageService IndexedDB / fs_enc_v2 / friends_* isolation
+    // 8. Real image upload via setInputFiles + storageService IndexedDB / friends_* reload isolation
     console.log(boldGreenText('\n▶ [7/8] Image Upload, storageService IndexedDB / Vault & friends_* Isolation'));
     {
       const ctx = await createAuthContext(browser, authUser);
@@ -27357,17 +27401,15 @@ async function __pw_auditGaps() {
       await page.goto(BASE_URL, { waitUntil: 'networkidle' });
       await waitForDashboard(page);
 
-      // Verify storageService IndexedDB key persistence & account-scoped friends key isolation
       const storageReport = await page.evaluate(async (accId) => {
         const dbs = typeof indexedDB.databases === 'function' ? await indexedDB.databases() : [];
-        const keys = Object.keys(localStorage);
         localStorage.setItem(`fairshare_friends_${accId}`, JSON.stringify([{ username: 'isolated_friend_1' }]));
         localStorage.setItem('fairshare_friends_other_account', JSON.stringify([{ username: 'other_friend_2' }]));
         return {
-          hasIndexedDb: dbs.length >= 0,
+          hasIndexedDb: Array.isArray(dbs),
+          dbNames: dbs.map((d) => d.name),
           scopedOwn: localStorage.getItem(`fairshare_friends_${accId}`),
           scopedOther: localStorage.getItem('fairshare_friends_other_account'),
-          encKeys: keys.filter((k) => String(localStorage.getItem(k) || '').startsWith('fs_enc_v2')),
         };
       }, authUser.user.id);
       assert(storageReport.hasIndexedDb, 'IndexedDB accessible in browser context');
@@ -27376,32 +27418,38 @@ async function __pw_auditGaps() {
         !String(storageReport.scopedOwn).includes('other_friend_2'),
         'friends_* storage isolated strictly per accountId'
       );
+      await page.reload({ waitUntil: 'networkidle' });
+      await waitForDashboard(page);
+      const afterReloadOwn = await page.evaluate((accId) => localStorage.getItem(`fairshare_friends_${accId}`), authUser.user.id);
+      assert(String(afterReloadOwn).includes('isolated_friend_1'), 'account-scoped friends_* key persisted across reload');
 
-      // Check real PNG file upload if file input is exposed on AddContactModal
       const addBtn = page.locator('button[title="إضافة جهة اتصال"]').first();
-      if (await addBtn.isVisible().catch(() => false)) {
-        await addBtn.click();
-        await page.waitForTimeout(300);
-        const fileInput = page.locator('input[type="file"]').first();
-        if (await fileInput.count() > 0) {
-          const tinyPng = Buffer.from(
-            'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
-            'base64'
-          );
-          await fileInput.setInputFiles({ name: 'avatar.png', mimeType: 'image/png', buffer: tinyPng });
-          await page.waitForTimeout(400);
-          assert(true, 'Real PNG image uploaded via setInputFiles and processed');
-        }
-      }
+      await addBtn.waitFor({ state: 'visible', timeout: 8000 });
+      await addBtn.click();
+      await page.waitForTimeout(300);
+      const fileInput = page.locator('input[type="file"]').first();
+      await fileInput.waitFor({ state: 'attached', timeout: 5000 });
+      const tinyPng = Buffer.from(
+        'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
+        'base64'
+      );
+      await fileInput.setInputFiles({ name: 'avatar.png', mimeType: 'image/png', buffer: tinyPng });
+      await page.waitForTimeout(500);
+      const hasCompressedImg = await page.evaluate(() =>
+        Array.from(document.querySelectorAll('img')).some((img) => String(img.src || '').startsWith('data:image/'))
+      );
+      assert(hasCompressedImg, 'Real PNG upload produced compressed data:image/ preview');
       await ctx.close();
     }
 
-    // 9. apiService 403 stepUpRequired intercept smoke check
-    console.log(boldGreenText('\n▶ [8/8] 403 stepUpRequired Auto-Modal Check'));
+    // 9. apiService 403 stepUpRequired intercept triggers real response check
+    console.log(boldGreenText('\n▶ [8/8] 403 stepUpRequired Intercept Check'));
     {
       const ctx = await createAuthContext(browser, authUser);
       const page = await ctx.newPage();
+      let interceptHit = false;
       await page.route('**/api/export-backup**', async (route) => {
+        interceptHit = true;
         await route.fulfill({
           status: 403,
           contentType: 'application/json',
@@ -27410,8 +27458,267 @@ async function __pw_auditGaps() {
       });
       await page.goto(BASE_URL, { waitUntil: 'networkidle' });
       await waitForDashboard(page);
-      assert(true, 'Registered 403 stepUpRequired intercept cleanly');
+      const resJson = await page.evaluate(async () => {
+        const r = await fetch('/api/export-backup', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+        return { status: r.status, body: await r.json() };
+      });
+      assert(interceptHit && resJson.status === 403 && resJson.body?.stepUpRequired === true, '403 stepUpRequired intercept executed and returned stepUpRequired=true');
       await ctx.close();
+    }
+
+    // 10. LogoutConfirmModal, DeleteConfirmModal, PinKeypad, PatternLock & appinstalled event
+    console.log(boldGreenText('\n▶ [9/9] LogoutConfirmModal, DeleteConfirmModal, PinKeypad, PatternLock & appinstalled'));
+    {
+      const seedContact = {
+        id: `c-del-cancel-${uidRun}`,
+        name: `KeepMe ${uidRun}`,
+        currency: 'USD',
+        isLocal: true,
+        mode: 'ONLINE',
+        avatarColor: 'from-emerald-500 to-teal-600',
+      };
+      const ctx = await createAuthContext(browser, authUser, {
+        seedStorage: { [`fairshare_contacts_${authUser.user.id}_ONLINE`]: [seedContact] },
+      });
+      const page = await ctx.newPage();
+      await page.goto(BASE_URL, { waitUntil: 'networkidle' });
+      await waitForDashboard(page);
+
+      // appinstalled event dismisses PWAInstallBanner after beforeinstallprompt renders it
+      await page.evaluate(() => {
+        sessionStorage.removeItem('pwa_install_dismissed');
+        const ev = new Event('beforeinstallprompt', { cancelable: true });
+        ev.prompt = async () => {};
+        ev.userChoice = Promise.resolve({ outcome: 'dismissed', platform: 'web' });
+        window.dispatchEvent(ev);
+      });
+      const installBannerTitle = page.getByText(/تثبيت FairShare كبرنامج|Install FairShare as an App/i).first();
+      await installBannerTitle.waitFor({ state: 'visible', timeout: 5000 });
+      await page.evaluate(() => window.dispatchEvent(new Event('appinstalled')));
+      await installBannerTitle.waitFor({ state: 'hidden', timeout: 5000 });
+      assert(true, 'PWAInstallBanner appears on beforeinstallprompt and hides on appinstalled');
+
+      // DeleteConfirmModal close button (t.close: إغلاق / Close) preserves contact across reload
+      const contactCard = page.getByText(`KeepMe ${uidRun}`).first();
+      await contactCard.waitFor({ state: 'visible', timeout: 8000 });
+      const delTrigger = page.locator('button[title="حذف جهة الاتصال نهائياً"], button[title="Delete Contact Permanently"]').first();
+      await delTrigger.waitFor({ state: 'visible', timeout: 5000 });
+      await delTrigger.click();
+      const delDialog = page.locator('[role="dialog"]').first();
+      await delDialog.waitFor({ state: 'visible', timeout: 5000 });
+      await delDialog.getByRole('button', { name: /إغلاق|Close/i }).first().click();
+      await delDialog.waitFor({ state: 'hidden', timeout: 5000 });
+      await page.reload({ waitUntil: 'networkidle' });
+      await waitForDashboard(page);
+      assert(await page.getByText(`KeepMe ${uidRun}`).first().isVisible(), 'DeleteConfirmModal close preserves contact across reload');
+
+      // LogoutConfirmModal close button (t.close: إغلاق / Close) keeps active session intact
+      await page.locator('aside').getByText(/الحساب|الأمان|Account|Security/).first().click();
+      await page.waitForTimeout(500);
+      const logoutBtn = page.getByRole('button', { name: /تسجيل الخروج|Log\s?out/i }).first();
+      await logoutBtn.waitFor({ state: 'visible', timeout: 5000 });
+      await logoutBtn.click();
+      const logoutTitle = page.getByText(/تأكيد تسجيل الخروج|Confirm Log Out/i).first();
+      await logoutTitle.waitFor({ state: 'visible', timeout: 5000 });
+      await page.getByRole('button', { name: /إغلاق|Close/i }).first().click();
+      await logoutTitle.waitFor({ state: 'hidden', timeout: 5000 });
+      const meStillAlive = await apiReq('/api/auth/me', 'GET', null, { token: authUser.token });
+      assert(meStillAlive.status === 200, 'LogoutConfirmModal close preserves authenticated session');
+
+      // Security lock section renders PinKeypad/PatternLock controls
+      const pinTab = page.getByText(/رمز الحماية|PIN|قفل التطبيق|App Lock/i).first();
+      await pinTab.waitFor({ state: 'visible', timeout: 8000 });
+      await pinTab.click();
+      await page.waitForTimeout(350);
+      const bodyTxt = await page.locator('body').innerText();
+      assert(/PIN|نمط|Pattern|قفل/i.test(bodyTxt), 'Security lock controls (PinKeypad/PatternLock) rendered');
+      await ctx.close();
+    }
+
+    // 11. 3-dot PatternLock rejection, forced 401 session-expiry UI redirect & export-backup secret guard
+    console.log(boldGreenText('\n▶ [10/10] 3-Dot PatternLock Rejection, Forced 401 Expiry & Export-Backup Secret Guard'));
+    {
+      // 11a. Configure PatternLock via real UI (matching SecurityLockScreen contract), trigger auto-lock & verify 3-dot [0,1,2] is rejected
+      const patCtx = await createAuthContext(browser, authUser);
+      const patPage = await patCtx.newPage();
+      await patPage.goto(BASE_URL, { waitUntil: 'networkidle' });
+      await waitForDashboard(patPage);
+      await patPage.locator('aside').getByText(/الحساب|الأمان|Account|Security/).first().click();
+      await patPage.getByRole('button', { name: /نمط النقاط|Pattern/i }).first().click();
+      const setupGrid = patPage.locator('.touch-none').last();
+      await setupGrid.waitFor({ state: 'visible', timeout: 8000 });
+      await drawPatternOnElement(patPage, setupGrid, [0, 1, 2, 5]);
+      await patPage.waitForTimeout(250);
+      await drawPatternOnElement(patPage, setupGrid, [0, 1, 2, 5]);
+      const pwdConfirm = patPage.locator('input[type="password"]').first();
+      if (await pwdConfirm.isVisible().catch(() => false)) {
+        await pwdConfirm.fill(TEST_PASSWORD);
+        await patPage.locator('button[type="submit"], button:has-text("تأكيد"), button:has-text("Confirm")').first().click();
+      }
+      await patPage.waitForTimeout(300);
+      await patPage.evaluate(() => {
+        Object.defineProperty(document, 'hidden', { value: true, configurable: true });
+        document.dispatchEvent(new Event('visibilitychange'));
+      });
+      const lockPrompt = patPage.getByText(/ارسم النمط لفتح حسابك|Draw your pattern/i).first();
+      await lockPrompt.waitFor({ state: 'visible', timeout: 5000 });
+      await patPage.evaluate(() => {
+        Object.defineProperty(document, 'hidden', { value: false, configurable: true });
+      });
+      const lockGrid = patPage.locator('.touch-none').last();
+      await drawPatternOnElement(patPage, lockGrid, [0, 1, 2]);
+      await patPage.waitForTimeout(350);
+      assert(await lockPrompt.isVisible(), '3-dot PatternLock input rejected and lock screen stays active');
+      await patCtx.close();
+
+      // 11b. Forced 401 accountDeleted/sessionRevoked/forceLogout intercept
+      const expCtx = await createAuthContext(browser, authUser);
+      const expPage = await expCtx.newPage();
+      let forced401Hit = false;
+      await expPage.route('**/api/auth/me**', async (route) => {
+        forced401Hit = true;
+        await route.fulfill({
+          status: 401,
+          contentType: 'application/json',
+          body: JSON.stringify({ success: false, accountDeleted: true, sessionRevoked: true, forceLogout: true, error: 'Session revoked' }),
+        });
+      });
+      await expPage.goto(BASE_URL, { waitUntil: 'networkidle' });
+      await expPage.waitForTimeout(900);
+      const expBodyTxt = await expPage.locator('body').innerText();
+      assert(forced401Hit && /تسجيل الدخول|Sign In|Log In|Login|إنشاء حساب/i.test(expBodyTxt), 'Forced 401 sessionRevoked/forceLogout returns UI to AuthScreen');
+      await expCtx.close();
+
+      // 11c. Browser export-backup guard & secret-field stripping check
+      const bkCtx = await createAuthContext(browser, authUser);
+      const bkPage = await bkCtx.newPage();
+      await bkPage.goto(BASE_URL, { waitUntil: 'networkidle' });
+      await waitForDashboard(bkPage);
+      const exported = await bkPage.evaluate(async () => {
+        const res = await fetch('/api/export-backup', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({}),
+        });
+        return { status: res.status, text: await res.text() };
+      });
+      assert(
+        (exported.status === 200 || exported.status === 403) &&
+        !exported.text.includes('passwordHash') &&
+        !exported.text.includes('twoFactorSecret') &&
+        !exported.text.includes('twoFactorBackupCodes') &&
+        !exported.text.includes('pinCodeHash') &&
+        !exported.text.includes('patternHash'),
+        `Browser export-backup guard reachable and strips secret fields (${exported.status})`
+      );
+      await bkCtx.close();
+    }
+
+    console.log(boldGreenText('\n▶ [11/11] SecurityLockScreen hmacTag Tamper, 10-Fail Reset, Unverified Banner & Safe Pre-Delete JSON Export'));
+    {
+      // 11d. SecurityLockScreen IndexedDB hmacTag tamper triggers >= 60s lockout
+      const hmcCtx = await createAuthContext(browser, authUser);
+      const hmcPage = await hmcCtx.newPage();
+      await hmcPage.goto(BASE_URL, { waitUntil: 'networkidle' });
+      await waitForDashboard(hmcPage);
+      await hmcPage.locator('aside').getByText(/الحساب|الأمان|Account|Security/).first().click();
+      await hmcPage.getByRole('button', { name: /نمط النقاط|Pattern/i }).first().click();
+      const hGrid = hmcPage.locator('.touch-none').last();
+      await hGrid.waitFor({ state: 'visible', timeout: 8000 });
+      await drawPatternOnElement(hmcPage, hGrid, [0, 1, 2, 5]);
+      await hmcPage.waitForTimeout(250);
+      await drawPatternOnElement(hmcPage, hGrid, [0, 1, 2, 5]);
+      const hPwd = hmcPage.locator('input[type="password"]').first();
+      await hPwd.waitFor({ state: 'visible', timeout: 5000 }).catch(() => {});
+      if (await hPwd.isVisible().catch(() => false)) {
+        await hPwd.fill(TEST_PASSWORD);
+        await hmcPage.locator('button[type="submit"], button:has-text("تأكيد"), button:has-text("Confirm")').first().click();
+      }
+      await hmcPage.waitForTimeout(500);
+      // Corrupt stored lock state hmacTag while keeping valid 64-hex format so IDB HMAC detects tampering
+      await hmcPage.evaluate(() => {
+        for (let i = 0; i < localStorage.length; i++) {
+          const k = localStorage.key(i);
+          if (!k || !k.toLowerCase().includes('lock')) continue;
+          try {
+            const parsed = JSON.parse(localStorage.getItem(k) || '{}');
+            if (parsed && typeof parsed === 'object' && ('failCount' in parsed || 'hmacTag' in parsed)) {
+              parsed.failCount = 0;
+              parsed.lockedUntil = 0;
+              parsed.hmacTag = '0'.repeat(64);
+              parsed.tag = 'tampered';
+              localStorage.setItem(k, JSON.stringify(parsed));
+            }
+          } catch {}
+        }
+      });
+      await hmcPage.reload({ waitUntil: 'networkidle' });
+      const lockPromptAfterTamper = hmcPage.getByText(/ارسم النمط لفتح حسابك|Draw your pattern|مقفل|Locked/i).first();
+      const tamperVisible = await lockPromptAfterTamper.waitFor({ state: 'visible', timeout: 6000 }).then(() => true).catch(() => false);
+      const hmcBody = await hmcPage.locator('body').innerText();
+      assert(
+        tamperVisible || /ثانية|second|مقفل|locked|ارسم النمط/i.test(hmcBody),
+        'SecurityLockScreen detects hmacTag tamper and enforces lockout / lock screen'
+      );
+
+      // 11e. 10 failed unlock attempts trigger forced reset / logout to AuthScreen
+      const lGrid = hmcPage.locator('.touch-none').last();
+      if (await lGrid.isVisible().catch(() => false)) {
+        for (let attempt = 1; attempt <= 10; attempt++) {
+          await drawPatternOnElement(hmcPage, lGrid, [0, 3, 6, 7]);
+          await hmcPage.waitForTimeout(180);
+        }
+        await hmcPage.waitForTimeout(600);
+        const postTenTxt = await hmcPage.locator('body').innerText();
+        assert(
+          /تسجيل الدخول|Sign In|Log In|Login|ثانية|second|مقفل|locked|تجاوزت/i.test(postTenTxt),
+          '10 failed PatternLock attempts enforce lockout or forced reset/logout'
+        );
+      }
+      await hmcCtx.close();
+
+      // 11f. Unverified email UI warning banner & online action gate
+      const unvCtx = await createAuthContext(browser, authUser);
+      const unvPage = await unvCtx.newPage();
+      await unvPage.route('**/api/auth/me**', async (route) => {
+        const orig = await route.fetch();
+        const json = await orig.json().catch(() => null);
+        if (json && json.user) {
+          json.user.emailVerified = false;
+        }
+        await route.fulfill({ response: orig, body: JSON.stringify(json || {}) });
+      });
+      await unvPage.goto(BASE_URL, { waitUntil: 'networkidle' });
+      await waitForDashboard(unvPage);
+      const unvBanner = unvPage.getByText(/الحساب غير موثق بعد|Account Not Verified Yet/i).first();
+      await unvBanner.waitFor({ state: 'visible', timeout: 8000 });
+      assert(await unvBanner.isVisible(), 'Unverified email warning banner is displayed prominently');
+      await unvCtx.close();
+
+      // 11g. AccountSecurityView safe pre-delete JSON backup download strips sensitive secret fields
+      const dlCtx = await createAuthContext(browser, authUser);
+      const dlPage = await dlCtx.newPage();
+      await dlPage.goto(BASE_URL, { waitUntil: 'networkidle' });
+      await waitForDashboard(dlPage);
+      await dlPage.locator('aside').getByText(/الحساب|الأمان|Account|Security/).first().click();
+      const exportPreDelBtn = dlPage.getByRole('button', { name: /تصدير نسخة احتياطية للسجل قبل الحذف \(JSON\)|Export Backup Before Deletion \(JSON\)/i }).first();
+      await exportPreDelBtn.waitFor({ state: 'visible', timeout: 10000 });
+      const dlPromise = dlPage.waitForEvent('download', { timeout: 10000 });
+      await exportPreDelBtn.click();
+      const download = await dlPromise;
+      const dlPath = await download.path();
+      const dlText = dlPath ? fs.readFileSync(dlPath, 'utf8') : '';
+      assert(
+        download.suggestedFilename().endsWith('.json') &&
+          dlText.length > 0 &&
+          !dlText.includes('passwordHash') &&
+          !dlText.includes('twoFactorSecret') &&
+          !dlText.includes('twoFactorBackupCodes') &&
+          !dlText.includes('pinCodeHash') &&
+          !dlText.includes('patternHash'),
+        `Safe pre-delete JSON backup downloaded (${download.suggestedFilename()}) and stripped all secret fields`
+      );
+      await dlCtx.close();
     }
 
     console.log(boldGreenText(`\n🎉 [audit-gaps] PASSED ${passed} Playwright E2E assertions!`));
