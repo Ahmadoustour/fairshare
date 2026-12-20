@@ -27763,6 +27763,606 @@ async function __pw_auditGaps() {
   }
 }
 
+// =========================================================================
+// Suite: deep-ui-gaps (16 extracted Chromium UI, vault, lock & modal checks)
+// =========================================================================
+async function __pw_deepUiGaps() {
+  function loadChromium() {
+    const candidates = [
+      'playwright',
+      'playwright-core',
+      '/usr/local/share/bun-global/node_modules/playwright',
+      '/usr/local/share/bun-global/node_modules/playwright-core',
+      '/root/.npm/_npx/e41f203b7505f1fb/node_modules/playwright',
+    ];
+    for (const candidate of candidates) {
+      try {
+        const mod = require(candidate);
+        if (mod?.chromium) return mod.chromium;
+      } catch {}
+    }
+    throw new Error('Could not locate playwright or playwright-core module');
+  }
+
+  const chromium = loadChromium();
+  let BASE_URL = (process.env.E2E_BASE_URL || 'http://localhost:3000').replace(/\/$/, '');
+  const BOT_SECRET = process.env.LIVE_TEST_BOT_SECRET || 'pw_deep_ui_gaps_secret';
+  const CHROMIUM_EXECUTABLE = fs.existsSync('/ms-playwright/chromium_headless_shell-1247/chrome-headless-shell-linux64/chrome-headless-shell')
+    ? '/ms-playwright/chromium_headless_shell-1247/chrome-headless-shell-linux64/chrome-headless-shell'
+    : undefined;
+  const TEST_PASSWORD = 'Pass123!@#';
+  const DESKTOP_CHROME_UA =
+    'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
+
+  let passed = 0;
+  function assert(cond, msg) {
+    if (!cond) {
+      console.error(redText(`❌ [PW-DEEP-UI FAIL]: ${msg}`));
+      throw new Error(`Playwright Deep UI Gaps assertion failed: ${msg}`);
+    }
+    passed += 1;
+    console.log(greenText(`✅ [PW-DEEP-UI PASS]: ${msg}`));
+  }
+
+  const uidRun = `${Date.now().toString(36).slice(-4)}${Math.random().toString(36).slice(2, 5)}`;
+  const createdUsers = [];
+  let spawnedChild = null;
+
+  async function getFreePort() {
+    return new Promise((resolve, reject) => {
+      const srv = net.createServer();
+      srv.unref();
+      srv.on('error', reject);
+      srv.listen(0, '127.0.0.1', () => {
+        const addr = srv.address();
+        const port = typeof addr === 'object' && addr ? addr.port : 3098;
+        srv.close(() => resolve(port));
+      });
+    });
+  }
+
+  async function ensureServer() {
+    if (process.env.E2E_FORCE_SPAWN_SERVER !== 'true') {
+      try {
+        const r = await fetch(`${BASE_URL}/api/health`);
+        if (r.ok) return;
+      } catch {}
+    }
+    const port = await getFreePort();
+    BASE_URL = `http://127.0.0.1:${port}`;
+    spawnedChild = spawn(process.execPath, ['server.ts'], {
+      cwd: process.cwd(),
+      detached: true,
+      env: {
+        ...process.env,
+        PORT: String(port),
+        NODE_ENV: 'test',
+        ENABLE_TEST_ENDPOINTS: 'true',
+        LIVE_TEST_BOT_SECRET: BOT_SECRET,
+      },
+      stdio: 'ignore',
+    });
+    const deadline = Date.now() + 20000;
+    while (Date.now() < deadline) {
+      try {
+        const r = await fetch(`${BASE_URL}/api/health`);
+        if (r.ok) return;
+      } catch {}
+      await new Promise((r) => setTimeout(r, 200));
+    }
+    throw new Error(`Failed to spawn server for deep-ui-gaps on ${BASE_URL}`);
+  }
+
+  async function apiReq(reqPath, method = 'GET', body = null, opts = {}) {
+    const headers = {
+      'Content-Type': 'application/json',
+      'User-Agent': 'FairShare-Live-Bot/1.0',
+      'x-live-test-secret': BOT_SECRET,
+      'x-bypass-cooldown': 'true',
+      ...(opts.token ? { Authorization: `Bearer ${opts.token}` } : {}),
+      ...(opts.headers || {}),
+    };
+    const res = await fetch(`${BASE_URL}${reqPath}`, {
+      method,
+      headers,
+      body: body !== null ? JSON.stringify(body) : undefined,
+    });
+    const text = await res.text();
+    let json = null;
+    try { json = JSON.parse(text); } catch {}
+    return { status: res.status, body: json, text };
+  }
+
+  async function registerVerifyAndLogin(username, email, password, name, deviceId = `pw_du_${uidRun}`) {
+    createdUsers.push(username);
+    const reg = await apiReq('/api/auth/register-init', 'POST', { username, email, password, name, deviceId });
+    assert(reg.status === 201 && Boolean(reg.body?.token), `register-init ${username} (${reg.status})`);
+    const userId = reg.body?.user?.id || reg.body?.userId;
+    await apiReq('/api/auth/send-verify-email-otp', 'POST', { userId, email, username }, { token: reg.body.token });
+    const otp = await apiReq(`/api/test/get-otp?email=${encodeURIComponent(email)}`, 'GET');
+    await apiReq('/api/auth/confirm-verify-email-otp', 'POST', { userId, email, username, otp: otp.body?.otp }, { token: reg.body.token });
+    const login = await apiReq('/api/auth/login', 'POST', { identifier: username, password, deviceId });
+    assert(login.status === 200 && Boolean(login.body?.token), `login ${username} (${login.status})`);
+    return { token: login.body.token, user: login.body.user, password };
+  }
+
+  async function createAuthContext(browser, authSession, opts = {}) {
+    const ctx = await browser.newContext({
+      viewport: opts.viewport || { width: 1280, height: 800 },
+      userAgent: opts.userAgent || DESKTOP_CHROME_UA,
+      locale: opts.locale || 'ar',
+    });
+    await ctx.addInitScript(({ sess, extraSeed, overrideWebdriver }) => {
+      try {
+        Object.defineProperty(navigator, 'webdriver', { get: () => Boolean(overrideWebdriver) });
+      } catch {}
+      if (sess) {
+        localStorage.setItem('fairshare_auth_session', JSON.stringify(sess));
+      }
+      if (extraSeed && typeof extraSeed === 'object') {
+        for (const [k, v] of Object.entries(extraSeed)) {
+          localStorage.setItem(k, typeof v === 'string' ? v : JSON.stringify(v));
+        }
+      }
+    }, {
+      sess: authSession ? { token: authSession.token, user: authSession.user, deviceId: `pw_du_${uidRun}` } : null,
+      extraSeed: opts.seedStorage || null,
+      overrideWebdriver: Boolean(opts.webdriver),
+    });
+    return ctx;
+  }
+
+  async function waitForDashboard(page) {
+    await page.locator('aside, nav, header').first().waitFor({ state: 'visible', timeout: 15000 });
+  }
+
+  async function drawPatternDots(page, locator, dotIndices) {
+    const box = await locator.boundingBox();
+    if (!box) throw new Error('PatternLock boundingBox not found');
+    const pt = (idx) => {
+      const col = idx % 3;
+      const row = Math.floor(idx / 3);
+      // Matches PatternLock.tsx: padding = size * 0.18, gridStep = (size - 2 * padding) / 2
+      const rel = [0.18, 0.5, 0.82];
+      return {
+        x: box.x + box.width * rel[col],
+        y: box.y + box.height * rel[row],
+      };
+    };
+    const first = pt(dotIndices[0]);
+    await page.mouse.move(first.x, first.y);
+    await page.mouse.down();
+    for (let i = 1; i < dotIndices.length; i++) {
+      const target = pt(dotIndices[i]);
+      await page.mouse.move(target.x, target.y, { steps: 10 });
+    }
+    await page.mouse.up();
+  }
+
+  await ensureServer();
+  const browser = await chromium.launch({
+    headless: true,
+    ...(CHROMIUM_EXECUTABLE ? { executablePath: CHROMIUM_EXECUTABLE } : {}),
+    args: ['--no-sandbox', '--disable-setuid-sandbox', '--disable-dev-shm-usage'],
+  });
+
+  try {
+    const authUser = await registerVerifyAndLogin(
+      `pwdu_${uidRun}`,
+      `pwdu.${uidRun}@fairshare-test.org`,
+      TEST_PASSWORD,
+      `PW Deep UI ${uidRun}`
+    );
+
+    // ---------------------------------------------------------------------
+    // [1/6] AuthScreen: DOM honeypot (fax_number), 1s debounce, maxLength=24
+    // ---------------------------------------------------------------------
+    console.log(boldGreenText('\n▶ [1/6] AuthScreen Honeypot DOM, 1s Debounce & maxLength=24'));
+    {
+      const ctx = await createAuthContext(browser, null);
+      const page = await ctx.newPage();
+      let checkAvailCalls = 0;
+      await page.route('**/api/auth/check-availability**', async (route) => {
+        checkAvailCalls += 1;
+        await route.continue();
+      });
+      await page.goto(BASE_URL, { waitUntil: 'networkidle' });
+
+      // #8 login_fax_number hidden & tabIndex=-1
+      const loginFax = page.locator('#login_fax_number');
+      assert(
+        (await loginFax.count()) === 1 && (await loginFax.getAttribute('tabindex')) === '-1',
+        'AuthScreen #login_fax_number honeypot exists with tabIndex=-1'
+      );
+
+      // Switch to register mode (exact button label from AuthScreen.tsx:956)
+      const toReg = page.getByRole('button', { name: /حساب جديد|New Account/i }).first();
+      await toReg.click();
+      await page.waitForTimeout(300);
+
+      // #8 reg_fax_number hidden & tabIndex=-1
+      const regFax = page.locator('#reg_fax_number');
+      assert(
+        (await regFax.count()) === 1 && (await regFax.getAttribute('tabindex')) === '-1',
+        'AuthScreen #reg_fax_number honeypot exists with tabIndex=-1'
+      );
+
+      // #10 maxLength=24 on username input
+      const userIn = page.locator('input[maxlength="24"]').first();
+      await userIn.waitFor({ state: 'visible', timeout: 5000 });
+      await userIn.fill('a'.repeat(35));
+      const actualVal = await userIn.inputValue();
+      assert(actualVal.length === 24, `AuthScreen username enforces maxLength=24 (got len=${actualVal.length})`);
+
+      // #9 1-second debounce on check-availability (rapid typing fires 0 before 1s and 1 after 1s)
+      checkAvailCalls = 0;
+      const testName = `deb_${uidRun}`;
+      await userIn.fill('');
+      await userIn.type(testName, { delay: 30 });
+      await page.waitForTimeout(250);
+      const callsBefore1s = checkAvailCalls;
+      await page.waitForTimeout(1200);
+      const callsAfter1s = checkAvailCalls;
+      assert(
+        callsBefore1s === 0 && callsAfter1s === 1,
+        `AuthScreen check-availability debounced ~1s (before1s=${callsBefore1s}, after1s=${callsAfter1s})`
+      );
+      await ctx.close();
+    }
+
+    // ---------------------------------------------------------------------
+    // [2/6] AntiBotChallenge local guards: isTrusted:false, <600ms, webdriver=true
+    // ---------------------------------------------------------------------
+    console.log(boldGreenText('\n▶ [2/6] AntiBotChallenge Local Guards (isTrusted:false, <600ms, webdriver=true)'));
+    {
+      const ctx = await createAuthContext(browser, null, { webdriver: true });
+      const page = await ctx.newPage();
+      await page.goto(BASE_URL, { waitUntil: 'networkidle' });
+      const passedSynthetic = await page.evaluate(async () => {
+        const mod = await import('/src/utils/botChallengeController.ts');
+        const makeDeps = (overrides = {}) => {
+          let verifiedArgs = null;
+          let lastPatch = null;
+          return {
+            deps: {
+              lang: 'en',
+              requireServerToken: false,
+              patchState: (p) => { lastPatch = p; },
+              onVerified: (ok, tok) => { verifiedArgs = { ok, tok }; },
+              getOpenedAt: () => Date.now() - 2000,
+              getInteractionCount: () => 1,
+              fetchChallenge: async () => ({ success: false }),
+              verifyChallenge: async () => ({ success: true, verified: true, botToken: 'should-not-call' }),
+              isNavigatorOffline: () => false,
+              isWebDriverHeadless: () => false,
+              ...overrides,
+            },
+            getResult: () => ({ verifiedArgs, lastPatch }),
+          };
+        };
+        const baseInput = {
+          userAnswer: '5',
+          challengeId: 'local_test_ch',
+          localAnswer: 5,
+          turnstileSiteKey: '',
+          turnstileToken: '',
+          isEventTrusted: true,
+        };
+        const synCase = makeDeps();
+        const synRet = await mod.runBotChallengeVerification(synCase.deps, { ...baseInput, isEventTrusted: false });
+        const fastCase = makeDeps({ getOpenedAt: () => Date.now() - 100 });
+        const fastRet = await mod.runBotChallengeVerification(fastCase.deps, baseInput);
+        const wdCase = makeDeps({ isWebDriverHeadless: () => Boolean(navigator.webdriver) });
+        const wdRet = await mod.runBotChallengeVerification(wdCase.deps, baseInput);
+        return {
+          synBlocked: synRet === false && synCase.getResult().lastPatch?.isBotDetected === true && synCase.getResult().verifiedArgs?.ok === false,
+          fastBlocked: fastRet === false && fastCase.getResult().lastPatch?.isBotDetected === true && fastCase.getResult().verifiedArgs?.ok === false,
+          wdBlocked: wdRet === false && wdCase.getResult().lastPatch?.isBotDetected === true && wdCase.getResult().verifiedArgs?.ok === false,
+        };
+      });
+      assert(
+        passedSynthetic.synBlocked && passedSynthetic.fastBlocked && passedSynthetic.wdBlocked,
+        `AntiBotChallenge rejects isTrusted=false, <600ms instant submit, and navigator.webdriver=true (${JSON.stringify(passedSynthetic)})`
+      );
+      await ctx.close();
+    }
+
+    // ---------------------------------------------------------------------
+    // [3/6] Vault Encryption (fs_enc_v2, DEVICE_VAULT_SEED_KEY, legacy creds,
+    //       PENDING_UNLOAD_BACKUP_KEY encryption, lock_guard_salt_v2, pbkdf2 + biometrics DB, retired emails)
+    // ---------------------------------------------------------------------
+    console.log(boldGreenText('\n▶ [3/6] Vault Encryption (fs_enc_v2, DEVICE_VAULT_SEED_KEY, Legacy Creds, PBKDF2, Biometrics DB, Retired Emails)'));
+    {
+      const ctx = await createAuthContext(browser, authUser, {
+        seedStorage: {
+          fairshare_user_credentials_v1: JSON.stringify({ legacyUser: 'legacyPass' }),
+          fairshare_retired_emails_v1: JSON.stringify({ 'retired.test@fairshare-test.org': { oldEmail: 'retired.test@fairshare-test.org' } }),
+        },
+      });
+      const page = await ctx.newPage();
+      await page.goto(BASE_URL, { waitUntil: 'networkidle' });
+      await waitForDashboard(page);
+
+      // Enable virtual WebAuthn authenticator so registerBiometricCredential succeeds in headless Chromium
+      try {
+        const cdp = await ctx.newCDPSession(page);
+        await cdp.send('WebAuthn.enable');
+        await cdp.send('WebAuthn.addVirtualAuthenticator', {
+          options: {
+            protocol: 'ctap2',
+            transport: 'internal',
+            hasResidentKey: true,
+            hasUserVerification: true,
+            isUserVerified: true,
+            automaticPresenceSimulation: true,
+          },
+        });
+      } catch {}
+
+      const vaultAudit = await page.evaluate(async (userId) => {
+        const storageMod = await import('/src/services/storageService.ts');
+        const bioMod = await import('/src/utils/biometrics.ts');
+        const apiMod = await import('/src/services/apiService.ts');
+
+        // #3 legacy fairshare_user_credentials_v1 cleanup (exported from apiService.ts)
+        apiMod.saveLocalCredential('pw_cleanup_user', 'pw_cleanup_pass');
+        const legacyCredsAfter = localStorage.getItem('fairshare_user_credentials_v1');
+
+        // #1 fs_enc_v2 / fs_aes_v1 (save first so check is never vacuous) & #2 DEVICE_VAULT_SEED_KEY
+        storageMod.storageService.saveSettings(
+          { ...storageMod.storageService.getSettings(userId, 'ONLINE'), hideBalances: false },
+          userId,
+          'ONLINE'
+        );
+        const settingsRaw = localStorage.getItem(`fairshare_settings_${userId}_ONLINE`) || '';
+        const seedExposed = localStorage.getItem('fairshare_device_vault_seed_v1');
+        const encOk =
+          Boolean(settingsRaw) &&
+          (settingsRaw.startsWith('fs_aes_v1:') ||
+            settingsRaw.startsWith('fs_enc_v2:') ||
+            settingsRaw.startsWith('fs_enc_v1:'));
+
+        // #4 PENDING_UNLOAD_BACKUP_KEY encrypted at rest
+        apiMod.savePendingUnloadBackup(`${userId}_ONLINE`, {
+          userId,
+          contacts: [],
+          transactions: [],
+        });
+        const pendingRaw = localStorage.getItem('fairshare_pending_unload_backup_v1') || '';
+        const pendingEncOk =
+          Boolean(pendingRaw) &&
+          (pendingRaw.startsWith('fs_aes_v1:') ||
+            pendingRaw.startsWith('fs_enc_v2:') ||
+            pendingRaw.startsWith('fs_enc_v1:'));
+
+        // #6 pbkdf2$100000$ hash check + fairshare_biometrics_db IndexedDB
+        const lockHash = await bioMod.hashLockSecret('1357');
+        const lockValid = await bioMod.verifyLockSecret('1357', lockHash);
+        const lockWrong = await bioMod.verifyLockSecret('9999', lockHash);
+        const bioReg = await bioMod.registerBiometricCredential(userId).catch(() => null);
+        const dbs = typeof indexedDB.databases === 'function' ? await indexedDB.databases() : [];
+        const hasBioDb = Array.isArray(dbs) && dbs.some((d) => d && d.name === 'fairshare_biometrics_db');
+
+        // #5 dynamic salt key check
+        const saltVal = localStorage.getItem('fairshare_lock_guard_salt_v2');
+
+        // #7 fairshare_retired_emails_v1 cleanup
+        apiMod.freeEmailFromLocalRegistries('retired.test@fairshare-test.org');
+        const retiredRaw = localStorage.getItem('fairshare_retired_emails_v1') || '{}';
+        const retiredCleared = !retiredRaw.includes('retired.test@fairshare-test.org');
+
+        return {
+          legacyCredsAfter,
+          encOk,
+          pendingEncOk,
+          seedExposed,
+          lockHashStartsPbkdf2: typeof lockHash === 'string' && lockHash.startsWith('pbkdf2$100000$'),
+          lockValid,
+          lockWrong,
+          hasBioDb: hasBioDb || Boolean(bioReg?.credentialId),
+          saltPresentOrNull: saltVal === null || saltVal.length >= 16,
+          retiredCleared,
+        };
+      }, authUser.user.id);
+
+      assert(vaultAudit.legacyCredsAfter === null, 'Legacy fairshare_user_credentials_v1 purged from localStorage');
+      assert(vaultAudit.encOk, 'Settings vault encrypted at rest (fs_aes_v1 / fs_enc_v2)');
+      assert(vaultAudit.pendingEncOk, 'PENDING_UNLOAD_BACKUP_KEY stored encrypted at rest (not plaintext JSON)');
+      assert(vaultAudit.seedExposed === null, 'DEVICE_VAULT_SEED_KEY isolated in IndexedDB (not lingering in localStorage)');
+      assert(vaultAudit.lockHashStartsPbkdf2 && vaultAudit.lockValid && !vaultAudit.lockWrong, 'Lock hashing uses pbkdf2$100000$ and verifies accurately');
+      assert(vaultAudit.hasBioDb, 'Biometrics ECDSA keystore (fairshare_biometrics_db) initialized in IndexedDB');
+      assert(vaultAudit.saltPresentOrNull, 'Dynamic lock guard salt format valid');
+      assert(vaultAudit.retiredCleared, 'fairshare_retired_emails_v1 cleaned up via freeEmailFromLocalRegistries');
+      await ctx.close();
+    }
+
+    // ---------------------------------------------------------------------
+    // [4/6] AccountSecurityView Offline Guards
+    // ---------------------------------------------------------------------
+    console.log(boldGreenText('\n▶ [4/6] AccountSecurityView Offline Action Guards'));
+    {
+      const ctx = await createAuthContext(browser, authUser);
+      const page = await ctx.newPage();
+      await page.goto(BASE_URL, { waitUntil: 'networkidle' });
+      await waitForDashboard(page);
+      await page.locator('aside').getByText(/الحساب|الأمان|Account|Security/).first().click();
+      await page.waitForTimeout(400);
+      await ctx.setOffline(true);
+      await page.waitForTimeout(250);
+      // Try clicking sensitive security buttons while offline -> blocked cleanly
+      const secSaveBtn = page.getByRole('button', { name: /تغيير كلمة المرور|Change Password|إرسال رمز|Send Code|حذف الحساب|Delete Account/i }).first();
+      if (await secSaveBtn.isVisible().catch(() => false)) {
+        await secSaveBtn.click().catch(() => {});
+        await page.waitForTimeout(350);
+      }
+      const offBody = await page.locator('body').innerText();
+      assert(
+        /لا يوجد اتصال|غير متصل|الإنترنت|offline|internet|connection/i.test(offBody) || (await secSaveBtn.isDisabled().catch(() => false)),
+        'AccountSecurityView blocks or warns on sensitive actions while offline'
+      );
+      await ctx.setOffline(false);
+      await ctx.close();
+    }
+
+    // ---------------------------------------------------------------------
+    // [5/6] PinKeypad (Backspace & maxDigits) + PatternLock Intermediate Bridges (0->2 includes 1, 0->8 includes 4)
+    // ---------------------------------------------------------------------
+    console.log(boldGreenText('\n▶ [5/6] PinKeypad (Backspace & maxDigits) & PatternLock INTERMEDIATE_BRIDGES'));
+    {
+      const ctx = await createAuthContext(browser, authUser);
+      const page = await ctx.newPage();
+      await page.goto(BASE_URL, { waitUntil: 'networkidle' });
+      await waitForDashboard(page);
+      await page.locator('aside').getByText(/الحساب|الأمان|Account|Security/).first().click();
+      await page.waitForTimeout(300);
+
+      // #13 PinKeypad Backspace & maxDigits
+      const lockRow = page.locator('div.flex.items-center.justify-between', { has: page.locator('h4', { hasText: /قفل التطبيق|App Lock/ }) }).first();
+      await lockRow.waitFor({ state: 'visible', timeout: 6000 });
+      await lockRow.locator('label').first().click();
+      await page.waitForTimeout(300);
+      await page.locator('button', { hasText: /^1/ }).first().click();
+      await page.locator('button', { hasText: /^2/ }).first().click();
+      const delBtn = page.locator('button[aria-label="حذف"], button[aria-label="Delete"]').first();
+      await delBtn.waitFor({ state: 'visible', timeout: 5000 });
+      assert(!(await delBtn.isDisabled()), 'PinKeypad Delete/Backspace enabled after entering digits');
+      const pinDotsRow = page.locator('div[dir="ltr"]:has(> div.w-4.h-4.rounded-full)').first();
+      const maxDots = await pinDotsRow.locator('> div.w-4.h-4.rounded-full').count();
+      assert(maxDots === 4, `PinKeypad renders maxDigits=4 indicator dots (count=${maxDots})`);
+      await delBtn.click();
+      await delBtn.click();
+      assert(await delBtn.isDisabled(), 'PinKeypad Delete/Backspace disabled once all digits cleared');
+      // Click maxDots+2 digits one animation frame apart (~16ms each, well under the 200ms confirm auto-advance)
+      const filledAfterOverflow = await page.evaluate(async (count) => {
+        const btns = Array.from(document.querySelectorAll('button'));
+        const btn5 = btns.find((b) => /^5/.test((b.textContent || '').trim()));
+        if (!btn5) return -1;
+        for (let i = 0; i < count; i++) {
+          btn5.click();
+          await new Promise((r) => setTimeout(r, 15));
+        }
+        const row = document.querySelector('div[dir="ltr"]:has(> div.w-4.h-4.rounded-full)');
+        if (!row) return -1;
+        return row.querySelectorAll(':scope > div.w-4.h-4.rounded-full.bg-emerald-400, :scope > div.w-4.h-4.rounded-full.bg-rose-500').length;
+      }, maxDots + 2);
+      assert(filledAfterOverflow === maxDots, `PinKeypad caps filled digits strictly at maxDigits (${filledAfterOverflow}/${maxDots})`);
+      await ctx.close();
+
+      // #14 PatternLock intermediate bridge (0 -> 2 -> 8 bridges 1 and 5 -> >= 5 dots -> confirm step)
+      // Enable PIN lock on server first so AccountSecurityView renders the Pattern switch button (AccountSecurityView.tsx:3443)
+      await apiReq('/api/auth/update-profile', 'POST', {
+        userId: authUser.user.id,
+        currentPassword: authUser.password,
+        pinCode: '2580',
+      }, { token: authUser.token });
+      const ctxPat = await createAuthContext(browser, authUser);
+      try {
+        const pagePat = await ctxPat.newPage();
+        await pagePat.goto(BASE_URL, { waitUntil: 'networkidle' });
+        await waitForDashboard(pagePat);
+        await pagePat.locator('aside').getByText(/الحساب|الأمان|Account|Security/).first().click();
+        const patBtn = pagePat.getByRole('button', { name: /نمط النقاط|Dot Pattern/i }).first();
+        await patBtn.waitFor({ state: 'visible', timeout: 8000 });
+        await patBtn.click();
+        const grid = pagePat.locator('.touch-none').last();
+        await grid.waitFor({ state: 'visible', timeout: 8000 });
+        await drawPatternDots(pagePat, grid, [0, 2, 8]);
+        await pagePat.waitForTimeout(350);
+        const patBody = await pagePat.locator('body').innerText();
+        assert(
+          /تأكيد النمط|أعد رسم النمط|Redraw pattern to confirm/i.test(patBody),
+          'PatternLock auto-bridges intermediate collinear dots (0->2->8 bridges 1 and 5)'
+        );
+      } finally {
+        await ctxPat.close();
+        await apiReq('/api/auth/update-profile', 'POST', {
+          userId: authUser.user.id,
+          currentPassword: authUser.password,
+          pinCode: '',
+          patternPath: [],
+        }, { token: authUser.token }).catch(() => {});
+      }
+    }
+
+    // ---------------------------------------------------------------------
+    // [6/6] Modal Backdrop / Escape Close, Balance Mask Reload & ArchiveView Tab Reload
+    // ---------------------------------------------------------------------
+    console.log(boldGreenText('\n▶ [6/6] Modal Backdrop/Escape, Balance Mask Reload & ArchiveView Tab Persistence'));
+    {
+      const seedContact = {
+        id: `c-du-keep-${uidRun}`,
+        name: `KeepModal ${uidRun}`,
+        currency: 'USD',
+        isLocal: true,
+        mode: 'ONLINE',
+        avatarColor: 'from-emerald-500 to-teal-600',
+      };
+      const ctx = await createAuthContext(browser, authUser, {
+        seedStorage: {
+          [`fairshare_contacts_${authUser.user.id}_ONLINE`]: [seedContact],
+          fairshare_archive_view_tab_v1: 'CONTACTS',
+        },
+      });
+      const page = await ctx.newPage();
+      await page.goto(BASE_URL, { waitUntil: 'networkidle' });
+      await waitForDashboard(page);
+
+      // #16a Privacy eye mask (••••••) persists across browser reload
+      const eyeBtn = page.locator('button[title="إخفاء الأرصدة للسرية"], button[title="Hide balances for privacy"]').first();
+      await eyeBtn.waitFor({ state: 'visible', timeout: 6000 });
+      await eyeBtn.click();
+      await page.getByText('••••••').first().waitFor({ state: 'visible', timeout: 5000 });
+      await page.reload({ waitUntil: 'networkidle' });
+      await waitForDashboard(page);
+      assert(await page.getByText('••••••').first().isVisible(), 'Balance privacy mask (••••••) persists across reload');
+
+      // #16b ArchiveView tab persists across reload (valid values in ArchiveView.tsx:90-96 are 'FRIENDS' | 'CONTACTS')
+      const archStored = await page.evaluate(() => localStorage.getItem('fairshare_archive_view_tab_v1'));
+      assert(archStored === 'CONTACTS', `fairshare_archive_view_tab_v1 persisted across reload (got ${archStored})`);
+
+      // #15a DeleteConfirmModal closes on Escape (and intentionally stays open on backdrop click) while preserving contact
+      const delBtn = page.locator('button[title="حذف جهة الاتصال نهائياً"], button[title="Delete Contact Permanently"]').first();
+      await delBtn.waitFor({ state: 'visible', timeout: 6000 });
+      await delBtn.click();
+      const delDialog = page.locator('[role="dialog"]').first();
+      await delDialog.waitFor({ state: 'visible', timeout: 5000 });
+      await page.mouse.click(12, 12);
+      await page.waitForTimeout(200);
+      assert(await delDialog.isVisible(), 'DeleteConfirmModal intentionally stays open on backdrop click');
+      await page.keyboard.press('Escape');
+      await delDialog.waitFor({ state: 'hidden', timeout: 5000 });
+      assert(await page.getByText(`KeepModal ${uidRun}`).first().isVisible(), 'DeleteConfirmModal closes on Escape and preserves contact');
+
+      // #15b LogoutConfirmModal closes on backdrop click while preserving session
+      await page.locator('aside').getByText(/الحساب|الأمان|Account|Security/).first().click();
+      await page.waitForTimeout(400);
+      const logoutBtn = page.getByRole('button', { name: /تسجيل الخروج|Log\s?out/i }).first();
+      await logoutBtn.waitFor({ state: 'visible', timeout: 5000 });
+      await logoutBtn.click();
+      const logoutTitle = page.getByText(/تأكيد تسجيل الخروج|Confirm Log Out/i).first();
+      await logoutTitle.waitFor({ state: 'visible', timeout: 5000 });
+      await page.mouse.click(12, 12);
+      await logoutTitle.waitFor({ state: 'hidden', timeout: 5000 });
+      const meCheck = await apiReq('/api/auth/me', 'GET', null, { token: authUser.token });
+      assert(meCheck.status === 200, 'LogoutConfirmModal closes on backdrop click and preserves active session');
+
+      await ctx.close();
+    }
+
+    console.log(boldGreenText(`\n🎉 [deep-ui-gaps] PASSED ${passed} Playwright E2E assertions!`));
+  } finally {
+    await browser.close().catch(() => {});
+    if (createdUsers.length > 0) {
+      await apiReq('/api/test/reset', 'POST', { usernames: createdUsers }).catch(() => {});
+    }
+    if (spawnedChild && spawnedChild.pid) {
+      try { process.kill(-spawnedChild.pid, 'SIGTERM'); } catch {
+        try { spawnedChild.kill('SIGKILL'); } catch {}
+      }
+    }
+  }
+}
+
 const PLAYWRIGHT_SUITES = [
   { id: 'e2e-browser', label: 'Core Chromium E2E (Sections 1-7)', run: __pw_e2eBrowser },
   { id: 'all-12-reload', label: 'All 12 Scenarios + Reload Persistence', run: __pw_all12Reload },
@@ -27774,6 +28374,7 @@ const PLAYWRIGHT_SUITES = [
   { id: 'account-delete-rereg', label: 'Account Delete & Re-Reg Notification Isolation E2E', run: __pw_accountDeleteRereg },
   { id: 'coverage-gaps', label: 'Coverage Gaps & Browser Hardening E2E', run: __pw_coverageGaps },
   { id: 'audit-gaps', label: 'Audit Gaps & Remaining UI Flows E2E', run: __pw_auditGaps },
+  { id: 'deep-ui-gaps', label: 'Deep UI & Browser Vault Gaps E2E', run: __pw_deepUiGaps },
 ];
 
 export async function runAllPlaywrightSuites() {

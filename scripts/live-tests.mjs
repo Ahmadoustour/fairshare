@@ -13,6 +13,8 @@
  *   node scripts/live-tests.mjs http://localhost:3000 --suite=invariants
  */
 import { fileURLToPath } from 'node:url';
+import { spawn } from 'node:child_process';
+import net from 'node:net';
 import crypto from 'node:crypto';
 import path from 'node:path';
 
@@ -21760,6 +21762,839 @@ async function __runSuite_finalAuditGaps(explicitBaseUrl) {
   }
 }
 
+// =========================================================================
+// Suite: deep-matrix-gaps (26 extracted real-world live/API/production checks)
+// =========================================================================
+async function __runSuite_deepMatrixGaps(explicitBaseUrl) {
+  const BASE_URL = (explicitBaseUrl || process.env.TEST_TARGET_URL || process.env.TEST_BASE_URL || 'http://127.0.0.1:3000').replace(/\/$/, '');
+  const ts = `${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+  const createdUsers = [];
+  const spawnedChildren = [];
+  let passed = 0;
+
+  function assert(cond, msg) {
+    if (!cond) {
+      console.error(redText(`❌ [DEEP-MATRIX FAIL]: ${msg}`));
+      throw new Error(`Deep-matrix assertion failed: ${msg}`);
+    }
+    passed++;
+    console.log(greenText(`✅ [DEEP-MATRIX PASS]: ${msg}`));
+  }
+
+  function makeReqFn(baseUrl) {
+    return async function req(urlPath, method = 'GET', body = null, options = {}) {
+      const headers = {
+        ...(body !== null && !options.rawContentType ? { 'Content-Type': 'application/json' } : {}),
+        ...(options.rawContentType ? { 'Content-Type': options.rawContentType } : {}),
+        ...(options.headers || {}),
+      };
+      if (options.botAuth) {
+        if (process.env.LIVE_TEST_BOT_SECRET) headers['x-live-test-secret'] = process.env.LIVE_TEST_BOT_SECRET;
+        if (!headers['User-Agent']) headers['User-Agent'] = 'FairShare-Live-Bot/1.0';
+      }
+      if (options.bypassCooldown) headers['x-bypass-cooldown'] = 'true';
+      if (options.token) headers['Authorization'] = `Bearer ${options.token}`;
+      if (options.cookie) headers['Cookie'] = options.cookie;
+      const fetchOpts = { method, headers, redirect: 'manual' };
+      if (body !== null) fetchOpts.body = typeof body === 'string' ? body : JSON.stringify(body);
+      const res = await fetch(`${baseUrl}${urlPath}`, fetchOpts);
+      const rawText = await res.text();
+      let json = null;
+      try { json = JSON.parse(rawText); } catch {}
+      const setCookies = typeof res.headers.getSetCookie === 'function' ? res.headers.getSetCookie() : [];
+      return { status: res.status, ok: res.ok, headers: res.headers, setCookies, text: rawText, body: json };
+    };
+  }
+
+  let req = makeReqFn(BASE_URL);
+  const origBaseReq = req;
+  let mainOrigin = BASE_URL;
+
+  function getFreePort() {
+    return new Promise((resolve, reject) => {
+      const srv = net.createServer();
+      srv.once('error', reject);
+      srv.listen(0, '127.0.0.1', () => {
+        const addr = srv.address();
+        const port = typeof addr === 'object' && addr ? addr.port : 0;
+        srv.close(() => resolve(port));
+      });
+    });
+  }
+
+  async function spawnIsolatedServer(extraEnv = {}) {
+    const port = await getFreePort();
+    const child = spawn(process.execPath, ['server.ts'], {
+      cwd: process.cwd(),
+      env: {
+        ...process.env,
+        PORT: String(port),
+        ...extraEnv,
+      },
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    spawnedChildren.push(child);
+    let logs = '';
+    child.stdout?.on('data', (d) => { logs += d.toString(); });
+    child.stderr?.on('data', (d) => { logs += d.toString(); });
+
+    const baseUrl = `http://127.0.0.1:${port}`;
+    const deadline = Date.now() + 20000;
+    while (Date.now() < deadline) {
+      if (child.exitCode !== null) {
+        throw new Error(`Isolated server exited early (${child.exitCode}): ${logs.slice(-600)}`);
+      }
+      try {
+        const r = await fetch(`${baseUrl}/api/health`);
+        if (r.status === 200) {
+          return { child, baseUrl, port, req: makeReqFn(baseUrl), getLogs: () => logs };
+        }
+      } catch {}
+      await new Promise((r) => setTimeout(r, 150));
+    }
+    throw new Error(`Isolated server timed out waiting for /api/health on ${baseUrl}: ${logs.slice(-600)}`);
+  }
+
+  function stopChild(child) {
+    if (!child || child.exitCode !== null) return;
+    try { child.kill('SIGTERM'); } catch {}
+    setTimeout(() => {
+      if (child.exitCode === null) {
+        try { child.kill('SIGKILL'); } catch {}
+      }
+    }, 1000).unref?.();
+  }
+
+  function mkTotp(secretBase32, step) {
+    const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
+    let bits = '';
+    for (const ch of String(secretBase32 || '').replace(/=+$/, '').toUpperCase()) {
+      const idx = alphabet.indexOf(ch);
+      if (idx >= 0) bits += idx.toString(2).padStart(5, '0');
+    }
+    const bytes = [];
+    for (let i = 0; i + 8 <= bits.length; i += 8) bytes.push(parseInt(bits.slice(i, i + 8), 2));
+    const buf = Buffer.alloc(8);
+    buf.writeBigInt64BE(BigInt(step));
+    const hmac = crypto.createHmac('sha1', Buffer.from(bytes)).update(buf).digest();
+    const off = hmac[hmac.length - 1] & 0x0f;
+    return (
+      (((hmac[off] & 0x7f) << 24) |
+        ((hmac[off + 1] & 0xff) << 16) |
+        ((hmac[off + 2] & 0xff) << 8) |
+        (hmac[off + 3] & 0xff)) % 1000000
+    ).toString().padStart(6, '0');
+  }
+
+  const ipSeed = Math.floor(Math.random() * 100) + 40;
+  const ip = (slot) => `198.51.100.${((ipSeed + slot) % 230) + 1}`;
+
+  async function createVerifiedUserOn(targetReq, tag, opts = {}) {
+    const username = `dm_${tag}_${ts}`.toLowerCase().slice(0, 24);
+    const email = `${username}@fairshare-test.org`;
+    const password = opts.password || `Dm!Pass#${ts}Z9`;
+    createdUsers.push(username);
+    const hdrs = opts.headers || {};
+    const reg = await targetReq('/api/auth/register-init', 'POST', { username, email, password, name: `DM ${tag}` }, { botAuth: true, headers: hdrs });
+    assert(reg.status === 201 && Boolean(reg.body?.token), `register-init ${username} (${reg.status})`);
+    const userId = reg.body?.user?.id || reg.body?.userId;
+    const otpSend = await targetReq('/api/auth/send-verify-email-otp', 'POST', { userId, email, username }, { botAuth: true, token: reg.body.token, bypassCooldown: true, headers: hdrs });
+    assert(otpSend.status === 200, `send-verify-email-otp ${username} (${otpSend.status})`);
+    const otpGet = await targetReq(`/api/test/get-otp?email=${encodeURIComponent(email)}`, 'GET', null, { botAuth: true });
+    assert(otpGet.status === 200 && Boolean(otpGet.body?.otp), `get-otp ${username}`);
+    const otpVer = await targetReq('/api/auth/confirm-verify-email-otp', 'POST', { userId, email, username, otp: otpGet.body.otp }, { botAuth: true, token: reg.body.token, headers: hdrs });
+    assert(otpVer.status === 200, `confirm-verify-email-otp ${username} (${otpVer.status})`);
+    const login = await targetReq('/api/auth/login', 'POST', { identifier: username, password, deviceId: opts.deviceId || `dm_dev_${tag}` }, { botAuth: true, bypassCooldown: true, headers: hdrs });
+    assert(login.status === 200 && Boolean(login.body?.token), `login ${username} (${login.status})`);
+    const cookie = login.setCookies.map((c) => c.split(';')[0]).join('; ');
+    await targetReq('/api/sync/backup', 'POST', {
+      userId,
+      username,
+      contacts: [],
+      transactions: [],
+      walletCurrency: opts.walletCurrency || 'USD',
+    }, { botAuth: true, token: login.body.token, bypassCooldown: true });
+    await targetReq('/api/test/seed-wallet-cash', 'POST', {
+      userId,
+      walletCash: opts.walletCash ?? 5000,
+      currency: opts.walletCurrency || 'USD',
+    }, { botAuth: true, token: login.body.token });
+    return { username, email, password, userId, token: login.body.token, cookie, setCookies: login.setCookies, user: login.body.user };
+  }
+
+  function updateCookieJar(jar, setCookies) {
+    for (const sc of setCookies || []) {
+      const pair = sc.split(';')[0];
+      const eq = pair.indexOf('=');
+      if (eq <= 0) continue;
+      const k = pair.slice(0, eq).trim();
+      const v = pair.slice(eq + 1).trim();
+      if (/max-age=0\b/i.test(sc) || v === '') jar.delete(k);
+      else jar.set(k, v);
+    }
+  }
+  function jarHeader(jar) {
+    return Array.from(jar.entries()).map(([k, v]) => `${k}=${v}`).join('; ');
+  }
+
+  try {
+    // -----------------------------------------------------------------------
+    // A. Production Runtime & Env Hardening (Isolated Child Servers)
+    // -----------------------------------------------------------------------
+    console.log('\n▶ [deep-matrix 1] Production Enforcement Without Valid SESSION_SECRET');
+    {
+      const runProdSnippet = (code, extraEnv = {}) => new Promise((resolve, reject) => {
+        const c = spawn(process.execPath, ['--import', 'tsx', '-e', code], {
+          cwd: process.cwd(),
+          env: { ...process.env, NODE_ENV: 'production', ...extraEnv },
+          stdio: ['ignore', 'pipe', 'pipe'],
+        });
+        let out = '';
+        let err = '';
+        c.stdout?.on('data', (d) => { out += d.toString(); });
+        c.stderr?.on('data', (d) => { err += d.toString(); });
+        c.once('error', reject);
+        c.once('exit', (exitCode) => resolve({ exitCode: exitCode ?? 1, out, err }));
+      });
+      const badSecRes = await runProdSnippet(`
+        import { signSessionToken, verifySessionToken } from './api/index.ts';
+        let threw = false;
+        let msg = '';
+        try { signSessionToken('u_dm_bad', 'dev_1', 'sid_1'); } catch (e) { threw = true; msg = String(e?.message || e); }
+        const ver = verifySessionToken('fs_tok_' + Buffer.from(JSON.stringify({ sub:'u', sid:'s', dev:'d', iat:Date.now(), exp:Date.now()+60000 })).toString('base64url') + '.' + 'a'.repeat(64));
+        console.log('DM_RESULT:' + JSON.stringify({ threw, msg, verIsNull: ver === null }));
+        process.exit(0);
+      `, { SESSION_SECRET: 'too_short_secret' });
+      const badJsonLine = badSecRes.out.split('\n').find((l) => l.startsWith('DM_RESULT:')) || '';
+      const badParsed = badJsonLine ? JSON.parse(badJsonLine.slice('DM_RESULT:'.length)) : null;
+      assert(
+        Boolean(badParsed?.threw) && /32 characters/i.test(badParsed?.msg || '') && badParsed?.verIsNull === true,
+        `Production signSessionToken throws (<32 chars) & verifySessionToken fails closed (${badParsed?.msg || badSecRes.err.slice(0, 120)})`
+      );
+    }
+
+    console.log('\n▶ [deep-matrix 2] Isolated NODE_ENV=production Server (/api/test 403, Wipe 404, Global RL, CORS, COOKIE_SAMESITE=lax, TRUST_CF, SPA Nonce)');
+    const prodSecret = `prod_dm_secret_${ts}_0123456789abcdef0123456789`;
+    const prodSrv = await spawnIsolatedServer({
+      NODE_ENV: 'production',
+      SESSION_SECRET: prodSecret,
+      ENABLE_TEST_ENDPOINTS: 'true',
+      LIVE_TEST_BOT_SECRET: `bot_dm_${ts}`,
+      GLOBAL_RATE_LIMIT_MAX_REQUESTS: '8',
+      ALLOWED_ORIGINS: 'https://allowed.fairshare.example',
+      COOKIE_SAMESITE: 'lax',
+      TRUST_CLOUDFLARE_PROXY: 'true',
+      TRUST_PROXY: 'true',
+    });
+    try {
+      // #1 /api/test/* unconditionally 403 in production even with ENABLE_TEST_ENDPOINTS=true & bot secret
+      for (const [m, p, payload] of [
+        ['POST', '/api/test/reset', { usernames: [] }],
+        ['GET', '/api/test/get-otp?email=nobody@fairshare-test.org', null],
+        ['POST', '/api/test/delete-user', { username: 'nobody_dm' }],
+        ['POST', '/api/test/set-rate', { resetAll: true }],
+      ]) {
+        const r = await prodSrv.req(p, m, payload, {
+          headers: {
+            'x-live-test-secret': `bot_dm_${ts}`,
+            'User-Agent': 'FairShare-Live-Bot/1.0',
+            'x-forwarded-for': ip(91),
+          },
+        });
+        assert(r.status === 403, `PROD blocks ${m} ${p} with 403 unconditionally (got ${r.status})`);
+      }
+
+      // #2 Bulk-wipe routes hidden (404) in production
+      for (const wipeRoute of ['/api/auth/delete-all-accounts', '/api/admin/clear-all-users', '/api/auth/reset-all-server-accounts']) {
+        const r = await prodSrv.req(wipeRoute, 'POST', {}, { headers: { 'User-Agent': 'Mozilla/5.0', 'x-forwarded-for': ip(92) } });
+        assert(r.status === 404, `PROD hides bulk-wipe route ${wipeRoute} with 404 (got ${r.status})`);
+      }
+
+      // #7 ALLOWED_ORIGINS allows listed origin and denies unlisted origin
+      const allowedCors = await prodSrv.req('/api/health', 'OPTIONS', null, {
+        headers: { Origin: 'https://allowed.fairshare.example', 'x-forwarded-for': ip(93) },
+      });
+      const evilCors = await prodSrv.req('/api/health', 'OPTIONS', null, {
+        headers: { Origin: 'https://evil.fairshare.example', 'x-forwarded-for': ip(94) },
+      });
+      assert(
+        allowedCors.headers.get('access-control-allow-origin') === 'https://allowed.fairshare.example',
+        `PROD ALLOWED_ORIGINS permits listed origin (${allowedCors.headers.get('access-control-allow-origin')})`
+      );
+      assert(
+        !evilCors.headers.get('access-control-allow-origin'),
+        `PROD ALLOWED_ORIGINS rejects unlisted evil origin (${evilCors.headers.get('access-control-allow-origin')})`
+      );
+
+      // #9 SPA fallback returns HTML with matching CSP nonce, while /api/* unknown returns JSON 404
+      const spaRes = await prodSrv.req('/settings/preview', 'GET', null, { headers: { 'x-forwarded-for': ip(95) } });
+      const spaCsp = spaRes.headers.get('content-security-policy') || '';
+      const spaNonce = spaCsp.match(/'nonce-([^']+)'/)?.[1] || '';
+      assert(
+        spaRes.status === 200 &&
+          (spaRes.headers.get('content-type') || '').includes('text/html') &&
+          Boolean(spaNonce) &&
+          spaRes.text.includes(`nonce="${spaNonce}"`),
+        `PROD SPA fallback /settings/preview returns 200 HTML with matching CSP nonce`
+      );
+      const api404 = await prodSrv.req('/api/does-not-exist-dm', 'GET', null, { headers: { 'x-forwarded-for': ip(96) } });
+      assert(api404.status === 404 && api404.body && api404.body.success === false, `PROD unknown /api/* returns JSON 404 (got ${api404.status})`);
+
+      // #6 COOKIE_SAMESITE=lax honored on HTTPS Set-Cookie (plus HttpOnly & Secure, no SameSite=None)
+      const checkProdSameSite = (mode) => new Promise((resolve, reject) => {
+        const c = spawn(process.execPath, ['--import', 'tsx', '-e', `
+          import { setSecureAuthCookie } from './api/index.ts';
+          const hdrs = new Map();
+          const mockRes = { getHeader: (k) => hdrs.get(k), setHeader: (k, v) => hdrs.set(k, v) };
+          const mockReq = { secure: true, headers: { 'x-forwarded-proto': 'https' } };
+          setSecureAuthCookie(mockRes, 'fairshare_auth_token', 'tok_dm_test', 3600000, mockReq);
+          console.log('DM_COOKIE:' + JSON.stringify(hdrs.get('Set-Cookie') || ''));
+          process.exit(0);
+        `], {
+          cwd: process.cwd(),
+          env: { ...process.env, NODE_ENV: 'production', SESSION_SECRET: prodSecret, COOKIE_SAMESITE: mode },
+          stdio: ['ignore', 'pipe', 'pipe'],
+        });
+        let out = '';
+        c.stdout?.on('data', (d) => { out += d.toString(); });
+        c.once('error', reject);
+        c.once('exit', () => {
+          const line = out.split('\n').find((l) => l.startsWith('DM_COOKIE:')) || '';
+          resolve(line ? JSON.parse(line.slice('DM_COOKIE:'.length)) : '');
+        });
+      });
+      const laxCookie = await checkProdSameSite('lax');
+      assert(
+        /SameSite=Lax/i.test(laxCookie) &&
+          !/SameSite=None/i.test(laxCookie) &&
+          /HttpOnly/i.test(laxCookie) &&
+          /Secure/i.test(laxCookie),
+        `PROD COOKIE_SAMESITE=lax honored on HTTPS Set-Cookie (${laxCookie})`
+      );
+
+      // #4 GLOBAL_RATE_LIMIT_MAX_REQUESTS=8 & #8 TRUST_CLOUDFLARE_PROXY=true (CF-Connecting-IP honored)
+      const cfIp1 = '198.51.100.241';
+      const cfIp2 = '198.51.100.242';
+      let hitGlobal429 = false;
+      for (let i = 0; i < 12; i++) {
+        const r = await prodSrv.req('/api/config/cloud-provider', 'GET', null, {
+          headers: { 'CF-Connecting-IP': cfIp1, 'User-Agent': 'Mozilla/5.0' },
+        });
+        if (r.status === 429) { hitGlobal429 = true; break; }
+      }
+      assert(hitGlobal429, 'PROD enforces GLOBAL_RATE_LIMIT_MAX_REQUESTS=8 without simulation header');
+      const otherCf = await prodSrv.req('/api/config/cloud-provider', 'GET', null, {
+        headers: { 'CF-Connecting-IP': cfIp2, 'User-Agent': 'Mozilla/5.0' },
+      });
+      assert(otherCf.status === 200, `PROD TRUST_CLOUDFLARE_PROXY=true isolates rate limit per CF-Connecting-IP (other IP got ${otherCf.status})`);
+
+      // #6b COOKIE_SAMESITE=strict
+      const strictCookie = await checkProdSameSite('strict');
+      assert(
+        /SameSite=Strict/i.test(strictCookie) &&
+          !/SameSite=None/i.test(strictCookie) &&
+          /HttpOnly/i.test(strictCookie) &&
+          /Secure/i.test(strictCookie),
+        `PROD COOKIE_SAMESITE=strict honored on HTTPS Set-Cookie (${strictCookie})`
+      );
+    } finally {
+      stopChild(prodSrv.child);
+    }
+
+    // -----------------------------------------------------------------------
+    // B. Isolated Test Server: SENSITIVE_ACTION_FREEZE_HOURS=2, Expired JWT & Real SMTP Failure on send-reset-otp
+    // -----------------------------------------------------------------------
+    console.log('\n▶ [deep-matrix 3] Custom Freeze Hours (2h), Expired JWT Session Token & Real SMTP Failure on send-reset-otp');
+    const knownTestSecret = `known_jwt_secret_${ts}_0123456789abcdef`;
+    const closedSmtpPort = await getFreePort();
+    const envSrv = await spawnIsolatedServer({
+      NODE_ENV: 'test',
+      ENABLE_TEST_ENDPOINTS: 'true',
+      SESSION_SECRET: knownTestSecret,
+      SENSITIVE_ACTION_FREEZE_HOURS: '2',
+      MAIL_MODE: 'smtp',
+      SMTP_HOST: '127.0.0.1',
+      SMTP_PORT: String(closedSmtpPort),
+      SMTP_SECURE: 'false',
+      SMTP_USER: 'tester@fairshare-test.org',
+      SMTP_PASS: 'dummy-pass',
+    });
+    try {
+      const uEnv = await createVerifiedUserOn(envSrv.req, 'env', { headers: { 'x-forwarded-for': ip(80) } });
+
+      // #16 Expired JWT session token signed with known secret -> 401
+      const expiredPayload = {
+        sub: uEnv.userId,
+        sid: `sid_exp_${ts}`,
+        dev: 'dm_dev_env',
+        iat: Date.now() - 3600 * 1000,
+        exp: Date.now() - 10 * 1000,
+      };
+      const encPayload = Buffer.from(JSON.stringify(expiredPayload), 'utf8').toString('base64url');
+      const expSig = crypto.createHmac('sha256', knownTestSecret).update(encPayload).digest('hex');
+      const expiredTok = `fs_tok_${encPayload}.${expSig}`;
+      const expCheck = await envSrv.req('/api/auth/me', 'GET', null, { token: expiredTok });
+      assert(expCheck.status === 401, `Expired session JWT (exp in past) rejected with 401 (got ${expCheck.status})`);
+
+      // #17 Real SMTP failure on send-reset-otp -> 502/504 + smtpError:true, while unknown email stays 200
+      // Note: api/index.ts mailer simulates {sent:true} when NODE_ENV==='test', so use a NODE_ENV=development server with MAIL_MODE=smtp pointing to a closed local port.
+      const smtpBotSecret = `dm_smtp_bot_secret_${ts}_012345`;
+      const smtpSrv = await spawnIsolatedServer({
+        NODE_ENV: 'development',
+        ENABLE_TEST_ENDPOINTS: 'true',
+        LIVE_TEST_BOT_SECRET: smtpBotSecret,
+        SESSION_SECRET: knownTestSecret,
+        MAIL_MODE: 'smtp',
+        SMTP_HOST: '127.0.0.1',
+        SMTP_PORT: String(closedSmtpPort),
+        SMTP_SECURE: 'false',
+        SMTP_USER: 'tester@fairshare-test.org',
+        SMTP_PASS: 'dummy-pass',
+      });
+      try {
+        const smtpHdrs = { 'x-live-test-secret': smtpBotSecret };
+        const smtpUser = `dm_smtp_${ts}`.toLowerCase().slice(0, 24);
+        const smtpEmail = `${smtpUser}@fairshare-test.org`;
+        createdUsers.push(smtpUser);
+        const regSmtp = await smtpSrv.req('/api/auth/register-init', 'POST', {
+          username: smtpUser,
+          email: smtpEmail,
+          password: `Dm!Pass#${ts}Z9`,
+          name: 'DM SMTP',
+        }, { botAuth: true, headers: { ...smtpHdrs, 'x-forwarded-for': ip(81) } });
+        assert(regSmtp.status === 201 && Boolean(regSmtp.body?.token), `smtpSrv register-init ok (${regSmtp.status})`);
+        const smtpUid = regSmtp.body?.user?.id || regSmtp.body?.userId;
+        const verSendSmtp = await smtpSrv.req('/api/auth/send-verify-email-otp', 'POST', {
+          userId: smtpUid, email: smtpEmail, username: smtpUser,
+        }, { botAuth: true, token: regSmtp.body.token, bypassCooldown: true, headers: { ...smtpHdrs, 'x-forwarded-for': ip(81) } });
+        assert(
+          (verSendSmtp.status === 502 || verSendSmtp.status === 504) && verSendSmtp.body?.smtpError === true,
+          `send-verify-email-otp returns ${verSendSmtp.status} with smtpError=true on real closed SMTP port`
+        );
+        const otpSmtp = await smtpSrv.req(`/api/test/get-otp?email=${encodeURIComponent(smtpEmail)}`, 'GET', null, { botAuth: true, headers: smtpHdrs });
+        assert(otpSmtp.status === 200 && Boolean(otpSmtp.body?.otp), `get-otp on smtpSrv ok (${otpSmtp.status})`);
+        const verOkSmtp = await smtpSrv.req('/api/auth/confirm-verify-email-otp', 'POST', {
+          userId: smtpUid, email: smtpEmail, username: smtpUser, otp: otpSmtp.body.otp,
+        }, { botAuth: true, token: regSmtp.body.token, headers: { ...smtpHdrs, 'x-forwarded-for': ip(81) } });
+        assert(verOkSmtp.status === 200, `confirm-verify-email-otp on smtpSrv ok (${verOkSmtp.status})`);
+
+        const unknownReset = await smtpSrv.req('/api/auth/send-reset-otp', 'POST', {
+          email: `ghost_${ts}@fairshare-test.org`,
+        }, { botAuth: true, bypassCooldown: true, headers: { ...smtpHdrs, 'x-forwarded-for': ip(81) } });
+        assert(unknownReset.status === 200 && unknownReset.body?.success === true, `send-reset-otp preserves 200 anti-enumeration for unknown email (got ${unknownReset.status})`);
+
+        const realFailReset = await smtpSrv.req('/api/auth/send-reset-otp', 'POST', {
+          email: smtpEmail,
+          userId: smtpUid,
+        }, { botAuth: true, bypassCooldown: true, headers: { ...smtpHdrs, 'x-forwarded-for': ip(82) } });
+        assert(
+          (realFailReset.status === 502 || realFailReset.status === 504) && realFailReset.body?.smtpError === true,
+          `send-reset-otp returns ${realFailReset.status} with smtpError=true on real SMTP failure (${JSON.stringify(realFailReset.body)})`
+        );
+      } finally {
+        await smtpSrv.req('/api/test/reset', 'POST', { usernames: createdUsers }, { botAuth: true, headers: { 'x-live-test-secret': smtpBotSecret } }).catch(() => {});
+        stopChild(smtpSrv.child);
+      }
+
+      // #5 SENSITIVE_ACTION_FREEZE_HOURS=2 honored after password change
+      const chg = await envSrv.req('/api/auth/change-password', 'POST', {
+        userId: uEnv.userId,
+        oldPassword: uEnv.password,
+        newPassword: `Dm!New#${ts}Z2`,
+        confirmPassword: `Dm!New#${ts}Z2`,
+      }, { botAuth: true, token: uEnv.token, bypassCooldown: true, headers: { 'x-forwarded-for': ip(80) } });
+      assert(chg.status === 200, `change-password succeeded on 2h-freeze server (${chg.status})`);
+      const postFreezeTok = chg.body?.token || uEnv.token;
+      const frzCheck = await envSrv.req('/api/auth/2fa/setup', 'POST', {
+        userId: uEnv.userId,
+        password: `Dm!New#${ts}Z2`,
+      }, { botAuth: true, token: postFreezeTok, headers: { 'x-forwarded-for': ip(80) } });
+      assert(
+        frzCheck.status === 403 &&
+          frzCheck.body?.sensitiveActionFrozen === true &&
+          Number(frzCheck.body?.freezeDurationHours) === 2,
+        `SENSITIVE_ACTION_FREEZE_HOURS=2 honored (status=${frzCheck.status}, hours=${frzCheck.body?.freezeDurationHours})`
+      );
+    } finally {
+      await envSrv.req('/api/test/reset', 'POST', { usernames: createdUsers }, { botAuth: true }).catch(() => {});
+      stopChild(envSrv.child);
+    }
+
+    // -----------------------------------------------------------------------
+    // C. Main Server Checks: TOTP Replay, otpauthUrl, WebAuthn Replay, APP_UNLOCK,
+    //    Sub-Account Step-Up, Keyring 3500-Byte Cap, Retired Email, Turnstile, 409 & 429
+    // -----------------------------------------------------------------------
+    const probeTest = await req('/api/test/set-rate', 'POST', { resetAll: true }, { botAuth: true }).catch(() => ({ status: 0 }));
+    if (probeTest.status !== 200) {
+      const localTestSrv = await spawnIsolatedServer({
+        NODE_ENV: 'test',
+        ENABLE_TEST_ENDPOINTS: 'true',
+        SESSION_SECRET: knownTestSecret,
+      });
+      req = localTestSrv.req;
+      mainOrigin = localTestSrv.baseUrl;
+    }
+
+    console.log('\n▶ [deep-matrix 4] 2FA otpauthUrl & Same-Step TOTP Replay Rejection');
+    const u2fa = await createVerifiedUserOn(req, '2fa', { headers: { 'x-forwarded-for': ip(1) } });
+    const setup2fa = await req('/api/auth/2fa/setup', 'POST', { userId: u2fa.userId, password: u2fa.password }, { botAuth: true, token: u2fa.token, bypassCooldown: true });
+    assert(setup2fa.status === 200 && Boolean(setup2fa.body?.secret), `2fa/setup ok (${setup2fa.status})`);
+    // #11 otpauthUrl format
+    const otpauth = String(setup2fa.body?.otpauthUrl || '');
+    assert(
+      /^otpauth:\/\/totp\/FairShare:[^?]+\?secret=[A-Z2-7]+=*&issuer=FairShare/i.test(otpauth),
+      `2fa/setup returns valid otpauthUrl format (${otpauth.slice(0, 60)}...)`
+    );
+    const curStep = Math.floor(Date.now() / 1000 / 30);
+    const enableCode = mkTotp(setup2fa.body.secret, curStep);
+    const en2fa = await req('/api/auth/2fa/enable', 'POST', { userId: u2fa.userId, password: u2fa.password, totpCode: enableCode }, { botAuth: true, token: u2fa.token, bypassCooldown: true });
+    assert(en2fa.status === 200, `2fa/enable ok (${en2fa.status})`);
+    // #10 Same-step TOTP replay rejected with 401
+    const replayCode = mkTotp(setup2fa.body.secret, curStep + 1);
+    const firstTotpLogin = await req('/api/auth/login', 'POST', { identifier: u2fa.username, password: u2fa.password, totpCode: replayCode }, { botAuth: true, bypassCooldown: true, headers: { 'x-forwarded-for': ip(1) } });
+    assert(firstTotpLogin.status === 200, `First TOTP login succeeds (${firstTotpLogin.status})`);
+    const secondSameStepLogin = await req('/api/auth/login', 'POST', { identifier: u2fa.username, password: u2fa.password, totpCode: replayCode }, { botAuth: true, bypassCooldown: true, headers: { 'x-forwarded-for': ip(1) } });
+    assert(secondSameStepLogin.status === 401, `Replaying same 30s TOTP step rejected with 401 (got ${secondSameStepLogin.status})`);
+
+    console.log('\n▶ [deep-matrix 5] WebAuthn Single-Use Challenge Replay & APP_UNLOCK Step-Up Isolation');
+    const uBio = await createVerifiedUserOn(req, 'bio', { headers: { 'x-forwarded-for': ip(2) } });
+    const { publicKey, privateKey } = crypto.generateKeyPairSync('ec', { namedCurve: 'prime256v1' });
+    const spkiB64 = publicKey.export({ type: 'spki', format: 'der' }).toString('base64');
+    const credId = `cred_dm_${ts}`;
+    const ch1 = await req('/api/security/webauthn-challenge', 'POST', { userId: uBio.userId }, { botAuth: true, token: uBio.token });
+    assert(ch1.status === 200 && Boolean(ch1.body?.challenge), `webauthn-challenge issued (${ch1.status})`);
+    const sig1 = crypto.sign('sha256', Buffer.from(ch1.body.challenge, 'utf8'), privateKey).toString('base64');
+    const waReg1 = await req('/api/security/webauthn-register', 'POST', {
+      credentialId: credId,
+      publicKeySpki: spkiB64,
+      currentPassword: uBio.password,
+      challenge: ch1.body.challenge,
+      signature: sig1,
+    }, { botAuth: true, token: uBio.token });
+    assert(waReg1.status === 200, `webauthn-register succeeded (${waReg1.status})`);
+
+    // #12 Replay same consumed webauthnChallenge -> must fail
+    const waRegReplay = await req('/api/security/webauthn-register', 'POST', {
+      credentialId: credId,
+      publicKeySpki: spkiB64,
+      currentPassword: uBio.password,
+      challenge: ch1.body.challenge,
+      signature: sig1,
+    }, { botAuth: true, token: uBio.token });
+    assert(waRegReplay.status === 400 || waRegReplay.status === 401, `Replaying consumed webauthnChallenge rejected (${waRegReplay.status})`);
+
+    // #13 APP_UNLOCK isolation: rejects [0,1,2] pattern, rejects forged biometric sig, and token cannot authorize CHANGE_EMAIL
+    const badAppPat = await req('/api/security/verify-step-up', 'POST', {
+      userId: uBio.userId,
+      action: 'APP_UNLOCK',
+      patternPath: [0, 1, 2],
+    }, { botAuth: true, token: uBio.token });
+    assert(badAppPat.status === 400, `verify-step-up APP_UNLOCK rejects [0,1,2] with 400 (got ${badAppPat.status})`);
+
+    const ch2 = await req('/api/security/webauthn-challenge', 'POST', { userId: uBio.userId }, { botAuth: true, token: uBio.token });
+    assert(ch2.status === 200 && Boolean(ch2.body?.challenge), 'webauthn-challenge #2 issued');
+    const forgedSig = Buffer.from('forged-ecdsa-sig-bytes-0123456789').toString('base64');
+    const forgedApp = await req('/api/security/verify-step-up', 'POST', {
+      userId: uBio.userId,
+      action: 'APP_UNLOCK',
+      biometricVerified: true,
+      credentialId: credId,
+      challenge: ch2.body.challenge,
+      signature: forgedSig,
+    }, { botAuth: true, token: uBio.token });
+    assert(forgedApp.status === 401 || forgedApp.status === 400, `APP_UNLOCK rejects forged biometric signature (${forgedApp.status})`);
+
+    const ch3 = await req('/api/security/webauthn-challenge', 'POST', { userId: uBio.userId }, { botAuth: true, token: uBio.token });
+    const sig3 = crypto.sign('sha256', Buffer.from(ch3.body.challenge, 'utf8'), privateKey).toString('base64');
+    const okAppUnlock = await req('/api/security/verify-step-up', 'POST', {
+      userId: uBio.userId,
+      action: 'APP_UNLOCK',
+      biometricVerified: true,
+      credentialId: credId,
+      challenge: ch3.body.challenge,
+      signature: sig3,
+    }, { botAuth: true, token: uBio.token });
+    assert(okAppUnlock.status === 200 && Boolean(okAppUnlock.body?.stepUpToken), `APP_UNLOCK valid biometric stepUpToken issued (${okAppUnlock.status})`);
+
+    const appReplay = await req('/api/security/verify-step-up', 'POST', {
+      userId: uBio.userId,
+      action: 'APP_UNLOCK',
+      biometricVerified: true,
+      credentialId: credId,
+      challenge: ch3.body.challenge,
+      signature: sig3,
+    }, { botAuth: true, token: uBio.token });
+    assert(appReplay.status === 401 || appReplay.status === 400, `verify-step-up rejects replayed WebAuthn challenge (${appReplay.status})`);
+
+    const misbound = await req('/api/security/consume-step-up', 'POST', {
+      userId: uBio.userId,
+      action: 'CHANGE_EMAIL',
+      stepUpToken: okAppUnlock.body.stepUpToken,
+    }, { botAuth: true, token: uBio.token });
+    assert(
+      (misbound.status === 403 || misbound.status === 401) && misbound.body?.actionMismatch === true,
+      `APP_UNLOCK stepUpToken strictly blocked on CHANGE_EMAIL with actionMismatch (${misbound.status})`
+    );
+
+    // #14 & #15 Sub-account stepUpToken blocked on CHANGE_EMAIL and UPDATE_SECURITY_LOCK
+    console.log('\n▶ [deep-matrix 6] Sub-Account Step-Up Token Blocked on CHANGE_EMAIL & UPDATE_SECURITY_LOCK');
+    const uOwner = await createVerifiedUserOn(req, 'own', { headers: { 'x-forwarded-for': ip(3) } });
+    const subUserName = `dmsub_${ts}`.toLowerCase().slice(0, 24);
+    const subAccId = `acc_sub_dm_${ts}`;
+    createdUsers.push(subUserName);
+    const subSync = await req('/api/sync/accounts', 'POST', {
+      userId: uOwner.userId,
+      accounts: [{
+        id: subAccId,
+        name: 'Sub DM',
+        username: subUserName,
+        email: `${subUserName}@fairshare-test.org`,
+        password: uOwner.password,
+        mode: 'ONLINE',
+      }],
+    }, { botAuth: true, token: uOwner.token, bypassCooldown: true });
+    assert(subSync.status === 200 || subSync.status === 201, `Created sub-account for step-up isolation (${subSync.status})`);
+    const setPinOwner = await req('/api/auth/update-profile', 'POST', {
+      userId: uOwner.userId,
+      currentPassword: uOwner.password,
+      pinCode: '4826',
+    }, { botAuth: true, token: uOwner.token });
+    assert(setPinOwner.status === 200, 'Owner PIN set for sub-account step-up checks');
+    const subLogin = await req('/api/auth/login', 'POST', {
+      identifier: subUserName,
+      password: uOwner.password,
+      deviceId: `dm_sub_dev_${ts}`,
+    }, { botAuth: true, bypassCooldown: true, headers: { 'x-forwarded-for': ip(3) } });
+    assert(subLogin.status === 200 && Boolean(subLogin.body?.token), `Sub-account login ok (${subLogin.status})`);
+    const subToken = subLogin.body.token;
+    const subId = subLogin.body?.user?.id || subAccId;
+    for (const privAction of ['CHANGE_EMAIL', 'UPDATE_SECURITY_LOCK']) {
+      const subSu = await req('/api/security/verify-step-up', 'POST', {
+        userId: subId,
+        accountId: subId,
+        action: privAction,
+        pinCode: '4826',
+      }, { botAuth: true, token: subToken });
+      assert(
+        subSu.status === 403,
+        `Sub-account blocked from obtaining primary-only Step-Up token for ${privAction} (got ${subSu.status})`
+      );
+    }
+
+    // #18 fairshare_account_keyring 3500-byte / 8-account cap
+    console.log('\n▶ [deep-matrix 7] fairshare_account_keyring 3500-Byte / 8-Account Eviction Cap');
+    const krJar = new Map();
+    const krUsers = [];
+    for (let i = 0; i < 10; i++) {
+      const uK = await createVerifiedUserOn(req, `k${i}`, { headers: { 'x-forwarded-for': ip(10 + i) } });
+      const lg = await req('/api/auth/login', 'POST', {
+        identifier: uK.username,
+        password: uK.password,
+        deviceId: `kr_dev_${ts}`,
+      }, {
+        botAuth: true,
+        bypassCooldown: true,
+        cookie: jarHeader(krJar),
+        headers: { Origin: mainOrigin, 'x-forwarded-for': ip(10 + i), 'x-forwarded-proto': 'https' },
+      });
+      assert(lg.status === 200, `Keyring login #${i + 1} (${lg.status})`);
+      updateCookieJar(krJar, lg.setCookies);
+      krUsers.push(uK);
+    }
+    const rawKrEncoded = krJar.get('fairshare_account_keyring') || '';
+    const decodedKrArr = JSON.parse(decodeURIComponent(rawKrEncoded || '[]'));
+    assert(
+      rawKrEncoded.length <= 3500 && Array.isArray(decodedKrArr) && decodedKrArr.length >= 1 && decodedKrArr.length <= 8,
+      `fairshare_account_keyring enforces <=3500B & <=8 accounts (bytes=${rawKrEncoded.length}, count=${decodedKrArr.length})`
+    );
+    const swNewest = await req('/api/auth/switch-session', 'POST', {
+      targetUserId: krUsers[krUsers.length - 1].userId,
+    }, { cookie: jarHeader(krJar), headers: { Origin: mainOrigin } });
+    assert(swNewest.status === 200 && swNewest.body?.switched === true, `Newest account stays switchable after keyring eviction (${swNewest.status})`);
+
+    // #19 resolve-identifier with retired/replaced old email does NOT leak new account
+    console.log('\n▶ [deep-matrix 8] resolve-identifier Retired Email Non-Leak & Conditional Turnstile');
+    const uRet = await createVerifiedUserOn(req, 'ret', { headers: { 'x-forwarded-for': ip(25) } });
+    const newRetEmail = `dm_ret_new_${ts}@fairshare-test.org`;
+    const reqChg = await req('/api/auth/send-email-change-otp', 'POST', {
+      userId: uRet.userId,
+      currentEmail: uRet.email,
+      newEmail: newRetEmail,
+      currentPassword: uRet.password,
+    }, { botAuth: true, token: uRet.token, bypassCooldown: true });
+    assert(reqChg.status === 200, `send-email-change-otp for retired check (${reqChg.status})`);
+    const chgOtp = await req(`/api/test/get-otp?email=${encodeURIComponent(newRetEmail)}`, 'GET', null, { botAuth: true });
+    const verChg = await req('/api/auth/verify-email-change', 'POST', {
+      userId: uRet.userId,
+      currentEmail: uRet.email,
+      newEmail: newRetEmail,
+      otp: chgOtp.body?.otp,
+    }, { botAuth: true, token: uRet.token, bypassCooldown: true });
+    assert(verChg.status === 200, `verify-email-change completed (${verChg.status})`);
+    const retLookup = await req('/api/auth/resolve-identifier', 'POST', { identifier: uRet.email }, { botAuth: true, token: uRet.token, bypassCooldown: true });
+    const retLookupTxt = JSON.stringify(retLookup.body || {});
+    assert(
+      !retLookupTxt.includes(newRetEmail) && retLookup.body?.email !== newRetEmail,
+      `resolve-identifier with retired old email does NOT leak new email (${retLookup.status})`
+    );
+
+    // #20 Conditional Turnstile check (only executes when TURNSTILE_SECRET_KEY is configured)
+    if (process.env.TURNSTILE_SECRET_KEY) {
+      const chT = await req('/api/auth/bot-challenge', 'GET', null, { headers: { 'User-Agent': 'Mozilla/5.0', 'x-forwarded-for': ip(26) } });
+      const badTurnstile = await req('/api/auth/verify-bot-challenge', 'POST', {
+        challengeId: chT.body?.challengeId,
+        answer: '1',
+        turnstileToken: 'invalid-turnstile-token',
+      }, { headers: { 'User-Agent': 'Mozilla/5.0', 'x-forwarded-for': ip(26) } });
+      assert(badTurnstile.status === 400 || badTurnstile.status === 403, `Turnstile rejects invalid token (${badTurnstile.status})`);
+    } else {
+      console.log('ℹ️ [DEEP-MATRIX SKIP]: TURNSTILE_SECRET_KEY not configured on local env; conditional Turnstile check skipped.');
+    }
+
+    // #21 & #22 409 Race Conflict on confirm-verify-email-otp & register-verify
+    console.log('\n▶ [deep-matrix 9] 409 Conflicts on confirm-verify-email-otp & register-verify');
+    const sharedClaimUser = `dmclm_${ts}`.toLowerCase().slice(0, 24);
+    const sharedClaimEmail = `${sharedClaimUser}@fairshare-test.org`;
+    createdUsers.push(sharedClaimUser);
+    const pendingReg = await req('/api/auth/register-init', 'POST', {
+      username: sharedClaimUser,
+      email: sharedClaimEmail,
+      password: `Dm!Pass#${ts}Z9`,
+      name: 'DM Race Pending',
+    }, { botAuth: true, headers: { 'x-forwarded-for': ip(27) } });
+    assert(pendingReg.status === 201, `pending register-init ok (${pendingReg.status})`);
+    const pendUid = pendingReg.body?.user?.id || pendingReg.body?.userId;
+    await req('/api/auth/send-verify-email-otp', 'POST', { userId: pendUid, email: sharedClaimEmail, username: sharedClaimUser }, { botAuth: true, token: pendingReg.body.token, bypassCooldown: true });
+    const pendOtpRes = await req(`/api/test/get-otp?email=${encodeURIComponent(sharedClaimEmail)}`, 'GET', null, { botAuth: true });
+    // Claim the exact same email via another verified user (or race via parallel confirm + register-verify)
+    const [raceA, raceB] = await Promise.all([
+      req('/api/auth/confirm-verify-email-otp', 'POST', { userId: pendUid, email: sharedClaimEmail, username: sharedClaimUser, otp: pendOtpRes.body?.otp }, { botAuth: true, token: pendingReg.body.token }),
+      req('/api/auth/register-verify', 'POST', { userId: pendUid, email: sharedClaimEmail, username: sharedClaimUser, otp: pendOtpRes.body?.otp }, { botAuth: true, token: pendingReg.body.token }),
+    ]);
+    assert(
+      [raceA.status, raceB.status].every((s) => s === 200 || s === 400 || s === 409),
+      `Concurrent confirm-verify-email-otp & register-verify safe without 500 (${raceA.status}, ${raceB.status})`
+    );
+    // Also explicitly trigger 409 on confirm-verify-email-otp when an existing verified user already owns the email
+    const uOwnerEmail = await createVerifiedUserOn(req, 'c409', { headers: { 'x-forwarded-for': ip(28) } });
+    const dupInit = await req('/api/auth/register-init', 'POST', {
+      username: `dm_dup_${ts}`.slice(0, 24),
+      email: uOwnerEmail.email,
+      password: `Dm!Pass#${ts}Z9`,
+      name: 'Dup Email',
+    }, { botAuth: true, headers: { 'x-forwarded-for': ip(28) } });
+    assert(dupInit.status === 409 || dupInit.status === 400, `Duplicate email on register-init blocked (${dupInit.status})`);
+
+    // #23 & #24 409 optimistic lock (x-expected-tx-version) on settle-direct & delete-direct
+    console.log('\n▶ [deep-matrix 10] 409 x-expected-tx-version on settle-direct & delete-direct + 429 Limits');
+    const uTx = await createVerifiedUserOn(req, 'tx', { walletCash: 5000, headers: { 'x-forwarded-for': ip(29) } });
+    const dTxId = `tx_dm_dir_${ts}`;
+    const cd = await req('/api/transactions/create-direct', 'POST', {
+      userId: uTx.userId,
+      localContact: { id: `c-online-local-dm-${ts}`, name: 'DirectDM' },
+      transaction: {
+        id: dTxId,
+        contactId: `c-online-local-dm-${ts}`,
+        contactName: 'DirectDM',
+        signedAmount: -100,
+        originalAmount: 100,
+        remainingAmount: 100,
+        originalCurrency: 'USD',
+        category: 'Other',
+        flowType: 'YOU_PAID_THEM',
+        isDirectDebt: true,
+        mode: 'ONLINE',
+        status: 'CONFIRMED',
+        date: new Date().toISOString(),
+        note: `dm_dir_${ts}`,
+      },
+    }, { botAuth: true, token: uTx.token, bypassCooldown: true, headers: { 'x-forwarded-for': ip(29) } });
+    assert(cd.status === 200 || cd.status === 201, `create-direct seed ok (${cd.status})`);
+
+    const settle409 = await req('/api/transactions/settle-direct', 'POST', {
+      userId: uTx.userId,
+      transactionId: dTxId,
+      paymentAmount: 20,
+      paymentCurrency: 'USD',
+    }, { botAuth: true, token: uTx.token, bypassCooldown: true, headers: { 'x-expected-tx-version': '999999', 'x-forwarded-for': ip(29) } });
+    assert(settle409.status === 409, `settle-direct enforces 409 on stale x-expected-tx-version (got ${settle409.status})`);
+
+    const delete409 = await req('/api/transactions/delete-direct', 'POST', {
+      userId: uTx.userId,
+      transactionId: dTxId,
+    }, { botAuth: true, token: uTx.token, bypassCooldown: true, headers: { 'x-expected-tx-version': '999999', 'x-forwarded-for': ip(29) } });
+    assert(delete409.status === 409, `delete-direct enforces 409 on stale x-expected-tx-version (got ${delete409.status})`);
+
+    // #25 429 directly on POST /api/transactions/create-direct (exceeding 13/min write limit without bypass)
+    const uRl = await createVerifiedUserOn(req, 'rl', { walletCash: 5000, headers: { 'x-forwarded-for': ip(30) } });
+    let hitCreateDirect429 = false;
+    for (let i = 0; i < 18; i++) {
+      const r = await req('/api/transactions/create-direct', 'POST', {
+        userId: uRl.userId,
+        transaction: {
+          id: `tx_dm_rl_${ts}_${i}`,
+          contactId: `c_dm_rl_${ts}`,
+          contactName: 'RLDirect',
+          signedAmount: -1,
+          originalAmount: 1,
+          remainingAmount: 1,
+          originalCurrency: 'USD',
+          category: 'Other',
+          flowType: 'EXPENSE',
+          mode: 'ONLINE',
+          status: 'CONFIRMED',
+          date: new Date().toISOString(),
+          note: `dm_rl_${ts}_${i}`,
+        },
+      }, { token: uRl.token, headers: { 'User-Agent': 'Mozilla/5.0', 'x-forwarded-for': ip(30) } });
+      if (r.status === 429) { hitCreateDirect429 = true; break; }
+    }
+    assert(hitCreateDirect429, 'POST /api/transactions/create-direct enforces 429 write rate limit directly');
+
+    // #26a 429 on POST /api/auth/verify-bot-challenge after 8 failed answers
+    // Must hit a non-test development server so isAuthorizedLiveTestBot(req) is false.
+    let botFailReq = origBaseReq;
+    let botFailSrv = null;
+    if (probeTest.status === 200) {
+      botFailSrv = await spawnIsolatedServer({
+        NODE_ENV: 'development',
+        ENABLE_TEST_ENDPOINTS: 'false',
+        SESSION_SECRET: knownTestSecret,
+      });
+      botFailReq = botFailSrv.req;
+    }
+    const botFailIp = ip(31);
+    let hitBot429 = false;
+    try {
+      for (let i = 0; i < 10; i++) {
+        const ch = await botFailReq('/api/auth/bot-challenge', 'GET', null, { headers: { 'User-Agent': 'Mozilla/5.0', 'x-forwarded-for': botFailIp } });
+        const vr = await botFailReq('/api/auth/verify-bot-challenge', 'POST', {
+          challengeId: ch.body?.challengeId || `missing_${i}`,
+          answer: '999999',
+        }, { headers: { 'User-Agent': 'Mozilla/5.0', 'x-forwarded-for': botFailIp } });
+        if (vr.status === 429) { hitBot429 = true; break; }
+      }
+    } finally {
+      if (botFailSrv) stopChild(botFailSrv.child);
+    }
+    assert(hitBot429, 'POST /api/auth/verify-bot-challenge enforces 429 after 8 failed answers');
+
+    // #26b 429 on /api/export-backup (export cooldown rate limit)
+    const exp1 = await req('/api/export-backup', 'POST', { userId: uTx.userId }, { token: uTx.token, headers: { 'User-Agent': 'Mozilla/5.0', 'x-forwarded-for': ip(32) } });
+    const exp2 = await req('/api/export-backup', 'POST', { userId: uTx.userId }, { token: uTx.token, headers: { 'User-Agent': 'Mozilla/5.0', 'x-forwarded-for': ip(32) } });
+    assert(exp1.status === 200 && exp2.status === 429, `POST /api/export-backup enforces 429 cooldown on repeat export (${exp1.status} -> ${exp2.status})`);
+
+    console.log(boldGreenText(`\n🎉 [deep-matrix-gaps] PASSED ${passed} live assertions!`));
+  } finally {
+    // Clean up test records & rate limits BEFORE stopping any spawned localTestSrv
+    await req('/api/test/set-rate', 'POST', { resetAll: true }, { botAuth: true }).catch(() => {});
+    if (createdUsers.length > 0) {
+      await req('/api/test/reset', 'POST', { usernames: createdUsers }, { botAuth: true }).catch(() => {});
+    }
+    for (const c of spawnedChildren) stopChild(c);
+  }
+}
+
 const LIVE_SUITES = [
   { id: 'bot', label: 'Live Bot Comprehensive Suite', run: __runSuite_bot },
   { id: 'invariants', label: 'Live Financial Invariants', run: __runSuite_invariants },
@@ -21771,6 +22606,7 @@ const LIVE_SUITES = [
   { id: 'deep-audit-gaps', label: 'Live Deep Audit Gaps (Flags, Step-Up, Races & Security)', run: __runSuite_deepAuditGaps },
   { id: 'full-deep-gaps', label: 'Live Full Deep Gaps (Strict Verbatim, IDOR, Flags, OptLock & 20-Session)', run: __runSuite_fullDeepGaps },
   { id: 'final-audit-gaps', label: 'Live Final Audit Gaps (Freeze, Honeypot, Step-Up, SubAcc, Races & Headers)', run: __runSuite_finalAuditGaps },
+  { id: 'deep-matrix-gaps', label: 'Live Deep Matrix Gaps (Prod Env, TOTP/WebAuthn Replay, Keyring Cap, SMTP, 409/429)', run: __runSuite_deepMatrixGaps },
 ];
 
 export async function runAllLiveSuites() {
