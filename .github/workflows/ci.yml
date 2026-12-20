@@ -70,6 +70,9 @@ jobs:
             npm install --legacy-peer-deps
           fi
 
+      - name: Build Application
+        run: npm run build
+
       - name: Run Real Live Bot Tests
         env:
           LIVE_TEST_BOT_SECRET: ci-live-bot-${{ github.run_id }}-${{ github.run_attempt }}-secret-key

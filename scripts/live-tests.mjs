@@ -22062,7 +22062,9 @@ async function __runSuite_deepMatrixGaps(explicitBaseUrl) {
         ...(options.headers || {}),
       };
       if (options.botAuth) {
-        if (process.env.LIVE_TEST_BOT_SECRET) headers['x-live-test-secret'] = process.env.LIVE_TEST_BOT_SECRET;
+        if (process.env.LIVE_TEST_BOT_SECRET && !headers['x-live-test-secret']) {
+          headers['x-live-test-secret'] = process.env.LIVE_TEST_BOT_SECRET;
+        }
         if (!headers['User-Agent']) headers['User-Agent'] = 'FairShare-Live-Bot/1.0';
       }
       if (options.bypassCooldown) headers['x-bypass-cooldown'] = 'true';
@@ -22308,7 +22310,7 @@ async function __runSuite_deepMatrixGaps(explicitBaseUrl) {
           (spaRes.headers.get('content-type') || '').includes('text/html') &&
           Boolean(spaNonce) &&
           spaRes.text.includes(`nonce="${spaNonce}"`),
-        `PROD SPA fallback /settings/preview returns 200 HTML with matching CSP nonce`
+        `PROD SPA fallback /settings/preview returns 200 HTML with matching CSP nonce (status=${spaRes.status}, ct=${spaRes.headers.get('content-type') || ''}, hasNonce=${Boolean(spaNonce)})`
       );
       const api404 = await prodSrv.req('/api/does-not-exist-dm', 'GET', null, { headers: { 'x-forwarded-for': ip(96) } });
       assert(api404.status === 404 && api404.body && api404.body.success === false, `PROD unknown /api/* returns JSON 404 (got ${api404.status})`);
