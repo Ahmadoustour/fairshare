@@ -10402,15 +10402,37 @@ async function runSuite() {
           qForm.locator('button[type="submit"]').click()
         );
 
-        // Edit local contact 'محمد علي' -> 'محمد علي المعدل'
+        // Edit local contact 'محمد علي' -> 'محمد علي المعدل' (including phone & notes/category persistence across reload)
         const mohCard = page.locator('div.rounded-2xl', { hasText: 'محمد علي' }).first();
         await mohCard.locator('h4').first().click();
         await mohCard.locator('button[title="تعديل بيانات الشخص"]').click();
-        const editNameInput = page.locator('form').last().locator('input[type="text"]').first();
+        const editForm = page.locator('form').last();
+        const editNameInput = editForm.locator('input[type="text"]').first();
         assert(!(await editNameInput.getAttribute('readonly')), 'M2: Local contact name input is editable (no readonly)');
         await editNameInput.fill('محمد علي المعدل');
-        await page.locator('form').last().getByRole('button', { name: /حفظ التعديلات/ }).click();
+        const editPhoneInput = editForm.locator('input[type="tel"]').first();
+        await editPhoneInput.waitFor({ state: 'visible', timeout: 4000 });
+        await editPhoneInput.fill('+966501234567');
+        const editNotesInput = editForm.locator('input[placeholder*="صديق"], input[placeholder*="Friend"]').first();
+        await editNotesInput.waitFor({ state: 'visible', timeout: 4000 });
+        await editNotesInput.fill('زميل عمل M2');
+        await triggerAndWaitApi(page, '/api/sync/backup', () =>
+          editForm.getByRole('button', { name: /حفظ التعديلات/ }).click()
+        );
         await page.locator('h4', { hasText: 'محمد علي المعدل' }).first().waitFor({ state: 'visible', timeout: 5000 });
+
+        // Verify phone & notes persist across full page reload
+        await page.reload({ waitUntil: 'networkidle' });
+        await page.locator('h4', { hasText: 'محمد علي المعدل' }).first().waitFor({ state: 'visible', timeout: 8000 });
+        const mohReloadCard = page.locator('div.rounded-2xl', { hasText: 'محمد علي المعدل' }).first();
+        await mohReloadCard.locator('h4').first().click();
+        await mohReloadCard.locator('button[title="تعديل بيانات الشخص"]').click();
+        const reloadedEditForm = page.locator('form').last();
+        const reloadedPhone = await reloadedEditForm.locator('input[type="tel"]').first().inputValue();
+        const reloadedNotes = await reloadedEditForm.locator('input[placeholder*="صديق"], input[placeholder*="Friend"]').first().inputValue();
+        assert(reloadedPhone === '+966501234567', `M2: EditContactModal phone persisted across reload (got "${reloadedPhone}")`);
+        assert(reloadedNotes === 'زميل عمل M2', `M2: EditContactModal notes/category persisted across reload (got "${reloadedNotes}")`);
+        await reloadedEditForm.getByRole('button', { name: /إغلاق|Close/i }).first().click();
 
         // Check cascade onto transaction in Transactions tab
         await clickDesktopTab(page, /سجل المعاملات/);
@@ -27174,10 +27196,12 @@ async function __pw_auditGaps() {
       await forgotBtn.click();
       await page.getByText(/تغيير كلمة المرور|Change Password|إعادة تعيين/).first().waitFor({ state: 'visible', timeout: 8000 });
 
-      // Check Forgot Password email input + send OTP button are functional
+      // Check Forgot Password full OTP + new password reset + login flow (dedicated user so authUser stays intact)
+      const uForgot = await registerVerifyAndLogin(`pwfg_${uidRun}`, `pwfg.${uidRun}@gmail.com`, TEST_PASSWORD, 'Forgot Flow User', `pw_fg_${uidRun}`);
+      const forgotNewPass = `FgNew!${uidRun}#99`;
       const resetEmailInput = page.locator('input[type="email"], input[placeholder*="بريد"], input[placeholder*="email" i]').first();
       await resetEmailInput.waitFor({ state: 'visible', timeout: 8000 });
-      await resetEmailInput.fill(authUser.user.email);
+      await resetEmailInput.fill(uForgot.user.email);
       const sendResetBtn = page.locator('button:has-text("إرسال"), button:has-text("Send")').first();
       await sendResetBtn.waitFor({ state: 'visible', timeout: 8000 });
       await sendResetBtn.click();
@@ -27185,7 +27209,63 @@ async function __pw_auditGaps() {
       const bodyTxt = await page.locator('body').innerText();
       assert(/رمز|OTP|التحقق|code|بريد/i.test(bodyTxt), 'Forgot Password flow triggers OTP step on valid email');
 
+      const solveAgAntiBot = async (scope = page) => {
+        const shieldBox = scope.locator('div', { hasText: /أنا لست روبوتًا|I am not a robot/i }).filter({ hasText: /FairShare Shield/i }).first();
+        await shieldBox.waitFor({ state: 'visible', timeout: 8000 });
+        const box = await shieldBox.boundingBox();
+        if (box) await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+        const chPromise = page.waitForResponse(
+          (res) => res.url().includes('/api/auth/bot-challenge') && res.request().method() === 'GET' && res.status() === 200,
+          { timeout: 8000 }
+        );
+        await shieldBox.getByText(/أنا لست روبوتًا|I am not a robot/i).first().click();
+        const chJson = await (await chPromise).json();
+        assert(Boolean(chJson?.challengeId), 'AntiBotChallenge returned challengeId');
+        const ansInput = scope.locator('input[placeholder*="الناتج"], input[placeholder*="result" i]').first();
+        await ansInput.waitFor({ state: 'visible', timeout: 8000 });
+        await page.waitForTimeout(800);
+        const ansJson = await apiReq(`/api/test/bot-challenge-answer?challengeId=${encodeURIComponent(chJson.challengeId)}`, 'GET');
+        assert(ansJson.status === 200 && typeof ansJson.body?.answer === 'number', 'Fetched AntiBotChallenge answer');
+        if (box) await page.mouse.move(box.x + 24, box.y + 24);
+        await ansInput.fill(String(ansJson.body.answer));
+        await ansInput.locator('xpath=following-sibling::button[1]').click();
+        await scope.getByText(/تم التحقق البشري بنجاح|Human verification/i).first().waitFor({ state: 'visible', timeout: 8000 });
+      };
+
+      const fgOtpRes = await apiReq(`/api/test/get-otp?email=${encodeURIComponent(uForgot.user.email)}`, 'GET');
+      assert(fgOtpRes.status === 200 && Boolean(fgOtpRes.body?.otp), 'Fetched real Forgot Password OTP via authorized test helper');
+      const fgOtpInput = page.locator('input[inputmode="numeric"][maxlength="24"]').first();
+      await fgOtpInput.waitFor({ state: 'visible', timeout: 8000 });
+      await fgOtpInput.fill(String(fgOtpRes.body.otp));
+      const fgPwInputs = page.locator('form input[type="password"]');
+      await fgPwInputs.nth(0).fill(forgotNewPass);
+      await fgPwInputs.nth(1).fill(forgotNewPass);
+      // AuthScreen.tsx requires AntiBotChallenge (requireServerToken=true) before enabling Forgot Reset submit
+      await solveAgAntiBot(page);
+      await page.locator('form button[type="submit"]').first().click();
+
+      // AuthScreen either auto-signs in directly to dashboard (onSuccess) or falls back to LOGIN with success notice
+      const autoLoggedIn = await page
+        .locator('aside, nav')
+        .getByText(/سجل المعاملات|Transactions|الجهات|Contacts/)
+        .first()
+        .waitFor({ state: 'visible', timeout: 8000 })
+        .then(() => true)
+        .catch(() => false);
+      if (!autoLoggedIn) {
+        await page.getByText(/تم تغيير كلمة المرور|Password changed/i).first().waitFor({ state: 'visible', timeout: 8000 });
+        const loginIdFg = page.locator('input[type="text"], input[name="identifier"]').first();
+        await loginIdFg.waitFor({ state: 'visible', timeout: 8000 });
+        await loginIdFg.fill(uForgot.user.username);
+        await page.locator('input[type="password"]').first().fill(forgotNewPass);
+        await solveAgAntiBot(page);
+        await page.locator('form button[type="submit"]').first().click();
+        await waitForDashboard(page);
+      }
+      assert(true, 'Forgot Password flow reset password with real OTP and signed in with new password');
+
       // AR <-> EN toggle & dir persistence across reload
+      await page.evaluate(() => localStorage.removeItem('fairshare_auth_session_v1'));
       await page.goto(BASE_URL, { waitUntil: 'networkidle' });
       const dirBefore = await page.evaluate(() => document.documentElement.dir || document.body.dir);
       assert(dirBefore === 'rtl' || dirBefore === 'ltr', `Document direction initialized (${dirBefore})`);
@@ -27226,7 +27306,7 @@ async function __pw_auditGaps() {
       await ctx.close();
     }
 
-    // 2. AuthScreen 2FA TOTP login flow (loginRequires2FA) & AntiBotChallenge Enter/refresh check
+    // 2. AuthScreen 2FA TOTP login flow (loginRequires2FA) & real AntiBotChallenge solve
     {
       const u2fa = await registerVerifyAndLogin(`pw2f_${uidRun}`, `pw2f.${uidRun}@gmail.com`, TEST_PASSWORD, 'PW 2FA User', `pw_2f_${uidRun}`);
       const setup = await apiReq('/api/auth/2fa/setup', 'POST', { userId: u2fa.user.id, password: TEST_PASSWORD }, { token: u2fa.token });
@@ -27237,32 +27317,60 @@ async function __pw_auditGaps() {
       await setupApiRoute(ctx);
       const page = await ctx.newPage();
       await page.goto(BASE_URL, { waitUntil: 'networkidle' });
+
+      const solveLocalBotChallenge = async (scope = page) => {
+        const shieldBox = scope.locator('div', { hasText: /أنا لست روبوتًا|I am not a robot/i }).filter({ hasText: /FairShare Shield/i }).first();
+        await shieldBox.waitFor({ state: 'visible', timeout: 8000 });
+        const box = await shieldBox.boundingBox();
+        if (box) await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+        const chPromise = page.waitForResponse(
+          (res) => res.url().includes('/api/auth/bot-challenge') && res.request().method() === 'GET' && res.status() === 200,
+          { timeout: 8000 }
+        );
+        await shieldBox.getByText(/أنا لست روبوتًا|I am not a robot/i).first().click();
+        const chJson = await (await chPromise).json();
+        assert(Boolean(chJson?.challengeId), 'Received bot-challenge challengeId for 2FA login');
+        const ansInput = scope.locator('input[placeholder*="الناتج"], input[placeholder*="result" i]').first();
+        await ansInput.waitFor({ state: 'visible', timeout: 8000 });
+        await page.waitForTimeout(800);
+        const ansJson = await apiReq(`/api/test/bot-challenge-answer?challengeId=${encodeURIComponent(chJson.challengeId)}`, 'GET');
+        assert(ansJson.status === 200 && typeof ansJson.body?.answer === 'number', 'Fetched bot-challenge answer for 2FA login');
+        if (box) await page.mouse.move(box.x + 25, box.y + 25);
+        await ansInput.fill(String(ansJson.body.answer));
+        await ansInput.locator('xpath=following-sibling::button[1]').click();
+        await scope.getByText(/تم التحقق البشري بنجاح|Human verification/i).first().waitFor({ state: 'visible', timeout: 8000 });
+      };
+
       const idInput = page.locator('input[type="text"], input[name="identifier"]').first();
       const pwInput = page.locator('input[type="password"]').first();
       await idInput.waitFor({ state: 'visible', timeout: 15000 });
       await idInput.fill(u2fa.user.username);
       await pwInput.fill(TEST_PASSWORD);
+      // Solve AntiBotChallenge genuinely first so login reaches the 2FA gate
+      await solveLocalBotChallenge(page);
       await page.locator('form button[type="submit"]').first().click();
-      await page.waitForTimeout(700);
-      // If AntiBotChallenge appeared, exercise wrong answer + Enter key auto-refresh first
-      const botInput = page.locator('input[placeholder*="الناتج"], input[placeholder*="result" i]').first();
-      if (await botInput.isVisible().catch(() => false)) {
-        await botInput.fill('999999');
-        await botInput.press('Enter');
-        await page.waitForTimeout(500);
-        const botErrText = await page.locator('body').innerText();
-        assert(/خطأ|غير صحيح|wrong|incorrect|تحقق/i.test(botErrText), 'AntiBotChallenge Enter key submit rejects wrong answer with visible error');
+
+      const totpInput = page.locator('input[inputmode="numeric"][maxlength="6"]').first();
+      await totpInput.waitFor({ state: 'visible', timeout: 10000 });
+
+      // Wrong TOTP must be rejected with a visible error message
+      await totpInput.fill('000000');
+      const submitAfterWrong = page.locator('form button[type="submit"]').first();
+      if (await submitAfterWrong.isDisabled().catch(() => false)) {
+        await solveLocalBotChallenge(page);
       }
-      const totpInput = page.locator('input[inputmode="numeric"], input[maxlength="6"], input[placeholder*="6"]').first();
-      if (await totpInput.isVisible().catch(() => false)) {
-        await totpInput.fill(makeTotp(setup.body.secret, 1));
-        await page.locator('form button[type="submit"]').first().click();
-        await waitForDashboard(page);
-        assert(true, 'AuthScreen accepted valid 6-digit TOTP and logged into dashboard');
-      } else {
-        const uiText = await page.locator('body').innerText();
-        assert(/تحقق|الناتج|result|2FA|التحقق الثنائي/i.test(uiText), 'AuthScreen login strictly gated by AntiBotChallenge or 2FA prompt');
+      await submitAfterWrong.click();
+      await page.getByText(/رمز التحقق الثنائي غير صحيح|غير صحيح|Incorrect 2FA/i).first().waitFor({ state: 'visible', timeout: 8000 });
+      assert(true, 'AuthScreen rejected invalid 6-digit TOTP with visible error message');
+
+      // Re-solve AntiBotChallenge if login reset it, then submit valid TOTP
+      if (await page.locator('form button[type="submit"]').first().isDisabled().catch(() => false)) {
+        await solveLocalBotChallenge(page);
       }
+      await totpInput.fill(makeTotp(setup.body.secret, 1));
+      await page.locator('form button[type="submit"]').first().click();
+      await waitForDashboard(page);
+      assert(true, 'AuthScreen accepted valid 6-digit TOTP and logged into dashboard');
       await ctx.close();
     }
 
@@ -27290,21 +27398,71 @@ async function __pw_auditGaps() {
       await ctx.close();
     }
 
-    // 4. Mobile viewport (390x844) BottomTabBar navigation & no horizontal clipping + iOS Safari PWA instructions
-    console.log(boldGreenText('\n▶ [3/8] Mobile 390x844 BottomTabBar & iOS Safari PWA Instructions'));
+    // 4. Mobile viewport (390x844) BottomTabBar active tab state, pending badge & no horizontal clipping + iOS Safari PWA instructions
+    console.log(boldGreenText('\n▶ [3/8] Mobile 390x844 BottomTabBar Active State, Badge & iOS Safari PWA Instructions'));
     {
+      const pendingTxId = `tx_mob_badge_${uidRun}`;
       const ctx = await createAuthContext(browser, authUser, {
         viewport: { width: 390, height: 844 },
         userAgent: IOS_SAFARI_UA,
+        seedStorage: {
+          [`fairshare_transactions_${authUser.user.id}_ONLINE`]: [{
+            id: pendingTxId,
+            contactId: `c-mob-${uidRun}`,
+            contactName: 'MobPeer',
+            signedAmount: 25,
+            originalAmount: 25,
+            originalCurrency: 'USD',
+            mode: 'ONLINE',
+            status: 'PENDING_APPROVAL',
+            isRequestCashflow: true,
+            initiatedBy: 'other_peer',
+            senderUsername: 'other_peer',
+            targetUsername: authUser.user.username,
+            date: new Date().toISOString(),
+            createdAt: new Date().toISOString(),
+          }],
+        },
       });
       const page = await ctx.newPage();
       await page.goto(BASE_URL, { waitUntil: 'networkidle' });
       await page.waitForTimeout(1000);
       const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
       assert(overflow <= 2, `Mobile 390x844 has no horizontal clipping (overflow=${overflow}px)`);
-      const bottomButtons = await page.locator('nav button').count();
-      assert(bottomButtons >= 2, `BottomTabBar rendered navigation tabs (${bottomButtons})`);
-      await page.locator('nav button').nth(1).click();
+
+      const mobileBottomBar = page.locator('div.fixed.bottom-0').first();
+      await mobileBottomBar.waitFor({ state: 'visible', timeout: 8000 });
+      const mobTabBtns = mobileBottomBar.locator('button');
+      const bottomButtons = await mobTabBtns.count();
+      assert(bottomButtons >= 5, `BottomTabBar rendered 4 tabs + quick input button (${bottomButtons})`);
+
+      const contactsTab = mobileBottomBar.locator('button', { hasText: /الأشخاص|Contacts/ }).first();
+      const feedTab = mobileBottomBar.locator('button', { hasText: /سجل|Activity|Transactions/ }).first();
+      const archiveTab = mobileBottomBar.locator('button', { hasText: /الأرشيف|Archive/ }).first();
+      const accountTab = mobileBottomBar.locator('button', { hasText: /الحساب|Account/ }).first();
+
+      // Verify initial active class on CONTACTS
+      const contactsClsInit = (await contactsTab.getAttribute('class')) || '';
+      assert(contactsClsInit.includes('font-bold') && contactsClsInit.includes('bg-emerald-500/10'), 'BottomTabBar marks CONTACTS active initially');
+
+      // Verify pending badge visible on Activity Log tab
+      const pendingBadge = feedTab.locator('span.bg-amber-500').first();
+      const hasBadge = await pendingBadge.isVisible().catch(() => false);
+      assert(hasBadge && Number((await pendingBadge.innerText()).trim()) >= 1, `BottomTabBar displays pending badge count >= 1 (visible=${hasBadge})`);
+
+      // Transition active tab: FEED -> ARCHIVE -> ACCOUNT_SECURITY
+      await feedTab.click();
+      await page.waitForTimeout(250);
+      assert(((await feedTab.getAttribute('class')) || '').includes('bg-emerald-500/10'), 'BottomTabBar activates FEED tab on tap');
+      await archiveTab.click();
+      await page.waitForTimeout(250);
+      assert(((await archiveTab.getAttribute('class')) || '').includes('bg-emerald-500/10'), 'BottomTabBar activates ARCHIVE tab on tap');
+      await accountTab.click();
+      await page.waitForTimeout(250);
+      assert(((await accountTab.getAttribute('class')) || '').includes('bg-emerald-500/10'), 'BottomTabBar activates ACCOUNT_SECURITY tab on tap');
+
+      // Go back to FEED to exercise iOS PWA instructions
+      await feedTab.click();
       await page.waitForTimeout(300);
       const installBtn = page.locator('button:has-text("تثبيت"), button:has-text("Install")').first();
       await installBtn.waitFor({ state: 'visible', timeout: 8000 });
@@ -27473,6 +27631,235 @@ async function __pw_auditGaps() {
         return { status: r.status, body: await r.json() };
       });
       assert(interceptHit && resJson.status === 403 && resJson.body?.stepUpRequired === true, '403 stepUpRequired intercept executed and returned stepUpRequired=true');
+      await ctx.close();
+    }
+
+    // 9b. public/env-init.js selective WebSocket noise suppression (does NOT swallow real runtime errors)
+    console.log(boldGreenText('\n▶ [9b] public/env-init.js Selective Suppression'));
+    {
+      const ctx = await browser.newContext({ viewport: { width: 1280, height: 900 }, locale: 'ar-SA', userAgent: DESKTOP_CHROME_UA });
+      await setupApiRoute(ctx);
+      const page = await ctx.newPage();
+      await page.goto(BASE_URL, { waitUntil: 'domcontentloaded' });
+      const envInitResult = await page.evaluate(() => {
+        const wsRet = typeof window.onerror === 'function' ? window.onerror('DummyWebSocket connection failed', '', 0, 0, new Error('DummyWebSocket')) : false;
+        const realRet = typeof window.onerror === 'function' ? window.onerror('RealRuntimeBoom', '', 1, 1, new Error('RealRuntimeBoom')) : false;
+
+        const wsErrEv = new ErrorEvent('error', { message: 'WebSocket connection refused', cancelable: true });
+        window.dispatchEvent(wsErrEv);
+        const realErrEv = new ErrorEvent('error', { message: 'RealRuntimeBoom', cancelable: true });
+        window.dispatchEvent(realErrEv);
+
+        const wsRejEv = new PromiseRejectionEvent('unhandledrejection', {
+          promise: Promise.resolve(),
+          reason: new Error('WebSocket closed unexpectedly'),
+          cancelable: true,
+        });
+        window.dispatchEvent(wsRejEv);
+        const realRejEv = new PromiseRejectionEvent('unhandledrejection', {
+          promise: Promise.resolve(),
+          reason: new Error('RealPromiseBoom'),
+          cancelable: true,
+        });
+        window.dispatchEvent(realRejEv);
+
+        return {
+          wsOnErrorSuppressed: wsRet === true,
+          realOnErrorNotSuppressed: realRet === false,
+          wsErrPrevented: wsErrEv.defaultPrevented,
+          realErrNotPrevented: !realErrEv.defaultPrevented,
+          wsRejPrevented: wsRejEv.defaultPrevented,
+          realRejNotPrevented: !realRejEv.defaultPrevented,
+        };
+      });
+      assert(envInitResult.wsOnErrorSuppressed && envInitResult.realOnErrorNotSuppressed, `env-init.js window.onerror suppresses WebSocket only (${JSON.stringify(envInitResult)})`);
+      assert(envInitResult.wsErrPrevented && envInitResult.realErrNotPrevented, 'env-init.js error listener suppresses WebSocket only');
+      assert(envInitResult.wsRejPrevented && envInitResult.realRejNotPrevented, 'env-init.js unhandledrejection listener suppresses WebSocket only');
+      await ctx.close();
+    }
+
+    // 9c. Conditional TOTP fields inside AccountSecurityView.tsx (Change Password & Delete Account) when 2FA is enabled
+    console.log(boldGreenText('\n▶ [9c] AccountSecurityView Conditional 2FA TOTP Fields (Change Password & Delete Account)'));
+    {
+      const uSec2fa = await registerVerifyAndLogin(`pw2s_${uidRun}`, `pw2s.${uidRun}@gmail.com`, TEST_PASSWORD, 'Sec2FA User', `pw_2s_${uidRun}`);
+      const secSetup = await apiReq('/api/auth/2fa/setup', 'POST', { userId: uSec2fa.user.id, password: TEST_PASSWORD }, { token: uSec2fa.token });
+      const secEnable = await apiReq('/api/auth/2fa/enable', 'POST', { userId: uSec2fa.user.id, password: TEST_PASSWORD, totpCode: makeTotp(secSetup.body.secret, 0) }, { token: uSec2fa.token });
+      assert(secEnable.status === 200, 'Enabled 2FA for AccountSecurityView conditional TOTP test');
+      uSec2fa.user.twoFactorEnabled = true;
+
+      const ctx = await createAuthContext(browser, uSec2fa);
+      const page = await ctx.newPage();
+      await page.goto(BASE_URL, { waitUntil: 'networkidle' });
+      await waitForDashboard(page);
+      await page.locator('aside').getByText(/الحساب|الأمان|Account|Security/).first().click();
+      await page.waitForTimeout(400);
+
+      // Change Password 2FA TOTP field visibility & submit flow
+      await page.getByRole('button', { name: /تغيير كلمة المرور|Change Password/i }).first().click();
+      const pwTotpInput = page.locator('input[inputmode="numeric"][maxlength="6"][placeholder="123456"]').first();
+      await pwTotpInput.waitFor({ state: 'visible', timeout: 8000 });
+      assert(await pwTotpInput.isVisible(), 'AccountSecurityView shows 6-digit TOTP field in Change Password form when 2FA enabled');
+
+      const newSecPw = `Sec2fa!${uidRun}#88`;
+      const pwForm = page.locator('form').filter({ has: pwTotpInput }).first();
+      const pwFields = pwForm.locator('input[type="password"]');
+      await pwFields.nth(0).fill(TEST_PASSWORD);
+      await pwFields.nth(1).fill(newSecPw);
+      await pwFields.nth(2).fill(newSecPw);
+      await pwTotpInput.fill('123'); // < 6 digits
+      const solvePwBot = async () => {
+        const shieldBox = pwForm.locator('div', { hasText: /أنا لست روبوتًا|I am not a robot/i }).filter({ hasText: /FairShare Shield/i }).first();
+        await shieldBox.waitFor({ state: 'visible', timeout: 8000 });
+        const sBox = await shieldBox.boundingBox();
+        if (sBox) await page.mouse.move(sBox.x + sBox.width / 2, sBox.y + sBox.height / 2);
+        const chRespP = page.waitForResponse((r) => r.url().includes('/api/auth/bot-challenge') && r.status() === 200, { timeout: 8000 });
+        await shieldBox.getByText(/أنا لست روبوتًا|I am not a robot/i).first().click();
+        const chData = await (await chRespP).json();
+        await page.waitForTimeout(800);
+        const chAnsData = await apiReq(`/api/test/bot-challenge-answer?challengeId=${encodeURIComponent(chData.challengeId)}`, 'GET');
+        const chAnsInput = pwForm.locator('input[placeholder*="الناتج"], input[placeholder*="result" i]').first();
+        await chAnsInput.fill(String(chAnsData.body.answer));
+        await chAnsInput.locator('xpath=following-sibling::button[1]').click();
+        await pwForm.getByText(/تم التحقق البشري بنجاح|Human verification/i).first().waitFor({ state: 'visible', timeout: 8000 });
+      };
+      await solvePwBot();
+      const pwSubmitBtn = pwForm.locator('button[type="submit"]').first();
+      if (!(await pwSubmitBtn.isDisabled().catch(() => false))) {
+        await pwSubmitBtn.click();
+        await page.getByText(/رمز التحقق الثنائي|2FA|Two-Factor|غير صحيح|6 أرقام|6-digit/i).first().waitFor({ state: 'visible', timeout: 8000 });
+        assert(true, 'AccountSecurityView Change Password rejected < 6-digit TOTP with visible error');
+        if (await pwSubmitBtn.isDisabled().catch(() => false)) {
+          await solvePwBot();
+        }
+      } else {
+        assert(true, 'AccountSecurityView Change Password submit button disabled when TOTP < 6 digits');
+      }
+
+      // Update with valid 6-digit TOTP -> succeeds
+      await pwTotpInput.fill(makeTotp(secSetup.body.secret, 1));
+      await pwSubmitBtn.click();
+      await page.getByText(/تم تحديث كلمة المرور|Password updated|تم تغيير كلمة المرور/i).first().waitFor({ state: 'visible', timeout: 10000 });
+      assert(true, 'AccountSecurityView Change Password succeeded with valid 6-digit TOTP');
+
+      // Delete Account modal conditional 2FA TOTP field & disabled button when < 6 digits
+      const delIconBtn = page.locator('button[title="حذف الحساب"], button[title="Delete Account"]').first();
+      await delIconBtn.waitFor({ state: 'visible', timeout: 8000 });
+      await delIconBtn.click();
+      const delTotpInput = page.locator('input[placeholder*="رمز التحقق الثنائي"], input[placeholder*="6-digit 2FA" i]').first();
+      await delTotpInput.waitFor({ state: 'visible', timeout: 10000 });
+      assert(await delTotpInput.isVisible(), 'Delete Account modal shows 6-digit TOTP field when 2FA enabled');
+      const delPwdInput = page.locator('input[placeholder*="أدخل كلمة المرور للتأكيد"], input[placeholder*="Enter password to confirm" i]').first();
+      await delPwdInput.fill(newSecPw);
+      await page.getByRole('button', { name: /إرسال رمز التحقق|Send Code/i }).first().click();
+      await page.waitForTimeout(600);
+      const delOtpGet = await apiReq(`/api/test/get-otp?email=${encodeURIComponent(uSec2fa.user.email)}`, 'GET');
+      assert(delOtpGet.status === 200 && Boolean(delOtpGet.body?.otp), 'Fetched delete-account OTP for 2FA modal check');
+      const delOtpInput = page.locator('input[placeholder*="أدخل رمز التحقق المكون من 6 أرقام"], input[placeholder*="6-digit verification code" i]').first();
+      await delOtpInput.fill(String(delOtpGet.body.otp));
+      await delTotpInput.fill('12345'); // 5 digits -> confirm button MUST stay disabled
+      const confirmDelBtn = page.locator('div.fixed button', { hasText: /حذف الحساب نهائياً|Delete Permanently/i }).last();
+      await confirmDelBtn.waitFor({ state: 'visible', timeout: 5000 });
+      assert(await confirmDelBtn.isDisabled(), 'Delete Account confirm button is strictly disabled when 2FA TOTP < 6 digits');
+      await delTotpInput.fill(makeTotp(secSetup.body.secret, 2));
+      assert(!(await confirmDelBtn.isDisabled()), 'Delete Account confirm button enables once valid 6-digit TOTP is entered');
+      await ctx.close();
+    }
+
+    // 9d. DebtExtensionModal shortening on bilateral request tx ALWAYS requires counterparty approval (even for creditor)
+    console.log(boldGreenText('\n▶ [9d] DebtExtensionModal Shortening Always Requests Approval (Even for Creditor)'));
+    {
+      const extCred = await registerVerifyAndLogin(`pwec_${uidRun}`, `pwec.${uidRun}@gmail.com`, TEST_PASSWORD, 'Ext Cred', `pw_ec_${uidRun}`);
+      const extDebt = await registerVerifyAndLogin(`pwed_${uidRun}`, `pwed.${uidRun}@gmail.com`, TEST_PASSWORD, 'Ext Debt', `pw_ed_${uidRun}`);
+      const fr1 = await apiReq('/api/friends/request', 'POST', { senderUsername: extCred.user.username, targetUsername: extDebt.user.username }, { token: extCred.token, bypassCooldown: true });
+      assert(fr1.status === 200, 'Sent friend req for DebtExtensionModal shortening check');
+      const fr2 = await apiReq('/api/friends/request', 'POST', { senderUsername: extDebt.user.username, targetUsername: extCred.user.username }, { token: extDebt.token, bypassCooldown: true });
+      assert(fr2.status === 200 && fr2.body?.autoAccepted === true, 'Accepted friendship for DebtExtensionModal shortening check');
+      await apiReq('/api/test/seed-wallet-cash', 'POST', { userId: extCred.user.id, walletCash: 2000, currency: 'USD' }, { token: extCred.token });
+      await apiReq('/api/test/seed-wallet-cash', 'POST', { userId: extDebt.user.id, walletCash: 2000, currency: 'USD' }, { token: extDebt.token });
+
+      const due10d = new Date(Date.now() + 10 * 86400_000).toISOString();
+      const shortDue3d = new Date(Date.now() + 3 * 86400_000);
+      const shortDueLocal = new Date(shortDue3d.getTime() - shortDue3d.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
+      const shortTxId = `tx_pw_short_${uidRun}`;
+      const crSh = await apiReq('/api/transactions/create-online', 'POST', {
+        senderUsername: extCred.user.username,
+        targetUsername: extDebt.user.username,
+        transaction: {
+          id: shortTxId,
+          signedAmount: 100,
+          originalAmount: 100,
+          originalCurrency: 'USD',
+          flowType: 'INCOME',
+          isRequestCashflow: true,
+          dueDate: due10d,
+          mode: 'ONLINE',
+          status: 'PENDING_APPROVAL',
+        },
+      }, { token: extCred.token, bypassCooldown: true });
+      assert(crSh.status === 200 || crSh.status === 201, `Created dated bilateral request tx for shortening check (${crSh.status})`);
+      const acSh = await apiReq('/api/transactions/respond-online', 'POST', {
+        transactionId: shortTxId, actionType: 'ACCEPT', senderUsername: extCred.user.username, responderUsername: extDebt.user.username,
+      }, { token: extDebt.token, bypassCooldown: true });
+      assert(acSh.status === 200, `Accepted dated bilateral request tx (${acSh.status})`);
+
+      const ctx = await createAuthContext(browser, extCred);
+      const page = await ctx.newPage();
+      await page.goto(BASE_URL, { waitUntil: 'networkidle' });
+      await waitForDashboard(page);
+      await page.locator('aside').getByText(/سجل المعاملات|Transactions/).first().click();
+      await page.waitForTimeout(600);
+      const extBtn = page.locator('button:has-text("تمديد المهلة"), button:has-text("Extend Deadline")').first();
+      await extBtn.waitFor({ state: 'visible', timeout: 10000 });
+      await extBtn.click();
+      const dtInput = page.locator('input[type="datetime-local"]').first();
+      await dtInput.waitFor({ state: 'visible', timeout: 8000 });
+      await dtInput.fill(shortDueLocal);
+      await page.waitForTimeout(250);
+      await page.getByText(/تقصير مهلة معاملة الطلب يتطلب إرسال طلب وموافقة الطرف الآخر|Shortening a request transaction deadline requires counterparty approval/i).first().waitFor({ state: 'visible', timeout: 5000 });
+      const shortSubmitBtn = page.locator('form button[type="submit"]').filter({ hasText: /طلب تقصير المهلة|Request Deadline Shortening/i }).first();
+      await shortSubmitBtn.waitFor({ state: 'visible', timeout: 5000 });
+      const extApiPromise = page.waitForResponse((r) => r.url().includes('/api/transactions/extend-debt') && r.status() === 200, { timeout: 10000 });
+      await shortSubmitBtn.click();
+      const extApiJson = await (await extApiPromise).json();
+      assert(extApiJson?.success === true && (extApiJson?.pendingExtension || /طلب|pending/i.test(String(extApiJson?.message || ''))), 'Creditor shortening sent as pending approval request instead of mutating dueDate directly');
+      await ctx.close();
+    }
+
+    // 9e. Offline -> Online recovery & automatic background sync without manual reload
+    console.log(boldGreenText('\n▶ [9e] Offline -> Online Recovery & Automatic Sync Without Reload'));
+    {
+      const offNote = `AutoSync_${uidRun}`;
+      const ctx = await createAuthContext(browser, authUser);
+      const page = await ctx.newPage();
+      await page.goto(BASE_URL, { waitUntil: 'networkidle' });
+      await waitForDashboard(page);
+      await ctx.setOffline(true);
+      await page.waitForTimeout(300);
+
+      // Record a direct local transaction while offline
+      await page.locator('aside').getByRole('button', { name: /إضافة معاملة|Add Transaction/ }).first().click();
+      const qForm = page.locator('form').last();
+      await qForm.getByRole('button', { name: /دين شخصي مباشر|Direct Personal/ }).first().click();
+      const nameInp = qForm.locator('input[placeholder*="اختر أو اكتب"], input[placeholder*="Select or enter" i]').first();
+      await nameInp.fill(`OffSync_${uidRun}`);
+      await qForm.getByPlaceholder('0.00').fill('19');
+      await qForm.locator('input[placeholder*="حساب العشاء"], input[placeholder*="Dinner" i]').first().fill(offNote);
+      await qForm.locator('button[type="submit"]').first().click();
+      await page.waitForTimeout(600);
+
+      // Reconnect online WITHOUT manual reload -> wait for automatic sync to server
+      await ctx.setOffline(false);
+      await page.evaluate(() => window.dispatchEvent(new Event('online')));
+      let syncedToServer = false;
+      for (let i = 0; i < 16; i++) {
+        await page.waitForTimeout(500);
+        const srvRest = await apiReq('/api/sync/restore', 'POST', { userId: authUser.user.id, mode: 'ONLINE' }, { token: authUser.token, bypassCooldown: true });
+        if ((srvRest.body?.transactions || []).some((t) => String(t.note || '').includes(offNote))) {
+          syncedToServer = true;
+          break;
+        }
+      }
+      assert(syncedToServer, 'Offline local transaction automatically synced to server after reconnecting without manual reload');
       await ctx.close();
     }
 
@@ -28187,18 +28574,24 @@ async function __pw_deepUiGaps() {
       await waitForDashboard(page);
       await page.locator('aside').getByText(/الحساب|الأمان|Account|Security/).first().click();
       await page.waitForTimeout(400);
+      // Explicitly open Change Password -> Via Email tab so the action button is guaranteed visible
+      const openPwBtn = page.getByRole('button', { name: /تغيير كلمة المرور|Change Password/i }).first();
+      await openPwBtn.waitFor({ state: 'visible', timeout: 8000 });
+      await openPwBtn.click();
+      const viaEmailTab = page.getByRole('button', { name: /عبر الإيميل|Via Email/i }).first();
+      await viaEmailTab.waitFor({ state: 'visible', timeout: 5000 });
+      await viaEmailTab.click();
+      const sendResetBtn = page.getByRole('button', { name: /إرسال رمز|Send (Verification )?Code/i }).first();
+      await sendResetBtn.waitFor({ state: 'visible', timeout: 5000 });
+
       await ctx.setOffline(true);
       await page.waitForTimeout(250);
-      // Try clicking sensitive security buttons while offline -> blocked cleanly
-      const secSaveBtn = page.getByRole('button', { name: /تغيير كلمة المرور|Change Password|إرسال رمز|Send Code|حذف الحساب|Delete Account/i }).first();
-      if (await secSaveBtn.isVisible().catch(() => false)) {
-        await secSaveBtn.click().catch(() => {});
-        await page.waitForTimeout(350);
-      }
+      await sendResetBtn.click();
+      await page.waitForTimeout(350);
       const offBody = await page.locator('body').innerText();
       assert(
-        /لا يوجد اتصال|غير متصل|الإنترنت|offline|internet|connection/i.test(offBody) || (await secSaveBtn.isDisabled().catch(() => false)),
-        'AccountSecurityView blocks or warns on sensitive actions while offline'
+        /لا يوجد اتصال|غير متصل|الإنترنت|offline|internet|connection/i.test(offBody),
+        'AccountSecurityView explicitly blocks and warns on Send Code action while offline'
       );
       await ctx.setOffline(false);
       await ctx.close();
