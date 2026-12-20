@@ -25104,6 +25104,8 @@ async function deleteActiveAccountViaUI(page, accountUser, password) {
   await page.locator('button[title="حذف الحساب"]').first().click();
   const preflightResp = await preflightPromise;
   assert(preflightResp.status() === 200, `Delete account preflight succeeded`);
+  const preflightBody = await preflightResp.json().catch(() => ({}));
+  const needsEmailOtp = Boolean(preflightBody?.hasVerifiedEmail);
 
   await page.getByRole('heading', { name: 'الحذف النهائي للحساب' }).waitFor({ state: 'visible', timeout: 10000 });
   await page.getByText('✓ الحساب مصفّى بالكامل').waitFor({ state: 'visible', timeout: 10000 });
@@ -25111,17 +25113,24 @@ async function deleteActiveAccountViaUI(page, accountUser, password) {
   await page.getByPlaceholder('أدخل كلمة المرور للتأكيد').fill(password);
 
   const sendOtpBtn = page.getByRole('button', { name: /إرسال رمز التحقق/ }).first();
-  await sendOtpBtn.waitFor({ state: 'visible', timeout: 10000 });
-  const otpReqPromise = page.waitForResponse(
-    (r) => r.url().includes('/api/auth/delete-account/request-otp'),
-    { timeout: 15000 }
-  );
-  await sendOtpBtn.click();
-  const otpReqResp = await otpReqPromise;
-  assert(otpReqResp.status() === 200, `Delete account OTP request succeeded`);
-  const delOtp = await getOtpFor(accountUser.email, accountUser.id);
-  assert(Boolean(delOtp), `Retrieved deletion OTP for ${accountUser.email}`);
-  await page.getByPlaceholder('أدخل رمز التحقق المكون من 6 أرقام').fill(String(delOtp));
+  if (needsEmailOtp) {
+    await sendOtpBtn.waitFor({ state: 'visible', timeout: 10000 });
+    const otpReqPromise = page.waitForResponse(
+      (r) => r.url().includes('/api/auth/delete-account/request-otp'),
+      { timeout: 15000 }
+    );
+    await sendOtpBtn.click();
+    const otpReqResp = await otpReqPromise;
+    assert(otpReqResp.status() === 200, `Delete account OTP request succeeded`);
+    const delOtp = await getOtpFor(accountUser.email, accountUser.id);
+    assert(Boolean(delOtp), `Retrieved deletion OTP for ${accountUser.email}`);
+    await page.getByPlaceholder('أدخل رمز التحقق المكون من 6 أرقام').fill(String(delOtp));
+  } else {
+    assert(
+      !(await sendOtpBtn.isVisible().catch(() => false)),
+      `Unverified account (@${accountUser.username}) does not show email OTP button during deletion`
+    );
+  }
 
   const delRespPromise = page.waitForResponse(
     (r) => r.url().includes('/api/auth/delete-account') && !r.url().includes('preflight') && !r.url().includes('request-otp'),
