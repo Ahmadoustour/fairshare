@@ -13418,9 +13418,8 @@ async function createDirectTxViaUI(page, spec, opts = {}) {
   if (spec.kind === 'EXPENSE' || spec.kind === 'INCOME') {
     await selectQuickInputType(form, spec.kind === 'INCOME' ? 'عوائد' : 'مصاريف');
     const directCfBtn = form.getByRole('button', { name: spec.kind === 'INCOME' ? /عائد شخصي مباشر/ : /مصروف شخصي مباشر/ });
-    if (await directCfBtn.isVisible().catch(() => false)) {
-      await directCfBtn.click();
-    }
+    await directCfBtn.waitFor({ state: 'visible', timeout: 5000 });
+    await directCfBtn.click();
     if (spec.contactName) {
       const cIn = form.getByPlaceholder('اختر أو اكتب اسم جهة الاتصال...');
       if (await cIn.isVisible().catch(() => false)) {
@@ -13431,9 +13430,8 @@ async function createDirectTxViaUI(page, spec, opts = {}) {
   } else {
     await selectQuickInputType(form, spec.flow === 'BORROW' ? 'دين عليك' : 'دين لك');
     const directDebtBtn = form.getByRole('button', { name: /دين شخصي مباشر/ });
-    if (await directDebtBtn.isVisible().catch(() => false)) {
-      await directDebtBtn.click();
-    }
+    await directDebtBtn.waitFor({ state: 'visible', timeout: 5000 });
+    await directDebtBtn.click();
     const cIn = form.getByPlaceholder('اختر أو اكتب اسم جهة الاتصال...');
     await cIn.fill(spec.contactName);
     await cIn.locator('xpath=following-sibling::button[1]').click();
@@ -13886,16 +13884,15 @@ async function runCompactFloatingPlaywrightSuite() {
           await ownPage.waitForTimeout(120);
         }
         const sBtn = card.getByRole('button', { name: 'تأكيد السداد' }).first();
-        if (await sBtn.isVisible().catch(() => false)) {
-          await sBtn.click();
-          const modal = ownPage.locator('div.fixed.inset-0').last();
-          if (sNote === d3Note) {
-            await modal.locator('select').first().selectOption('SAR');
-            await ownPage.waitForTimeout(120);
-          }
-          await triggerAndWaitApi(ownPage, '/api/transactions/settle-direct', () => modal.getByRole('button', { name: 'تأكيد السداد' }).click());
-          await ownPage.waitForTimeout(140);
+        await sBtn.waitFor({ state: 'visible', timeout: 5000 });
+        await sBtn.click();
+        const modal = ownPage.locator('div.fixed.inset-0').last();
+        if (sNote === d3Note) {
+          await modal.locator('select').first().selectOption('SAR');
+          await ownPage.waitForTimeout(120);
         }
+        await triggerAndWaitApi(ownPage, '/api/transactions/settle-direct', () => modal.getByRole('button', { name: 'تأكيد السداد' }).click());
+        await ownPage.waitForTimeout(140);
       }
       const postD3SettleSnap = await restoreLedger(owner);
       const d3SettledObj = (postD3SettleSnap.body?.transactions || []).find((t) => String(t.note || '').includes(d3Note));
@@ -27551,10 +27548,9 @@ async function __pw_auditGaps() {
       await patPage.waitForTimeout(250);
       await drawPatternOnElement(patPage, setupGrid, [0, 1, 2, 5]);
       const pwdConfirm = patPage.locator('input[type="password"]').first();
-      if (await pwdConfirm.isVisible().catch(() => false)) {
-        await pwdConfirm.fill(TEST_PASSWORD);
-        await patPage.locator('button[type="submit"], button:has-text("تأكيد"), button:has-text("Confirm")').first().click();
-      }
+      await pwdConfirm.waitFor({ state: 'visible', timeout: 5000 });
+      await pwdConfirm.fill(TEST_PASSWORD);
+      await patPage.locator('button[type="submit"], button:has-text("تأكيد"), button:has-text("Confirm")').first().click();
       await patPage.waitForTimeout(300);
       await patPage.evaluate(() => {
         Object.defineProperty(document, 'hidden', { value: true, configurable: true });
@@ -27629,11 +27625,9 @@ async function __pw_auditGaps() {
       await hmcPage.waitForTimeout(250);
       await drawPatternOnElement(hmcPage, hGrid, [0, 1, 2, 5]);
       const hPwd = hmcPage.locator('input[type="password"]').first();
-      await hPwd.waitFor({ state: 'visible', timeout: 5000 }).catch(() => {});
-      if (await hPwd.isVisible().catch(() => false)) {
-        await hPwd.fill(TEST_PASSWORD);
-        await hmcPage.locator('button[type="submit"], button:has-text("تأكيد"), button:has-text("Confirm")').first().click();
-      }
+      await hPwd.waitFor({ state: 'visible', timeout: 5000 });
+      await hPwd.fill(TEST_PASSWORD);
+      await hmcPage.locator('button[type="submit"], button:has-text("تأكيد"), button:has-text("Confirm")').first().click();
       await hmcPage.waitForTimeout(500);
       // Corrupt stored lock state hmacTag while keeping valid 64-hex format so IDB HMAC detects tampering
       await hmcPage.evaluate(() => {
@@ -27663,18 +27657,17 @@ async function __pw_auditGaps() {
 
       // 11e. 10 failed unlock attempts trigger forced reset / logout to AuthScreen
       const lGrid = hmcPage.locator('.touch-none').last();
-      if (await lGrid.isVisible().catch(() => false)) {
-        for (let attempt = 1; attempt <= 10; attempt++) {
-          await drawPatternOnElement(hmcPage, lGrid, [0, 3, 6, 7]);
-          await hmcPage.waitForTimeout(180);
-        }
-        await hmcPage.waitForTimeout(600);
-        const postTenTxt = await hmcPage.locator('body').innerText();
-        assert(
-          /تسجيل الدخول|Sign In|Log In|Login|ثانية|second|مقفل|locked|تجاوزت/i.test(postTenTxt),
-          '10 failed PatternLock attempts enforce lockout or forced reset/logout'
-        );
+      await lGrid.waitFor({ state: 'visible', timeout: 8000 });
+      for (let attempt = 1; attempt <= 10; attempt++) {
+        await drawPatternOnElement(hmcPage, lGrid, [0, 3, 6, 7]);
+        await hmcPage.waitForTimeout(180);
       }
+      await hmcPage.waitForTimeout(600);
+      const postTenTxt = await hmcPage.locator('body').innerText();
+      assert(
+        /تسجيل الدخول|Sign In|Log In|Login|ثانية|second|مقفل|locked|تجاوزت/i.test(postTenTxt),
+        '10 failed PatternLock attempts enforce lockout or forced reset/logout'
+      );
       await hmcCtx.close();
 
       // 11f. Unverified email UI warning banner & online action gate
@@ -27693,6 +27686,15 @@ async function __pw_auditGaps() {
       const unvBanner = unvPage.getByText(/الحساب غير موثق بعد|Account Not Verified Yet/i).first();
       await unvBanner.waitFor({ state: 'visible', timeout: 8000 });
       assert(await unvBanner.isVisible(), 'Unverified email warning banner is displayed prominently');
+      const unvVerifyBtn = unvPage.getByRole('button', { name: /توثيق الآن|Verify Now/i }).first();
+      await unvVerifyBtn.waitFor({ state: 'visible', timeout: 5000 });
+      await unvVerifyBtn.click();
+      await unvPage.waitForTimeout(400);
+      const unvGateText = await unvPage.locator('body').innerText();
+      assert(
+        /توثيق|Verify|البريد الإلكتروني|Email/i.test(unvGateText),
+        'Verify Now button navigates unverified user to email verification section'
+      );
       await unvCtx.close();
 
       // 11g. AccountSecurityView safe pre-delete JSON backup download strips sensitive secret fields
