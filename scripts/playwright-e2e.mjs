@@ -13449,10 +13449,12 @@ async function createDirectTxViaUI(page, spec, opts = {}) {
   await form.getByPlaceholder('0.00').fill(String(spec.amount));
   if (spec.ratePolicy === 'FLOATING_MARKET_RATE') {
     const fltBtn = form.getByRole('button', { name: /سعر الصرف وقت السداد الفعلي/ });
-    if (await fltBtn.isVisible().catch(() => false)) await fltBtn.click();
+    await fltBtn.waitFor({ state: 'visible', timeout: 5000 });
+    await fltBtn.click();
   } else if (spec.ratePolicy === 'FIXED_AT_CREATION') {
     const fixBtn = form.getByRole('button', { name: /تثبيت المقابل بسعر اليوم/ });
-    if (await fixBtn.isVisible().catch(() => false)) await fixBtn.click();
+    await fixBtn.waitFor({ state: 'visible', timeout: 5000 });
+    await fixBtn.click();
   }
   await form.getByPlaceholder(/حساب العشاء/).fill(spec.note);
   if (opts.offline) {
@@ -13491,10 +13493,12 @@ async function createBilateralTxViaUI(page, spec) {
   await form.getByPlaceholder('0.00').fill(String(spec.amount));
   if (spec.ratePolicy === 'FLOATING_MARKET_RATE') {
     const fltBtn = form.getByRole('button', { name: /سعر الصرف وقت السداد الفعلي/ });
-    if (await fltBtn.isVisible().catch(() => false)) await fltBtn.click();
+    await fltBtn.waitFor({ state: 'visible', timeout: 5000 });
+    await fltBtn.click();
   } else if (spec.ratePolicy === 'FIXED_AT_CREATION') {
     const fixBtn = form.getByRole('button', { name: /تثبيت المقابل بسعر اليوم/ });
-    if (await fixBtn.isVisible().catch(() => false)) await fixBtn.click();
+    await fixBtn.waitFor({ state: 'visible', timeout: 5000 });
+    await fixBtn.click();
   }
   await form.getByPlaceholder(/حساب العشاء/).fill(spec.note);
   await triggerAndWaitApi(page, '/api/transactions/create-online', () => form.locator('button[type="submit"]').click());
@@ -27638,46 +27642,59 @@ async function __pw_auditGaps() {
       await hPwd.fill(TEST_PASSWORD);
       await hmcPage.locator('button[type="submit"], button:has-text("تأكيد"), button:has-text("Confirm")').first().click();
       await hmcPage.waitForTimeout(500);
-      // Corrupt stored lock state hmacTag while keeping valid 64-hex format so IDB HMAC detects tampering
-      await hmcPage.evaluate(() => {
-        for (let i = 0; i < localStorage.length; i++) {
-          const k = localStorage.key(i);
-          if (!k || !k.toLowerCase().includes('lock')) continue;
-          try {
-            const parsed = JSON.parse(localStorage.getItem(k) || '{}');
-            if (parsed && typeof parsed === 'object' && ('failCount' in parsed || 'hmacTag' in parsed)) {
-              parsed.failCount = 0;
-              parsed.lockedUntil = 0;
-              parsed.hmacTag = '0'.repeat(64);
-              parsed.tag = 'tampered';
-              localStorage.setItem(k, JSON.stringify(parsed));
-            }
-          } catch {}
-        }
-      });
+      // Corrupt (or seed tampered) stored lock state hmacTag while keeping valid 64-hex format so IDB HMAC detects tampering
+      await hmcPage.evaluate((uid) => {
+        const key = `fairshare_lock_attempts_${uid || 'local'}`;
+        localStorage.setItem(key, JSON.stringify({
+          failCount: 0,
+          lockedUntil: 0,
+          hmacTag: '0'.repeat(64),
+          tag: 'tampered',
+        }));
+      }, authUser.user?.id || '');
       await hmcPage.reload({ waitUntil: 'networkidle' });
-      const lockPromptAfterTamper = hmcPage.getByText(/ارسم النمط لفتح حسابك|Draw your pattern|مقفل|Locked/i).first();
-      const tamperVisible = await lockPromptAfterTamper.waitFor({ state: 'visible', timeout: 6000 }).then(() => true).catch(() => false);
+      const lockPromptAfterTamper = hmcPage.getByText(/ارسم النمط لفتح حسابك|Draw pattern to unlock/i).first();
+      await lockPromptAfterTamper.waitFor({ state: 'visible', timeout: 6000 });
+      const tamperCountdown = hmcPage.getByText(/تم قفل المحاولات مؤقتاً|Attempts temporarily locked/i).first();
+      const countdownVisible = await tamperCountdown.waitFor({ state: 'visible', timeout: 6000 }).then(() => true).catch(() => false);
       const hmcBody = await hmcPage.locator('body').innerText();
       assert(
-        tamperVisible || /ثانية|second|مقفل|locked|ارسم النمط/i.test(hmcBody),
-        'SecurityLockScreen detects hmacTag tamper and enforces lockout / lock screen'
+        countdownVisible && /\d+\s*(?:ثانية|s\.)/i.test(hmcBody),
+        'SecurityLockScreen detects hmacTag tamper and enforces >=60s lockout countdown'
       );
+      await hmcCtx.close();
 
-      // 11e. 10 failed unlock attempts trigger forced reset / logout to AuthScreen
-      const lGrid = hmcPage.locator('.touch-none').last();
+      // 11e. 10 failed unlock attempts on a CLEAN (un-tampered, enabled) PatternLock trigger forced reset / logout to AuthScreen
+      const tenCtx = await createAuthContext(browser, authUser);
+      const tenPage = await tenCtx.newPage();
+      await tenPage.goto(BASE_URL, { waitUntil: 'networkidle' });
+      await waitForDashboard(tenPage);
+      await tenPage.locator('aside').getByText(/الحساب|الأمان|Account|Security/).first().click();
+      await tenPage.getByRole('button', { name: /نمط النقاط|Pattern/i }).first().click();
+      const tSetupGrid = tenPage.locator('.touch-none').last();
+      await tSetupGrid.waitFor({ state: 'visible', timeout: 8000 });
+      await drawPatternOnElement(tenPage, tSetupGrid, [0, 1, 2, 5]);
+      await tenPage.waitForTimeout(250);
+      await drawPatternOnElement(tenPage, tSetupGrid, [0, 1, 2, 5]);
+      const tPwd = tenPage.locator('input[type="password"]').first();
+      await tPwd.waitFor({ state: 'visible', timeout: 5000 });
+      await tPwd.fill(TEST_PASSWORD);
+      await tenPage.locator('button[type="submit"], button:has-text("تأكيد"), button:has-text("Confirm")').first().click();
+      await tenPage.waitForTimeout(500);
+      await tenPage.reload({ waitUntil: 'networkidle' });
+      const lGrid = tenPage.locator('.touch-none').last();
       await lGrid.waitFor({ state: 'visible', timeout: 8000 });
       for (let attempt = 1; attempt <= 10; attempt++) {
-        await drawPatternOnElement(hmcPage, lGrid, [0, 3, 6, 7]);
-        await hmcPage.waitForTimeout(180);
+        await drawPatternOnElement(tenPage, lGrid, [0, 3, 6, 7]);
+        await tenPage.waitForTimeout(180);
       }
-      await hmcPage.waitForTimeout(600);
-      const postTenTxt = await hmcPage.locator('body').innerText();
+      await tenPage.waitForTimeout(600);
+      const postTenTxt = await tenPage.locator('body').innerText();
       assert(
         /تسجيل الدخول|Sign In|Log In|Login|ثانية|second|مقفل|locked|تجاوزت/i.test(postTenTxt),
         '10 failed PatternLock attempts enforce lockout or forced reset/logout'
       );
-      await hmcCtx.close();
+      await tenCtx.close();
 
       // 11f. Unverified email UI warning banner & online action gate
       const unvCtx = await createAuthContext(browser, authUser);
