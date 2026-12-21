@@ -28756,6 +28756,439 @@ async function __pw_deepUiGaps() {
   }
 }
 
+async function __pw_exhaustiveUiGaps() {
+  function loadChromium() {
+    const candidates = [
+      'playwright',
+      'playwright-core',
+      '/usr/local/share/bun-global/node_modules/playwright',
+      '/usr/local/share/bun-global/node_modules/playwright-core',
+      '/root/.npm/_npx/e41f203b7505f1fb/node_modules/playwright',
+    ];
+    for (const candidate of candidates) {
+      try {
+        const mod = require(candidate);
+        if (mod?.chromium) return mod.chromium;
+      } catch {}
+    }
+    throw new Error('Could not locate playwright or playwright-core module');
+  }
+
+  const chromium = loadChromium();
+  let BASE_URL = (process.env.E2E_BASE_URL || 'http://localhost:3000').replace(/\/$/, '');
+  const BOT_SECRET = process.env.LIVE_TEST_BOT_SECRET || 'pw_exhaustive_ui_gaps_secret';
+  const CHROMIUM_EXECUTABLE = fs.existsSync('/ms-playwright/chromium_headless_shell-1247/chrome-headless-shell-linux64/chrome-headless-shell')
+    ? '/ms-playwright/chromium_headless_shell-1247/chrome-headless-shell-linux64/chrome-headless-shell'
+    : undefined;
+  const TEST_PASSWORD = 'Pass123!@#';
+  const DESKTOP_CHROME_UA =
+    'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
+
+  let passed = 0;
+  function assert(cond, msg) {
+    if (!cond) {
+      console.error(redText(`❌ [PW-EXHAUSTIVE FAIL]: ${msg}`));
+      throw new Error(`Playwright Exhaustive UI Gaps assertion failed: ${msg}`);
+    }
+    passed += 1;
+    console.log(greenText(`✅ [PW-EXHAUSTIVE PASS]: ${msg}`));
+  }
+
+  const uidRun = `${Date.now().toString(36).slice(-4)}${Math.random().toString(36).slice(2, 5)}`;
+  const createdUsers = [];
+  let spawnedChild = null;
+  let browser = null;
+  const network5xx = [];
+
+  async function getFreePort() {
+    return new Promise((resolve, reject) => {
+      const srv = net.createServer();
+      srv.unref();
+      srv.on('error', reject);
+      srv.listen(0, '127.0.0.1', () => {
+        const addr = srv.address();
+        const port = typeof addr === 'object' && addr ? addr.port : 3099;
+        srv.close(() => resolve(port));
+      });
+    });
+  }
+
+  async function ensureServer() {
+    if (process.env.E2E_FORCE_SPAWN_SERVER !== 'true') {
+      try {
+        const r = await fetch(`${BASE_URL}/api/health`);
+        if (r.ok) return;
+      } catch {}
+    }
+    const port = await getFreePort();
+    BASE_URL = `http://127.0.0.1:${port}`;
+    const tsxBin = fs.existsSync('./node_modules/.bin/tsx') ? './node_modules/.bin/tsx' : 'tsx';
+    spawnedChild = spawn(tsxBin, ['server.ts'], {
+      cwd: process.cwd(),
+      detached: true,
+      env: {
+        ...process.env,
+        PORT: String(port),
+        NODE_ENV: 'test',
+        ENABLE_TEST_ENDPOINTS: 'true',
+        MAIL_MODE: 'mock',
+        LIVE_TEST_BOT_SECRET: BOT_SECRET,
+      },
+      stdio: 'ignore',
+    });
+    const deadline = Date.now() + 20000;
+    while (Date.now() < deadline) {
+      try {
+        const r = await fetch(`${BASE_URL}/api/health`);
+        if (r.ok) return;
+      } catch {}
+      await new Promise((r) => setTimeout(r, 150));
+    }
+    throw new Error(`Timed out waiting for spawned server at ${BASE_URL}`);
+  }
+
+  async function apiReq(urlPath, method = 'GET', body = null, opts = {}) {
+    const headers = {
+      'x-live-test-secret': BOT_SECRET,
+      'User-Agent': 'FairShare-Live-Bot/1.0',
+      ...(body !== null ? { 'Content-Type': 'application/json' } : {}),
+      ...(opts.token ? { Authorization: `Bearer ${opts.token}` } : {}),
+      ...(opts.bypassCooldown ? { 'x-bypass-cooldown': 'true' } : {}),
+    };
+    const res = await fetch(`${BASE_URL}${urlPath}`, {
+      method,
+      headers,
+      body: body !== null ? JSON.stringify(body) : undefined,
+    });
+    let json = null;
+    try { json = await res.json(); } catch {}
+    return { status: res.status, body: json };
+  }
+
+  async function createVerifiedUser(tag, walletCash = 5000) {
+    const username = `pwex_${tag}_${uidRun}`.toLowerCase().slice(0, 22);
+    const email = `${username}@fairshare-test.org`;
+    createdUsers.push(username);
+    const reg = await apiReq('/api/auth/register-init', 'POST', { username, email, password: TEST_PASSWORD, name: `PWEX ${tag}` });
+    assert(reg.status === 201 && Boolean(reg.body?.token), `register-init ${username} (${reg.status})`);
+    const userId = reg.body?.user?.id || reg.body?.userId;
+    await apiReq('/api/auth/send-verify-email-otp', 'POST', { userId, email, username }, { token: reg.body.token, bypassCooldown: true });
+    const otpGet = await apiReq(`/api/test/get-otp?email=${encodeURIComponent(email)}`, 'GET');
+    await apiReq('/api/auth/confirm-verify-email-otp', 'POST', { userId, email, username, otp: otpGet.body?.otp }, { token: reg.body.token });
+    const login = await apiReq('/api/auth/login', 'POST', { identifier: username, password: TEST_PASSWORD, deviceId: `pwex_dev_${tag}_${uidRun}` }, { bypassCooldown: true });
+    assert(login.status === 200 && Boolean(login.body?.token), `login ${username} (${login.status})`);
+    await apiReq('/api/sync/backup', 'POST', { userId, username, contacts: [], transactions: [], walletCurrency: 'USD' }, { token: login.body.token, bypassCooldown: true });
+    await apiReq('/api/test/seed-wallet-cash', 'POST', { userId, walletCash, currency: 'USD' }, { token: login.body.token });
+    return { username, email, password: TEST_PASSWORD, userId, token: login.body.token };
+  }
+
+  function attach5xxMonitor(page) {
+    page.on('response', (resp) => {
+      if (resp.status() >= 500) {
+        network5xx.push(`${resp.status()} ${resp.url()}`);
+      }
+    });
+  }
+
+  try {
+    await ensureServer();
+    await apiReq('/api/test/set-rate', 'POST', { resetAll: true }).catch(() => {});
+    const uA = await createVerifiedUser('a', 5000);
+    const uB = await createVerifiedUser('b', 5000);
+
+    // Make B & A friends and have B create an unsettled debt owed by A + send reminder notification to A
+    const fr = await apiReq('/api/friends/send-request', 'POST', { senderUserId: uB.userId, senderUsername: uB.username, targetUsername: uA.username }, { token: uB.token, bypassCooldown: true });
+    await apiReq('/api/friends/respond', 'POST', { requestId: fr.body?.request?.id, action: 'ACCEPT', userId: uA.userId, username: uA.username }, { token: uA.token, bypassCooldown: true });
+    const debtId = `tx_pwex_debt_${uidRun}`;
+    await apiReq('/api/transactions/create-online', 'POST', {
+      senderUsername: uB.username,
+      targetUsername: uA.username,
+      transaction: { id: debtId, originalAmount: 100, signedAmount: -100, originalCurrency: 'USD', flowType: 'YOU_PAID_THEM', dueDate: new Date(Date.now() + 72 * 3600 * 1000).toISOString(), mode: 'ONLINE' },
+    }, { token: uB.token, bypassCooldown: true });
+    await apiReq('/api/transactions/respond-online', 'POST', { transactionId: debtId, actionType: 'ACCEPT', senderUsername: uB.username, responderUsername: uA.username }, { token: uA.token, bypassCooldown: true });
+    await apiReq('/api/transactions/send-debt-reminder', 'POST', { transactionId: debtId, senderUsername: uB.username, targetUsername: uA.username }, { token: uB.token, bypassCooldown: true });
+
+    browser = await chromium.launch({
+      headless: true,
+      executablePath: CHROMIUM_EXECUTABLE,
+      args: ['--no-sandbox', '--disable-dev-shm-usage'],
+    });
+
+    // Helper to genuinely solve FairShare Shield AntiBotChallenge on AuthScreen
+    async function solveExAntiBot(page) {
+      const shieldBox = page.locator('div', { hasText: /أنا لست روبوتًا|I am not a robot/i }).filter({ hasText: /FairShare Shield/i }).first();
+      await shieldBox.waitFor({ state: 'visible', timeout: 8000 });
+      const box = await shieldBox.boundingBox();
+      if (box) await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+      const chPromise = page.waitForResponse(
+        (res) => res.url().includes('/api/auth/bot-challenge') && res.request().method() === 'GET' && res.status() === 200,
+        { timeout: 8000 }
+      );
+      await shieldBox.getByText(/أنا لست روبوتًا|I am not a robot/i).first().click();
+      const chJson = await (await chPromise).json();
+      assert(Boolean(chJson?.challengeId), 'AntiBotChallenge returned challengeId');
+      const ansInput = page.locator('input[placeholder*="الناتج"], input[placeholder*="result" i]').first();
+      await ansInput.waitFor({ state: 'visible', timeout: 8000 });
+      await page.waitForTimeout(800);
+      const ansJson = await apiReq(`/api/test/bot-challenge-answer?challengeId=${encodeURIComponent(chJson.challengeId)}`, 'GET');
+      assert(ansJson.status === 200 && typeof ansJson.body?.answer === 'number', 'Fetched AntiBotChallenge answer');
+      if (box) await page.mouse.move(box.x + 24, box.y + 24);
+      await ansInput.fill(String(ansJson.body.answer));
+      await ansInput.locator('xpath=following-sibling::button[1]').click();
+      await page.getByText(/تم التحقق البشري بنجاح|Human verification passed/i).first().waitFor({ state: 'visible', timeout: 8000 });
+    }
+
+    // -------------------------------------------------------------------------
+    // 1. AuthScreen show/hide password toggle, Enter submit, duplicate username warning
+    // -------------------------------------------------------------------------
+    const authCtx = await browser.newContext({ viewport: { width: 1280, height: 800 }, userAgent: DESKTOP_CHROME_UA });
+    const authPage = await authCtx.newPage();
+    attach5xxMonitor(authPage);
+    await authPage.goto(`${BASE_URL}/`, { waitUntil: 'networkidle' });
+
+    // Show/hide password toggle on LOGIN
+    const loginPwdInput = authPage.locator('input[type="password"]').first();
+    await loginPwdInput.fill('SecretTest1!');
+    const toggleLoginBtn = authPage.locator('button[title="إظهار كلمة المرور"], button[title="Show password"]').first();
+    assert(await toggleLoginBtn.isVisible(), 'AuthScreen login show-password toggle is visible');
+    await toggleLoginBtn.click();
+    assert((await authPage.locator('input[type="text"][value="SecretTest1!"]').count()) >= 1, 'AuthScreen login password toggles to type="text"');
+    await authPage.locator('button[title="إخفاء كلمة المرور"], button[title="Hide password"]').first().click();
+
+    // Duplicate username warning on REGISTER (AuthScreen.tsx:956 uses "حساب جديد" / "New Account")
+    await authPage.getByRole('button', { name: /حساب جديد|New Account/i }).first().click();
+    const regPwdToggle = authPage.locator('button[title="إظهار كلمة المرور"], button[title="Show password"]').first();
+    assert(await regPwdToggle.isVisible(), 'AuthScreen register show-password toggle is visible');
+    await authPage.locator('input[placeholder*="محمد علي"], input[placeholder*="Mohammad Ali"]').first().fill('Dup Test User');
+    await authPage.locator('input[placeholder="user_2026"]').first().fill(uA.username);
+    await authPage.locator('input[type="email"]').first().fill(`dup_${uidRun}@fairshare-test.org`);
+    const regPwds = authPage.locator('input[type="password"]');
+    await regPwds.nth(0).fill(TEST_PASSWORD);
+    if ((await regPwds.count()) > 1) await regPwds.nth(1).fill(TEST_PASSWORD);
+    await solveExAntiBot(authPage);
+    // Allow 1000ms availability debounce + submit fallback so warning renders reliably
+    await authPage.waitForTimeout(1300);
+    const submitDupBtn = authPage.locator('button[type="submit"]').first();
+    if (await submitDupBtn.isEnabled().catch(() => false)) {
+      await submitDupBtn.click().catch(() => {});
+    }
+    const dupWarnLocator = authPage.getByText(/مستخدم بالفعل|مسجل مسبقاً|مسجل مسبقا|already taken|موجود بالفعل|already exists/i).first();
+    await dupWarnLocator.waitFor({ state: 'visible', timeout: 8000 });
+    assert(await dupWarnLocator.isVisible(), 'AuthScreen displays duplicate username warning on existing username');
+
+    // Login via Enter key submit (Item 9) — must solve AntiBotChallenge first
+    await authPage.getByRole('button', { name: /تسجيل الدخول|Sign In/i }).first().click();
+    const idIn = authPage.locator('input[type="text"], input[type="email"]').first();
+    await idIn.fill(uA.username);
+    const pIn = authPage.locator('input[type="password"]').first();
+    await pIn.fill(TEST_PASSWORD);
+    await solveExAntiBot(authPage);
+    await pIn.press('Enter');
+    const authBellReady = authPage.locator('button[aria-label="الإشعارات والتنبيهات"], button[aria-label="Notifications & Alerts"]').first();
+    await authBellReady.waitFor({ state: 'visible', timeout: 15000 });
+    assert(await authBellReady.isVisible(), 'Login form submits cleanly via Enter key');
+
+    // -------------------------------------------------------------------------
+    // 2. TabletNavBar on tablet viewport (820x1024) (Item 1)
+    // -------------------------------------------------------------------------
+    await authPage.setViewportSize({ width: 820, height: 1024 });
+    await authPage.waitForTimeout(300);
+    const tabletNav = authPage.locator('nav[aria-label="التنقل الرئيسي للتابلت"], nav[aria-label="Main tablet navigation"]');
+    assert(await tabletNav.isVisible(), 'TabletNavBar is visible on 820x1024 tablet viewport');
+
+    // -------------------------------------------------------------------------
+    // 3. ArchiveView empty states (Friends + Contacts) & search no-match (Item 5)
+    // -------------------------------------------------------------------------
+    await tabletNav.getByRole('button', { name: /الأرشيف|Archive/i }).first().click();
+    await authPage.waitForTimeout(400);
+    const archBody1 = await authPage.textContent('body');
+    assert(
+      /لا يوجد أصدقاء مؤرشفون|لا توجد جهات اتصال مؤرشفة|No archived (friends|contacts) right now/i.test(archBody1 || ''),
+      'ArchiveView shows clean empty state'
+    );
+    const archSearch = authPage.locator('input[type="text"]').first();
+    assert(await archSearch.isVisible(), 'ArchiveView search input is visible');
+    await archSearch.fill('ZZZ_NONEXISTENT_QUERY_999');
+    await authPage.waitForTimeout(250);
+    const archSearchBody = await authPage.textContent('body');
+    assert(
+      /لا توجد نتائج مطابقة|No matching archived/i.test(archSearchBody || ''),
+      'ArchiveView search shows no-match empty state'
+    );
+
+    // -------------------------------------------------------------------------
+    // 4. AddContactModal duplicate warning + dblclick submit guard (Items 10 & 12)
+    // -------------------------------------------------------------------------
+    await authPage.setViewportSize({ width: 1280, height: 800 });
+    await authPage.waitForTimeout(200);
+    // Desktop sidebar tab label is "الأشخاص والأرصدة" / "People & Balances" (BottomTabBar.tsx:360)
+    await authPage.getByRole('button', { name: /الأشخاص والأرصدة|People & Balances/i }).first().click();
+    await authPage.waitForTimeout(300);
+    // In ONLINE mode ContactCardList visible span is "جهة اتصال" / "Contact" which overrides title for ARIA name
+    const addContactBtn = authPage.locator('button[title="إضافة جهة اتصال"], button[title="Add Contact"]').first();
+    await addContactBtn.waitFor({ state: 'visible', timeout: 8000 });
+    assert(await addContactBtn.isVisible(), 'Add Contact button is visible');
+    await addContactBtn.click();
+    const nameInput = authPage.locator('input[placeholder*="أحمد"], input[placeholder*="John"]').first();
+    await nameInput.waitFor({ state: 'visible', timeout: 5000 });
+    await nameInput.fill(`DupPerson_${uidRun}`);
+    const subBtn = authPage.locator('button[type="submit"]').first();
+    await subBtn.dblclick();
+    await authPage.waitForTimeout(800);
+    const cRest = await apiReq('/api/sync/restore', 'POST', { userId: uA.userId, mode: 'ONLINE' }, { token: uA.token });
+    const dupName = `DupPerson_${uidRun}`;
+    const matchingContacts = (cRest.body?.contacts || []).filter((c) => c && String(c.name || '').trim() === dupName);
+    assert(matchingContacts.length === 1, `Rapid dblclick on AddContactModal submit creates exactly 1 contact (got ${matchingContacts.length})`);
+    // Try adding the exact same contact name again -> duplicate warning
+    await addContactBtn.click();
+    const dupNameInput = authPage.locator('input[placeholder*="أحمد"], input[placeholder*="John"]').first();
+    await dupNameInput.waitFor({ state: 'visible', timeout: 5000 });
+    await dupNameInput.fill(dupName);
+    await authPage.locator('button[type="submit"]').first().click();
+    const dupContactWarn = authPage.getByText(/موجود.*بالفعل|already exists/i).first();
+    await dupContactWarn.waitFor({ state: 'visible', timeout: 5000 });
+    assert(await dupContactWarn.isVisible(), 'AddContactModal shows duplicate contact warning');
+    // AddContactModal has no Escape handler — click its explicit Close button
+    const closeAddContactBtn = authPage.locator('div.fixed.inset-0').last().getByRole('button', { name: /^(إغلاق|Close)$/i }).first();
+    await closeAddContactBtn.click();
+    await dupNameInput.waitFor({ state: 'hidden', timeout: 5000 }).catch(() => {});
+
+    // -------------------------------------------------------------------------
+    // 5. NotificationCenterModal Clear All + Confirm Modal (Item 7)
+    // -------------------------------------------------------------------------
+    const bellBtn = authPage.locator('button[aria-label="الإشعارات والتنبيهات"], button[aria-label="Notifications & Alerts"]').first();
+    assert(await bellBtn.isVisible(), 'Notification bell button is visible');
+    await bellBtn.click();
+    const clearAllBtn = authPage.locator('button[title="مسح كل الإشعارات"], button[title="Clear all notifications"]').first();
+    await clearAllBtn.waitFor({ state: 'visible', timeout: 8000 });
+    assert(await clearAllBtn.isVisible(), 'NotificationCenterModal Clear All button is visible when notifications exist');
+    await clearAllBtn.click();
+    const confirmClearBtn = authPage.getByRole('button', { name: /نعم، مسح الكل|Yes, Clear All/i }).first();
+    await confirmClearBtn.waitFor({ state: 'visible', timeout: 5000 });
+    assert(await confirmClearBtn.isVisible(), 'NotificationCenterModal Clear All confirmation dialog appears');
+    await confirmClearBtn.click();
+    const emptyNotifMsg = authPage.getByText(/لا توجد إشعارات حالياً|No notifications right now/i).first();
+    await emptyNotifMsg.waitFor({ state: 'visible', timeout: 8000 });
+    assert(await emptyNotifMsg.isVisible(), 'NotificationCenterModal displays empty state after Clear All');
+    await authPage.keyboard.press('Escape').catch(() => {});
+    await authPage.waitForTimeout(250);
+
+    // -------------------------------------------------------------------------
+    // 6. AccountSecurityView: ACCOUNTS tab -> onOpenAddAccount + Delete Account blocker (Items 3 & 6)
+    // -------------------------------------------------------------------------
+    await authPage.getByRole('button', { name: /الحساب والأمان|Account & Security/i }).first().click();
+    await authPage.waitForTimeout(400);
+    const accountsSubTab = authPage.getByRole('button', { name: /الحسابات \(|Accounts \(/i }).first();
+    await accountsSubTab.waitFor({ state: 'visible', timeout: 5000 });
+    assert(await accountsSubTab.isVisible(), 'Accounts sub-tab is visible in AccountSecurityView');
+    await accountsSubTab.click();
+    await authPage.waitForTimeout(300);
+    // Open add-account AuthScreen from inside authenticated session
+    const addAccBtn = authPage.getByRole('button', { name: /تسجيل حساب جديد|Register New Account/i }).first();
+    await addAccBtn.waitFor({ state: 'visible', timeout: 5000 });
+    assert(await addAccBtn.isVisible(), 'Register New Account button is visible in Accounts tab');
+    await addAccBtn.click();
+    await authPage.waitForTimeout(300);
+    assert(await authPage.locator('input[type="password"]').first().isVisible(), 'onOpenAddAccount opens AuthScreen inside authenticated session');
+    const closeAuthBtn = authPage.locator('button[title="إغلاق"], button[title="Close"]').first();
+    assert(await closeAuthBtn.isVisible(), 'AuthScreen modal close button is visible');
+    await closeAuthBtn.click();
+    await authPage.waitForTimeout(300);
+    // Check Delete Account modal shows blocker when unsettled debt exists
+    const delAccBtn = authPage.locator('button[title="حذف الحساب"], button[title="Delete Account"]').first();
+    await delAccBtn.waitFor({ state: 'visible', timeout: 5000 });
+    assert(await delAccBtn.isVisible(), 'Delete Account icon button is visible in Accounts tab');
+    await delAccBtn.click();
+    const delBlockerText = authPage.getByText(/غير مسدد|unsettled|يتعذر حذف|لا يمكن حذف|cannot delete/i).first();
+    await delBlockerText.waitFor({ state: 'visible', timeout: 8000 });
+    assert(await delBlockerText.isVisible(), 'Delete Account modal shows active unsettled debt blocker');
+    const permBtn = authPage.getByRole('button', { name: /حذف الحساب نهائياً|Delete Permanently/i }).first();
+    assert((await permBtn.count()) > 0 && (await permBtn.isDisabled()), 'Delete Permanently button stays disabled when blocker exists');
+    // Delete Account modal has no Escape handler — click its explicit Close button
+    const closeDelModalBtn = authPage.locator('div.fixed.inset-0').last().getByRole('button', { name: /^(إغلاق|Close)$/i }).first();
+    await closeDelModalBtn.click();
+    await delBlockerText.waitFor({ state: 'hidden', timeout: 5000 }).catch(() => {});
+
+    // -------------------------------------------------------------------------
+    // 7. PatternLock setup & wrong-attempt mismatch feedback (Item 8)
+    // -------------------------------------------------------------------------
+    const secSubTab = authPage.getByRole('button', { name: /أمان وقفل الحساب|Account Security & Lock/i }).first();
+    await secSubTab.waitFor({ state: 'visible', timeout: 5000 });
+    assert(await secSubTab.isVisible(), 'Account Security & Lock sub-tab is visible');
+    await secSubTab.click();
+    await authPage.waitForTimeout(300);
+    const patBtn = authPage.getByRole('button', { name: /نمط النقاط|Dot Pattern/i }).first();
+    await patBtn.waitFor({ state: 'visible', timeout: 5000 });
+    assert(await patBtn.isVisible(), 'Dot Pattern button is visible in Security tab');
+    await patBtn.click();
+    await authPage.waitForTimeout(300);
+    const patContainer = authPage.locator('div.touch-none:has(filter#patternGlow)').last();
+    await patContainer.waitFor({ state: 'visible', timeout: 5000 });
+    const patBox = await patContainer.boundingBox();
+    assert(Boolean(patBox && patBox.width > 100 && patBox.height > 100), 'PatternLock grid bounding box is visible');
+    const dotAt = (idx) => {
+      const row = Math.floor(idx / 3);
+      const col = idx % 3;
+      const pad = patBox.width * 0.18;
+      const step = (patBox.width - 2 * pad) / 2;
+      return { x: patBox.x + pad + col * step, y: patBox.y + pad + row * step };
+    };
+    async function drawPattern(indices) {
+      const p0 = dotAt(indices[0]);
+      await authPage.mouse.move(p0.x, p0.y);
+      await authPage.mouse.down();
+      for (const idx of indices.slice(1)) {
+        const pt = dotAt(idx);
+        await authPage.mouse.move(pt.x, pt.y, { steps: 6 });
+      }
+      await authPage.mouse.up();
+      await authPage.waitForTimeout(300);
+    }
+    await drawPattern([0, 1, 2, 5]);
+    await drawPattern([0, 3, 6, 7]);
+    const patMismatchLoc = authPage.getByText(/النمط غير متطابق|Pattern does not match/i).first();
+    await patMismatchLoc.waitFor({ state: 'visible', timeout: 5000 });
+    assert(await patMismatchLoc.isVisible(), 'PatternLock shows mismatch error feedback on wrong confirmation pattern');
+
+    // -------------------------------------------------------------------------
+    // 8. sw.js offline reload check (Item 2)
+    // -------------------------------------------------------------------------
+    await authPage.waitForTimeout(500);
+    await authCtx.setOffline(true);
+    try {
+      await authPage.reload({ waitUntil: 'domcontentloaded', timeout: 10000 }).catch(() => {});
+      const offCheck = await authPage.evaluate(() => ({
+        href: window.location.href,
+        rootChildren: document.getElementById('root')?.children.length || 0,
+        bodyLen: (document.body?.innerText || '').trim().length,
+      })).catch(() => ({ href: 'chrome-error://', rootChildren: 0, bodyLen: 0 }));
+      assert(
+        !offCheck.href.startsWith('chrome-error://') && offCheck.rootChildren > 0 && offCheck.bodyLen > 0,
+        `Offline reload renders cached app shell instead of browser error page (${JSON.stringify(offCheck)})`
+      );
+    } finally {
+      await authCtx.setOffline(false);
+    }
+
+    // -------------------------------------------------------------------------
+    // 9. Global network 5xx === 0 check (Item 4)
+    // -------------------------------------------------------------------------
+    assert(network5xx.length === 0, `Zero HTTP 5xx responses across browser flow (${network5xx.join(', ')})`);
+
+    await authCtx.close();
+    console.log(boldGreenText(`\n🎉 [exhaustive-ui-gaps] PASSED ${passed} Playwright assertions!`));
+  } finally {
+    await browser?.close().catch(() => {});
+    await apiReq('/api/test/set-rate', 'POST', { resetAll: true }).catch(() => {});
+    if (createdUsers.length > 0) {
+      await apiReq('/api/test/reset', 'POST', { usernames: createdUsers }).catch(() => {});
+    }
+    if (spawnedChild && spawnedChild.pid) {
+      try { process.kill(-spawnedChild.pid, 'SIGTERM'); } catch {}
+    }
+  }
+}
+
 const PLAYWRIGHT_SUITES = [
   { id: 'e2e-browser', label: 'Core Chromium E2E (Sections 1-7)', run: __pw_e2eBrowser },
   { id: 'all-12-reload', label: 'All 12 Scenarios + Reload Persistence', run: __pw_all12Reload },
@@ -28768,6 +29201,7 @@ const PLAYWRIGHT_SUITES = [
   { id: 'coverage-gaps', label: 'Coverage Gaps & Browser Hardening E2E', run: __pw_coverageGaps },
   { id: 'audit-gaps', label: 'Audit Gaps & Remaining UI Flows E2E', run: __pw_auditGaps },
   { id: 'deep-ui-gaps', label: 'Deep UI & Browser Vault Gaps E2E', run: __pw_deepUiGaps },
+  { id: 'exhaustive-ui-gaps', label: 'Exhaustive UI Gaps (TabletNav, Archive, ClearAll, DupWarn, Enter/DblClick, Offline, 5xx)', run: __pw_exhaustiveUiGaps },
 ];
 
 export async function runAllPlaywrightSuites() {
@@ -28806,6 +29240,7 @@ export async function runAllPlaywrightSuites() {
         { label: 'Batch-5+ 15s Stability E2E', run: __pw_batch5, env: { E2E_FORCE_SPAWN_SERVER: 'true' } },
         { label: 'Account Delete & Re-Reg Notification Isolation E2E', run: __pw_accountDeleteRereg, env: { E2E_FORCE_SPAWN_SERVER: 'true' } },
         { label: 'Coverage Gaps & Browser Hardening E2E', run: __pw_coverageGaps, env: { E2E_FORCE_SPAWN_SERVER: 'true' } },
+        { label: 'Exhaustive UI Gaps E2E', run: __pw_exhaustiveUiGaps, env: { E2E_FORCE_SPAWN_SERVER: 'true' } },
       ];
     } else {
       throw new Error(`Unknown --part=${partArg}. Valid: 1..6`);
