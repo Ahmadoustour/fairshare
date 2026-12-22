@@ -7241,6 +7241,41 @@ interface ExpiredPrepaidRefundInfo {
   txSnapshot?: any;
 }
 
+function appendExpiredTxTombstonesToLedger(entry: ServerLedgerEntry, removedTransactions: any[]): void {
+  if (!entry || !Array.isArray(removedTransactions) || removedTransactions.length === 0) return;
+  const nextDeleted = new Set<string>(
+    Array.isArray(entry.deletedTransactionIds)
+      ? entry.deletedTransactionIds.map((id: any) => String(id || '').trim()).filter(Boolean)
+      : []
+  );
+  let added = false;
+  for (const tx of removedTransactions) {
+    if (!tx) continue;
+    const rawIds: string[] = [];
+    if (tx.id) rawIds.push(String(tx.id).trim());
+    const isSettleTx = isServerSettlementTx(tx);
+    const isOrigSeparateFromDebt = Boolean(
+      tx.originalTxId &&
+      (!tx.debtTransactionId || String(tx.originalTxId) !== String(tx.debtTransactionId))
+    );
+    if (tx.originalTxId && (!isSettleTx || isOrigSeparateFromDebt)) {
+      rawIds.push(String(tx.originalTxId).trim());
+    }
+    for (const rawId of rawIds) {
+      if (!rawId) continue;
+      for (const alias of expandServerTxAliases(rawId)) {
+        if (alias && !nextDeleted.has(alias)) {
+          nextDeleted.add(alias);
+          added = true;
+        }
+      }
+    }
+  }
+  if (added) {
+    entry.deletedTransactionIds = Array.from(nextDeleted);
+  }
+}
+
 function cleanExpiredPendingRequestsInLedgers(
   ledgers: Record<string, ServerLedgerEntry>,
   nowMs: number = Date.now()
@@ -7323,6 +7358,7 @@ function cleanExpiredPendingRequestsInLedgers(
         }
       }
       entry.transactions = res.transactions;
+      appendExpiredTxTombstonesToLedger(entry, res.removedTransactions);
       entry.updatedAt = nowIso;
       dirtyEntries[key] = entry;
       anyLedgerChanged = true;
@@ -7456,6 +7492,7 @@ async function pruneExpiredPendingRequestsDetailedForLedgers(
             const prunedS = pruneExpiredPendingRequestsInTransactionArrayServer(sEntry.transactions, nowMs, globalExpired);
             if (prunedS.changed) {
               sEntry.transactions = prunedS.transactions;
+              appendExpiredTxTombstonesToLedger(sEntry, prunedS.removedTransactions);
             }
           }
           extraDirty[sKey] = sEntry;
@@ -20027,6 +20064,10 @@ app.post(['/api/sync/backup', '/sync/backup', '/api/sync-ledgers', '/sync-ledger
       rawSanitizedTransactions,
       Date.now()
     ).transactions;
+
+    // Ensure any 7-day expired pending requests already stored on the server are pruned and tombstoned
+    // before reading serverExistingTxs/serverDeletedTxSet so stale client backups cannot resurrect them.
+    await pruneExpiredPendingRequestsForLedgers(ledgers);
 
     // Collect existing server transactions across all primary keys (including username-prefixed alias keys) of the SAME mode
     const primaryOwnerPrefixes = Array.from(new Set([userId, resolvedCallerUsername].filter(Boolean)));
