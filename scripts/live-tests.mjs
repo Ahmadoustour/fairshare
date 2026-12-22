@@ -24482,10 +24482,10 @@ async function __runSuite_auditHardeningDelta(argUrl) {
 
     // tri-currency-settle: debtorDirectSettleForbidden, invalidCurrency, exceedsDebt
     const tcDeb = await req('/api/transactions/tri-currency-settle', 'POST', {
-      debtTransactionId: txMain, payerUsername: uB.username, recipientUsername: uA.username,
+      debtTransactionId: txMain, payerUsername: uB.username,
       debtCurrency: 'USD', settlementCurrency: 'EUR', accountLedgerCurrency: 'USD', paymentAmountInB: 10,
     }, { botAuth: true, token: uB.token, bypassCooldown: true });
-    assert(tcDeb.status === 403 && tcDeb.body?.debtorDirectSettleForbidden === true, `tri-currency-settle blocks debtor with debtorDirectSettleForbidden (${tcDeb.status})`);
+    assert(tcDeb.status === 403 && tcDeb.body?.debtorDirectSettleForbidden === true, `tri-currency-settle blocks debtor with debtorDirectSettleForbidden (${tcDeb.status}: ${tcDeb.body?.error || ''})`);
     const tcBadCur = await req('/api/transactions/tri-currency-settle', 'POST', {
       debtTransactionId: txMain, payerUsername: uB.username, recipientUsername: uA.username,
       debtCurrency: 'USD', settlementCurrency: 'ZZZ', accountLedgerCurrency: 'USD', paymentAmountInB: 10,

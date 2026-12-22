@@ -29164,6 +29164,29 @@ async function __pw_exhaustiveUiGaps() {
     await secSubTab.click();
     await authPage.waitForTimeout(300);
     const patBtn = authPage.getByRole('button', { name: /نمط النقاط|Dot Pattern/i }).first();
+    if (!(await patBtn.isVisible().catch(() => false))) {
+      // AccountSecurityView only renders PIN/Pattern method buttons after App Lock is enabled via initial PIN setup
+      const lockRow = authPage.locator('div.flex.items-center.justify-between', { has: authPage.locator('h4', { hasText: /قفل التطبيق|App Lock/i }) }).first();
+      await lockRow.waitFor({ state: 'visible', timeout: 8000 });
+      await lockRow.locator('label').first().click();
+      await authPage.getByText(/أدخل رمز PIN الجديد|Enter New 4-Digit PIN/i).first().waitFor({ state: 'visible', timeout: 8000 });
+      for (const d of ['1', '3', '5', '7']) {
+        await authPage.locator('button', { hasText: new RegExp(`^${d}`) }).first().click();
+      }
+      await authPage.getByText(/أعد إدخال رمز PIN للتأكيد|Re-enter PIN to confirm/i).first().waitFor({ state: 'visible', timeout: 8000 });
+      const pinUpdP = authPage.waitForResponse((r) => r.url().includes('/api/auth/update-profile'), { timeout: 10000 }).catch(() => null);
+      for (const d of ['1', '3', '5', '7']) {
+        await authPage.locator('button', { hasText: new RegExp(`^${d}`) }).first().click();
+      }
+      const pinUpdRes = await pinUpdP;
+      if (pinUpdRes && pinUpdRes.status() !== 200) {
+        const pwInput = authPage.getByPlaceholder(/كلمة المرور الحالية|Current password/i).first();
+        await pwInput.waitFor({ state: 'visible', timeout: 6000 });
+        await pwInput.fill(TEST_PASSWORD);
+        await authPage.getByRole('button', { name: /^(تأكيد|Confirm)$/i }).first().click();
+      }
+      await authPage.getByText(/مفعل \(رمز PIN\)|Active \(PIN\)/i).first().waitFor({ state: 'visible', timeout: 8000 });
+    }
     await patBtn.waitFor({ state: 'visible', timeout: 5000 });
     assert(await patBtn.isVisible(), 'Dot Pattern button is visible in Security tab');
     await patBtn.click();
