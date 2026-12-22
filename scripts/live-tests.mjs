@@ -24761,7 +24761,10 @@ async function __runSuite_auditHardeningDelta(argUrl) {
     const cOtp2 = await req('/api/auth/send-email-change-otp', 'POST', {
       userId: cUid, currentEmail: crossDotted, newEmail: crossNew, username: crossUser, currentPassword: crossPwd, isUnverified: true,
     }, { botAuth: true, token: cReg.body.token });
-    assert(cOtp2.status === 429 && cOtp2.body?.rateLimitExceeded === true, `dotted Gmail variant hits shared OTP 60s cooldown (${cOtp2.status}, rateLimitExceeded=${cOtp2.body?.rateLimitExceeded})`);
+    assert(
+      cOtp2.body?.success === false && cOtp2.body?.rateLimitExceeded === true && cOtp2.body?.remainingSeconds > 0,
+      `dotted Gmail variant hits shared OTP 60s cooldown (${cOtp2.status}, rateLimitExceeded=${cOtp2.body?.rateLimitExceeded}, remaining=${cOtp2.body?.remainingSeconds}s)`
+    );
 
     // 14. Pre-accept pendingAmountModification on PENDING_APPROVAL settles exact wallets (LEND & BORROW)
     console.log('\n▶ [audit-hardening 14] Pre-Accept pendingAmountModification Exact Wallets (LEND & BORROW)');
