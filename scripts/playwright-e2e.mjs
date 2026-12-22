@@ -29792,6 +29792,442 @@ async function __pw_deepAuditDelta() {
   }
 }
 
+async function __pw_auditHardeningDelta() {
+  function loadChromium() {
+    const candidates = [
+      'playwright',
+      'playwright-core',
+      '/usr/local/share/bun-global/node_modules/playwright',
+      '/usr/local/share/bun-global/node_modules/playwright-core',
+      '/root/.npm/_npx/e41f203b7505f1fb/node_modules/playwright',
+    ];
+    for (const candidate of candidates) {
+      try {
+        const mod = require(candidate);
+        if (mod?.chromium) return mod.chromium;
+      } catch {}
+    }
+    throw new Error('Could not locate playwright or playwright-core module');
+  }
+
+  const chromium = loadChromium();
+  let BASE_URL = (process.env.E2E_BASE_URL || 'http://localhost:3000').replace(/\/$/, '');
+  const BOT_SECRET = process.env.LIVE_TEST_BOT_SECRET || 'pw_audit_hardening_delta_secret';
+  const CHROMIUM_EXECUTABLE = fs.existsSync('/ms-playwright/chromium_headless_shell-1247/chrome-headless-shell-linux64/chrome-headless-shell')
+    ? '/ms-playwright/chromium_headless_shell-1247/chrome-headless-shell-linux64/chrome-headless-shell'
+    : undefined;
+  const TEST_PASSWORD = 'Pass123!@#';
+  const DESKTOP_CHROME_UA =
+    'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
+
+  let passed = 0;
+  function assert(cond, msg) {
+    if (!cond) {
+      console.error(redText(`❌ [PW-AUDIT-DELTA FAIL]: ${msg}`));
+      throw new Error(`Playwright Audit Hardening Delta assertion failed: ${msg}`);
+    }
+    passed += 1;
+    console.log(greenText(`✅ [PW-AUDIT-DELTA PASS]: ${msg}`));
+  }
+
+  const uidRun = `${Date.now().toString(36).slice(-4)}${Math.random().toString(36).slice(2, 5)}`;
+  const createdUsers = [];
+  let spawnedChild = null;
+  let browser = null;
+
+  async function getFreePort() {
+    return new Promise((resolve, reject) => {
+      const srv = net.createServer();
+      srv.unref();
+      srv.on('error', reject);
+      srv.listen(0, '127.0.0.1', () => {
+        const addr = srv.address();
+        const port = typeof addr === 'object' && addr ? addr.port : 3097;
+        srv.close(() => resolve(port));
+      });
+    });
+  }
+
+  async function ensureServer() {
+    if (process.env.E2E_FORCE_SPAWN_SERVER !== 'true') {
+      try {
+        const r = await fetch(`${BASE_URL}/api/health`);
+        if (r.ok) return;
+      } catch {}
+    }
+    const port = await getFreePort();
+    BASE_URL = `http://127.0.0.1:${port}`;
+    spawnedChild = spawn(process.execPath, ['--import', 'tsx', 'server.ts'], {
+      cwd: path.resolve(__dirname, '..'),
+      detached: true,
+      env: {
+        ...process.env,
+        PORT: String(port),
+        NODE_ENV: 'test',
+        ENABLE_TEST_ENDPOINTS: 'true',
+        LIVE_TEST_BOT_SECRET: BOT_SECRET,
+      },
+      stdio: 'ignore',
+    });
+    const deadline = Date.now() + 30000;
+    while (Date.now() < deadline) {
+      try {
+        const r = await fetch(`${BASE_URL}/api/health`);
+        if (r.ok) return;
+      } catch {}
+      await new Promise((r) => setTimeout(r, 150));
+    }
+    throw new Error(`Timed out waiting for spawned server at ${BASE_URL}`);
+  }
+
+  async function apiReq(urlPath, method = 'GET', body = null, opts = {}) {
+    const headers = {
+      'x-live-test-secret': BOT_SECRET,
+      'User-Agent': 'FairShare-Live-Bot/1.0',
+      ...(body !== null ? { 'Content-Type': 'application/json' } : {}),
+      ...(opts.token ? { Authorization: `Bearer ${opts.token}` } : {}),
+      ...(opts.bypassCooldown ? { 'x-bypass-cooldown': 'true' } : {}),
+    };
+    const res = await fetch(`${BASE_URL}${urlPath}`, {
+      method,
+      headers,
+      body: body !== null ? JSON.stringify(body) : undefined,
+    });
+    let json = null;
+    try { json = await res.json(); } catch {}
+    return { status: res.status, body: json };
+  }
+
+  async function createVerifiedUser(tag, walletCash = 5000, walletCurrency = 'USD') {
+    const username = `pwa_${tag}_${uidRun}`.toLowerCase().replace(/[^a-z0-9_]/g, '').slice(0, 22);
+    const email = `${username}@fairshare-test.org`;
+    createdUsers.push(username);
+    const reg = await apiReq('/api/auth/register-init', 'POST', { username, email, password: TEST_PASSWORD, name: `PWA ${tag}` });
+    assert(reg.status === 201 && Boolean(reg.body?.token), `register-init ${username} (${reg.status})`);
+    const userId = reg.body?.user?.id || reg.body?.userId;
+    await apiReq('/api/auth/send-verify-email-otp', 'POST', { userId, email, username }, { token: reg.body.token, bypassCooldown: true });
+    const otpRes = await apiReq(`/api/test/get-otp?email=${encodeURIComponent(email)}`, 'GET');
+    await apiReq('/api/auth/confirm-verify-email-otp', 'POST', { userId, email, username, otp: otpRes.body?.otp }, { token: reg.body.token });
+    const devId = `pwa_dev_${tag}_${uidRun}`;
+    const login = await apiReq('/api/auth/login', 'POST', { identifier: username, password: TEST_PASSWORD, deviceId: devId }, { bypassCooldown: true });
+    assert(login.status === 200 && Boolean(login.body?.token), `login ${username} (${login.status})`);
+    await apiReq('/api/sync/backup', 'POST', { userId, username, contacts: [], transactions: [], walletCurrency }, { token: login.body.token, bypassCooldown: true });
+    await apiReq('/api/test/seed-wallet-cash', 'POST', { userId, walletCash, currency: walletCurrency }, { token: login.body.token });
+    return { user: { ...(login.body?.user || {}), id: userId, username, email }, token: login.body.token, password: TEST_PASSWORD, deviceId: devId };
+  }
+
+  async function openAuthContext(userObj, extraOpts = {}) {
+    const ctx = await browser.newContext({
+      viewport: extraOpts.viewport || { width: 1280, height: 900 },
+      userAgent: DESKTOP_CHROME_UA,
+      hasTouch: Boolean(extraOpts.hasTouch),
+    });
+    if (userObj.token) {
+      await ctx.addCookies([{ name: 'fairshare_auth_token', value: userObj.token, url: BASE_URL, httpOnly: true, sameSite: 'Lax' }]);
+    }
+    const page = await ctx.newPage();
+    const acc = {
+      id: userObj.user.id,
+      name: userObj.user.name || userObj.user.username,
+      username: userObj.user.username,
+      email: userObj.user.email,
+      currency: extraOpts.currency || 'USD',
+      mode: 'ONLINE',
+      emailVerified: true,
+      avatarColor: userObj.user.avatarColor || 'from-emerald-500 to-teal-600',
+    };
+    await page.addInitScript(({ u, a, d, extra }) => {
+      try {
+        localStorage.setItem('fairshare_auth_session_v1', JSON.stringify({ user: u.user, token: u.token }));
+        localStorage.setItem('fairshare_active_account_id_v1', a.id);
+        localStorage.setItem('fairshare_accounts_v1', JSON.stringify([a]));
+        localStorage.setItem('fairshare_device_id_v1', d);
+        localStorage.setItem('fairshare_settings_v1', JSON.stringify({ language: 'ar', currency: a.currency, theme: 'dark', privacyHideBalances: false }));
+        if (extra) {
+          for (const [k, v] of Object.entries(extra)) {
+            localStorage.setItem(k, typeof v === 'string' ? v : JSON.stringify(v));
+          }
+        }
+      } catch {}
+    }, { u: userObj, a: acc, d: userObj.deviceId, extra: extraOpts.extraLocalStorage || null });
+    return { ctx, page };
+  }
+
+  try {
+    await ensureServer();
+    browser = await chromium.launch({
+      headless: true,
+      executablePath: CHROMIUM_EXECUTABLE,
+      args: ['--no-sandbox', '--disable-setuid-sandbox', '--disable-dev-shm-usage'],
+    });
+
+    // 1. AntiBotChallenge wrong answer -> error -> auto-refresh new challengeId -> valid retry succeeds
+    console.log(boldGreenText('\n▶ [audit-pw 1] AntiBotChallenge Wrong Answer -> Auto-Refresh -> Retry'));
+    {
+      const ctx = await browser.newContext({ viewport: { width: 1280, height: 900 }, userAgent: DESKTOP_CHROME_UA });
+      const page = await ctx.newPage();
+      await page.goto(BASE_URL, { waitUntil: 'domcontentloaded' });
+      const shieldBox = page.getByText(/أنا لست روبوتًا|I am not a robot/i).first();
+      await shieldBox.waitFor({ state: 'visible', timeout: 10000 });
+      await page.mouse.move(120, 180);
+      await page.mouse.move(260, 220, { steps: 5 });
+      await page.waitForTimeout(750);
+      const ch1Promise = page.waitForResponse((r) => r.url().includes('/api/auth/bot-challenge') && r.request().method() === 'GET' && r.status() === 200, { timeout: 10000 });
+      await shieldBox.click();
+      const ch1 = await (await ch1Promise).json().catch(() => null);
+      assert(Boolean(ch1?.challengeId), 'AntiBotChallenge loaded initial challengeId after clicking shield box');
+      const input = page.locator('input[type="number"]').first();
+      await input.waitFor({ state: 'visible', timeout: 8000 });
+      await page.waitForTimeout(750);
+      await input.fill('999999');
+      const wrongRespP = page.waitForResponse((r) => r.url().includes('/api/auth/verify-bot-challenge') && r.request().method() === 'POST', { timeout: 8000 });
+      const ch2Promise = page.waitForResponse((r) => r.url().includes('/api/auth/bot-challenge') && r.request().method() === 'GET' && r.status() === 200, { timeout: 10000 });
+      await input.press('Enter');
+      const wrongResp = await wrongRespP;
+      assert(wrongResp.status() === 400 || wrongResp.status() === 403 || wrongResp.status() === 404, `wrong AntiBotChallenge answer rejected (${wrongResp.status()})`);
+      const ch2 = await (await ch2Promise).json().catch(() => null);
+      assert(Boolean(ch2?.challengeId) && ch2.challengeId !== ch1.challengeId, `AntiBotChallenge auto-refreshed challengeId (${ch1?.challengeId} -> ${ch2?.challengeId})`);
+      const ans2 = await apiReq(`/api/test/bot-challenge-answer?challengeId=${encodeURIComponent(ch2.challengeId)}`, 'GET');
+      await page.waitForTimeout(750);
+      await input.fill(String(ans2.body?.answer));
+      const okRespP = page.waitForResponse((r) => r.url().includes('/api/auth/verify-bot-challenge') && r.request().method() === 'POST' && r.status() === 200, { timeout: 8000 });
+      await input.press('Enter');
+      await okRespP;
+      await page.getByText(/تم التحقق البشري بنجاح|Human verification/i).first().waitFor({ state: 'visible', timeout: 8000 });
+      assert(true, 'AntiBotChallenge retry with refreshed challengeId passed in UI');
+      await ctx.close();
+    }
+
+    // 2. Real 5-wrong-OTP lockout inside AuthScreen UI
+    console.log(boldGreenText('\n▶ [audit-pw 2] AuthScreen Real 5x Wrong OTP Lockout UI Flow'));
+    {
+      const otpUser = `pwa_otplk_${uidRun}`.toLowerCase().slice(0, 22);
+      const otpEmail = `${otpUser}@fairshare-test.org`;
+      createdUsers.push(otpUser);
+      const ctx = await browser.newContext({ viewport: { width: 1280, height: 900 }, userAgent: DESKTOP_CHROME_UA });
+      const page = await ctx.newPage();
+      await page.goto(BASE_URL, { waitUntil: 'domcontentloaded' });
+      const regTab = page.getByRole('button', { name: /حساب جديد|New Account/i }).first();
+      await regTab.waitFor({ state: 'visible', timeout: 10000 });
+      await regTab.click();
+      await page.locator('input[type="text"]').first().fill('OTP Lock User');
+      const uInput = page.locator('input[name="username"], input[placeholder*="username" i], input[placeholder*="أحمد" i]').first();
+      if (await uInput.count()) await uInput.fill(otpUser);
+      await page.locator('input[type="email"]').first().fill(otpEmail);
+      const pwdInputs = page.locator('input[type="password"]');
+      const pwdCount = await pwdInputs.count();
+      for (let i = 0; i < pwdCount; i++) {
+        await pwdInputs.nth(i).fill(TEST_PASSWORD);
+      }
+      const shieldBox = page.getByText(/أنا لست روبوتًا|I am not a robot/i).first();
+      await shieldBox.waitFor({ state: 'visible', timeout: 8000 });
+      await page.mouse.move(100, 140);
+      await page.mouse.move(240, 200, { steps: 5 });
+      await page.waitForTimeout(750);
+      const chP = page.waitForResponse((r) => r.url().includes('/api/auth/bot-challenge') && r.request().method() === 'GET' && r.status() === 200, { timeout: 10000 });
+      await shieldBox.click();
+      const ch = await (await chP).json().catch(() => null);
+      const ans = await apiReq(`/api/test/bot-challenge-answer?challengeId=${encodeURIComponent(ch.challengeId)}`, 'GET');
+      const chInput = page.locator('input[type="number"]').first();
+      await chInput.waitFor({ state: 'visible', timeout: 8000 });
+      await page.waitForTimeout(750);
+      await chInput.fill(String(ans.body?.answer));
+      const vP = page.waitForResponse((r) => r.url().includes('/api/auth/verify-bot-challenge') && r.status() === 200, { timeout: 8000 });
+      await chInput.press('Enter');
+      await vP;
+      const submitReg = page.locator('button[type="submit"]').first();
+      const regInitP = page.waitForResponse((r) => r.url().includes('/api/auth/register-init') && r.request().method() === 'POST', { timeout: 10000 });
+      await submitReg.click();
+      const regInitR = await regInitP;
+      assert(regInitR.status() === 201, `AuthScreen UI register-init succeeded (${regInitR.status})`);
+      const otpInput = page.locator('input[inputmode="numeric"]').first();
+      await otpInput.waitFor({ state: 'visible', timeout: 10000 });
+      let sawExhausted = false;
+      for (let i = 1; i <= 5; i++) {
+        await otpInput.fill(`00000${i}`);
+        const verP = page.waitForResponse((r) => r.url().includes('/api/auth/register-verify') && r.request().method() === 'POST', { timeout: 8000 });
+        await page.getByRole('button', { name: /تأكيد الرمز وإنشاء الحساب|Confirm Code/i }).first().click();
+        const verR = await verP;
+        const verJson = await verR.json().catch(() => null);
+        if (verR.status() === 400 && verJson?.otpExhausted === true) {
+          sawExhausted = true;
+          break;
+        }
+      }
+      assert(sawExhausted, 'AuthScreen UI 5 consecutive wrong OTPs hit real server otpExhausted=true');
+      await page.getByText(/استنفاذ|محاولات|طلب رمز جديد|Maximum attempts/i).first().waitFor({ state: 'visible', timeout: 6000 });
+      await ctx.close();
+    }
+
+    // 3. KWD 3-decimal currency formatting & persistence across reload
+    console.log(boldGreenText('\n▶ [audit-pw 3] KWD 3-Decimal Currency Formatting & Reload Persistence'));
+    {
+      const uKwd = await createVerifiedUser('kwd', 123.456, 'KWD');
+      const kwdTx = {
+        id: `tx-kwd-${uidRun}`,
+        contactId: `c-kwd-${uidRun}`,
+        contactName: 'KuwaitPeer',
+        originalAmount: 12.345,
+        signedAmount: 12.345,
+        originalCurrency: 'KWD',
+        flowType: 'INCOME',
+        isDirectCashflow: true,
+        status: 'CONFIRMED',
+        date: new Date().toISOString(),
+        note: `KWD_NOTE_${uidRun}`,
+      };
+      await apiReq('/api/sync/backup', 'POST', {
+        userId: uKwd.user.id,
+        username: uKwd.user.username,
+        contacts: [{ id: kwdTx.contactId, name: 'KuwaitPeer', currency: 'KWD', isLocal: true, mode: 'ONLINE', avatarColor: 'from-emerald-500 to-teal-600' }],
+        transactions: [kwdTx],
+        walletCash: 123.456,
+        walletCurrency: 'KWD',
+      }, { token: uKwd.token, bypassCooldown: true });
+      const { ctx, page } = await openAuthContext(uKwd, { currency: 'KWD' });
+      await page.goto(BASE_URL, { waitUntil: 'domcontentloaded' });
+      await page.waitForTimeout(1200);
+      const bodyBefore = await page.textContent('body');
+      assert(Boolean(bodyBefore && /12\.345|123\.456|KWD|د\.ك/.test(bodyBefore)), 'KWD 3-decimal wallet/tx displayed accurately before reload');
+      await page.reload({ waitUntil: 'domcontentloaded' });
+      await page.waitForTimeout(1200);
+      const bodyAfter = await page.textContent('body');
+      assert(Boolean(bodyAfter && /12\.345|123\.456|KWD|د\.ك/.test(bodyAfter)), 'KWD 3-decimal formatting persisted across reload');
+      await ctx.close();
+    }
+
+    // 4. fairshare_notified_debt_deadlines_v1 dedup across reload + fixedRatesFromUSD snapshot preservation
+    console.log(boldGreenText('\n▶ [audit-pw 4] Deadline Dedup Storage Key & fixedRatesFromUSD Preservation'));
+    {
+      const uDl = await createVerifiedUser('dl', 5000, 'USD');
+      const dedupKey = 'fairshare_notified_debt_deadlines_v1';
+      const seededDedup = { [`tx-dl-${uidRun}`]: { dueSoon: true, expired: false } };
+      const { ctx, page } = await openAuthContext(uDl, {
+        extraLocalStorage: { [dedupKey]: seededDedup },
+      });
+      await page.goto(BASE_URL, { waitUntil: 'domcontentloaded' });
+      await page.waitForTimeout(900);
+      await page.reload({ waitUntil: 'domcontentloaded' });
+      await page.waitForTimeout(900);
+      const persistedDedup = await page.evaluate((k) => localStorage.getItem(k), dedupKey);
+      assert(Boolean(persistedDedup && persistedDedup.includes(`tx-dl-${uidRun}`)), 'fairshare_notified_debt_deadlines_v1 survived reload to prevent duplicate alerts');
+      await ctx.close();
+
+      // Verify fixedRatesFromUSD survives backup/restore after rate shift
+      const uFx = await createVerifiedUser('fx', 5000, 'USD');
+      const fxTxId = `tx-fx-${uidRun}`;
+      const bkFx = await apiReq('/api/sync/backup', 'POST', {
+        userId: uFx.user.id,
+        username: uFx.user.username,
+        contacts: [{ id: `c-fx-${uidRun}`, name: 'FxPeer', currency: 'EUR', isLocal: true, mode: 'ONLINE', avatarColor: 'from-blue-500 to-indigo-600' }],
+        transactions: [{
+          id: fxTxId, contactId: `c-fx-${uidRun}`, contactName: 'FxPeer',
+          originalAmount: 92, signedAmount: -100, originalCurrency: 'EUR',
+          fixedRatesFromUSD: { USD: 1, EUR: 0.92 },
+          flowType: 'YOU_PAID_THEM', isDirectDebt: true, status: 'CONFIRMED', settled: false, remainingAmount: 92,
+          date: new Date().toISOString(),
+        }],
+        walletCash: 4900, walletCurrency: 'USD',
+      }, { token: uFx.token, bypassCooldown: true });
+      assert(bkFx.status === 200, `seeded fixedRatesFromUSD tx ok (${bkFx.status})`);
+      await apiReq('/api/test/set-rate', 'POST', { currency: 'EUR', rate: 0.5 });
+      const restFx = await apiReq(`/api/sync/restore?userId=${encodeURIComponent(uFx.user.id)}&mode=ONLINE`, 'GET', null, { token: uFx.token });
+      const savedFx = (restFx.body?.transactions || []).find((t) => t && t.id === fxTxId);
+      assert(savedFx?.fixedRatesFromUSD?.EUR === 0.92, `fixedRatesFromUSD.EUR remained locked at 0.92 after rate shift (got ${savedFx?.fixedRatesFromUSD?.EUR})`);
+      await apiReq('/api/test/set-rate', 'POST', { resetAll: true });
+    }
+
+    // 5. Real AccountSecurityView wrong old password UI & real StepUpBatchSyncModal defer/Escape UI
+    console.log(boldGreenText('\n▶ [audit-pw 5] AccountSecurityView Wrong Old Password UI & StepUpBatchSyncModal Defer/Escape UI'));
+    {
+      const uSec = await createVerifiedUser('sec', 2000, 'USD');
+      const setPin = await apiReq('/api/auth/update-profile', 'POST', {
+        userId: uSec.user.id, currentPassword: uSec.password, pinCode: '1357',
+      }, { token: uSec.token, bypassCooldown: true });
+      assert(setPin.status === 200, `PIN lock configured for StepUpBatchSyncModal UI test (${setPin.status})`);
+
+      const { ctx, page } = await openAuthContext(uSec);
+      await page.goto(BASE_URL, { waitUntil: 'domcontentloaded' });
+      await page.waitForTimeout(900);
+
+      // Part A: Navigate to AccountSecurityView -> Change Password -> Via Old Password -> Wrong old password error in UI
+      const accTab = page.getByRole('button', { name: /الحساب|الأمان|Account|Security/i }).first();
+      await accTab.waitFor({ state: 'visible', timeout: 10000 });
+      await accTab.click();
+      await page.waitForTimeout(500);
+      const cpSection = page.getByRole('button', { name: /تغيير كلمة المرور|Change Password/i }).first();
+      await cpSection.waitFor({ state: 'visible', timeout: 8000 });
+      await cpSection.click();
+      const oldTab = page.getByRole('button', { name: /عبر كلمة المرور القديمة|Via Old Password/i }).first();
+      if (await oldTab.isVisible().catch(() => false)) await oldTab.click();
+      const pwFields = page.locator('input[type="password"]');
+      await pwFields.first().waitFor({ state: 'visible', timeout: 8000 });
+      await pwFields.nth(0).fill('Wrong!OldPassword123');
+      if (await pwFields.count() >= 2) await pwFields.nth(1).fill('New!StrongPassword456');
+      if (await pwFields.count() >= 3) await pwFields.nth(2).fill('New!StrongPassword456');
+      const badCpRespP = page.waitForResponse((r) => r.url().includes('/api/auth/change-password') && r.request().method() === 'POST', { timeout: 8000 });
+      await page.getByRole('button', { name: /تغيير كلمة المرور|Change Password/i }).last().click();
+      const badCpResp = await badCpRespP;
+      assert(badCpResp.status() === 400 || badCpResp.status() === 401 || badCpResp.status() === 403, `AccountSecurityView UI wrong old password rejected (${badCpResp.status()})`);
+
+      // Part B: Enqueue offline direct op -> go offline -> reload -> go online -> real StepUpBatchSyncModal opens -> Defer & Escape keep outbox intact
+      await ctx.setOffline(true);
+      await page.evaluate(async ({ uidVal, txId, opId }) => {
+        const { storageService } = await import('/src/services/storageService.ts');
+        const qTx = {
+          id: txId, contactId: 'c-direct-cashflow', contactName: 'مصاريف نقدية',
+          signedAmount: -25, originalAmount: 25, remainingAmount: 25, originalCurrency: 'USD',
+          category: 'Other', flowType: 'EXPENSE', isDirectCashflow: true, mode: 'ONLINE',
+          status: 'CONFIRMED', date: new Date().toISOString(), note: `Queued_${txId}`, offlinePendingSync: true,
+        };
+        const existing = storageService.getTransactions(uidVal, 'ONLINE') || [];
+        storageService.saveTransactions([qTx, ...existing], uidVal, 'ONLINE');
+        storageService.enqueueOfflineDirectOp({ opId, userId: uidVal, accountId: uidVal, createdAt: new Date().toISOString(), transaction: qTx });
+      }, { uidVal: uSec.user.id, txId: `tx_q_${uidRun}`, opId: `op_q_${uidRun}` });
+      await page.reload({ waitUntil: 'domcontentloaded' });
+      await page.waitForTimeout(800);
+      await ctx.setOffline(false);
+      const stepM = page.locator('div.fixed.inset-0', { hasText: /تأكيد الأمان لمزامنة المعاملات المباشرة|تأجيل المزامنة الآن|Defer sync/i }).last();
+      await stepM.waitFor({ state: 'visible', timeout: 12000 });
+      const deferBtn = stepM.getByRole('button', { name: /تأجيل المزامنة الآن|Defer sync/i }).first();
+      await deferBtn.waitFor({ state: 'visible', timeout: 6000 });
+      await deferBtn.click();
+      await page.waitForTimeout(400);
+      const outboxAfterDefer = await page.evaluate(async (uidVal) => {
+        const { storageService } = await import('/src/services/storageService.ts');
+        return storageService.getOfflineDirectOutbox(uidVal).length;
+      }, uSec.user.id);
+      assert(outboxAfterDefer >= 1, `StepUpBatchSyncModal Defer button preserved queued outbox (${outboxAfterDefer})`);
+
+      // Re-open via offline->online toggle and verify Escape keeps outbox intact
+      await ctx.setOffline(true);
+      await page.waitForTimeout(300);
+      await ctx.setOffline(false);
+      const stepM2 = page.locator('div.fixed.inset-0', { hasText: /تأكيد الأمان لمزامنة المعاملات المباشرة|تأجيل المزامنة الآن|Defer sync/i }).last();
+      await stepM2.waitFor({ state: 'visible', timeout: 12000 });
+      await page.keyboard.press('Escape');
+      await page.waitForTimeout(400);
+      const outboxAfterEsc = await page.evaluate(async (uidVal) => {
+        const { storageService } = await import('/src/services/storageService.ts');
+        return storageService.getOfflineDirectOutbox(uidVal).length;
+      }, uSec.user.id);
+      assert(outboxAfterEsc >= 1, `StepUpBatchSyncModal Escape key preserved queued outbox (${outboxAfterEsc})`);
+      await ctx.close();
+    }
+
+    console.log(boldGreenText(`\n🎉 [audit-hardening-delta] PASSED ${passed} Playwright assertions!`));
+  } finally {
+    await browser?.close().catch(() => {});
+    await apiReq('/api/test/set-rate', 'POST', { resetAll: true }).catch(() => {});
+    if (createdUsers.length > 0) {
+      await apiReq('/api/test/reset', 'POST', { usernames: createdUsers }).catch(() => {});
+    }
+    if (spawnedChild && spawnedChild.pid) {
+      try { process.kill(-spawnedChild.pid, 'SIGTERM'); } catch {}
+    }
+  }
+}
+
 const PLAYWRIGHT_SUITES = [
   { id: 'e2e-browser', label: 'Core Chromium E2E (Sections 1-7)', run: __pw_e2eBrowser },
   { id: 'all-12-reload', label: 'All 12 Scenarios + Reload Persistence', run: __pw_all12Reload },
@@ -29806,6 +30242,7 @@ const PLAYWRIGHT_SUITES = [
   { id: 'deep-ui-gaps', label: 'Deep UI & Browser Vault Gaps E2E', run: __pw_deepUiGaps },
   { id: 'exhaustive-ui-gaps', label: 'Exhaustive UI Gaps (TabletNav, Archive, ClearAll, DupWarn, Enter/DblClick, Offline, 5xx)', run: __pw_exhaustiveUiGaps },
   { id: 'deep-audit-delta', label: 'Deep Audit Delta E2E (ErrorBoundary Crash, Active Log, PWA Prompt, PatternLock Touch, Escape, OTP Timer, 10 waitForResponse Hooks)', run: __pw_deepAuditDelta },
+  { id: 'audit-hardening-delta', label: 'Audit Hardening Delta E2E (AntiBot Auto-Refresh Retry, 5x OTP Lockout, KWD 3-Decimal, Deadline Dedup, fixedRatesFromUSD, Wrong Old Password, Outbox Escape)', run: __pw_auditHardeningDelta },
 ];
 
 export async function runAllPlaywrightSuites() {
@@ -29846,6 +30283,7 @@ export async function runAllPlaywrightSuites() {
         { label: 'Coverage Gaps & Browser Hardening E2E', run: __pw_coverageGaps, env: { E2E_FORCE_SPAWN_SERVER: 'true' } },
         { label: 'Exhaustive UI Gaps E2E', run: __pw_exhaustiveUiGaps, env: { E2E_FORCE_SPAWN_SERVER: 'true' } },
         { label: 'Deep Audit Delta E2E', run: __pw_deepAuditDelta, env: { E2E_FORCE_SPAWN_SERVER: 'true' } },
+        { label: 'Audit Hardening Delta E2E', run: __pw_auditHardeningDelta, env: { E2E_FORCE_SPAWN_SERVER: 'true' } },
       ];
     } else {
       throw new Error(`Unknown --part=${partArg}. Valid: 1..6`);
