@@ -29228,9 +29228,27 @@ async function __pw_exhaustiveUiGaps() {
       const reg = await navigator.serviceWorker.ready;
       return Boolean(reg && reg.active && navigator.serviceWorker.controller);
     }, { timeout: 15000 }).catch(() => {});
+    const offlineErrors = [];
+    const onOfflinePageErr = (err) => offlineErrors.push(`pageerror:${err.message || err}`);
+    const onOfflineConsole = (msg) => {
+      if (msg.type() === 'error') offlineErrors.push(`console:${msg.text()}`);
+    };
+    const onOfflineReqFail = (req) => {
+      const u = req.url();
+      if (!u.includes('/api/') && !u.includes('fonts.g')) {
+        offlineErrors.push(`reqfail:${req.failure()?.errorText || 'err'}:${u}`);
+      }
+    };
+    authPage.on('pageerror', onOfflinePageErr);
+    authPage.on('console', onOfflineConsole);
+    authPage.on('requestfailed', onOfflineReqFail);
     await authCtx.setOffline(true);
     try {
       await authPage.reload({ waitUntil: 'domcontentloaded', timeout: 10000 }).catch(() => {});
+      await authPage.waitForFunction(() => {
+        const root = document.getElementById('root');
+        return Boolean(root && root.children.length > 0 && (document.body?.innerText || '').trim().length > 0);
+      }, { timeout: 10000 }).catch(() => {});
       const offCheck = await authPage.evaluate(() => ({
         href: window.location.href,
         rootChildren: document.getElementById('root')?.children.length || 0,
@@ -29238,9 +29256,12 @@ async function __pw_exhaustiveUiGaps() {
       })).catch(() => ({ href: 'chrome-error://', rootChildren: 0, bodyLen: 0 }));
       assert(
         !offCheck.href.startsWith('chrome-error://') && offCheck.rootChildren > 0 && offCheck.bodyLen > 0,
-        `Offline reload renders cached app shell instead of browser error page (${JSON.stringify(offCheck)})`
+        `Offline reload renders cached app shell instead of browser error page (${JSON.stringify(offCheck)}${offlineErrors.length ? `; errs=${offlineErrors.slice(0, 6).join(' | ')}` : ''})`
       );
     } finally {
+      authPage.off('pageerror', onOfflinePageErr);
+      authPage.off('console', onOfflineConsole);
+      authPage.off('requestfailed', onOfflineReqFail);
       await authCtx.setOffline(false);
     }
 
