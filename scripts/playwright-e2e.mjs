@@ -30029,20 +30029,27 @@ async function __pw_auditHardeningDelta() {
       email: userObj.user.email,
       currency: extraOpts.currency || 'USD',
       mode: 'ONLINE',
+      isCurrent: true,
+      createdAt: userObj.user.createdAt || new Date().toISOString(),
       emailVerified: true,
       avatarColor: userObj.user.avatarColor || 'from-emerald-500 to-teal-600',
     };
     await page.addInitScript(({ u, a, d, extra }) => {
       try {
         Object.defineProperty(navigator, 'webdriver', { get: () => false });
-        localStorage.setItem('fairshare_auth_session_v1', JSON.stringify({ user: u.user, token: u.token }));
-        localStorage.setItem('fairshare_active_account_id_v1', a.id);
-        localStorage.setItem('fairshare_accounts_v1', JSON.stringify([a]));
-        localStorage.setItem('fairshare_device_id_v1', d);
-        localStorage.setItem('fairshare_settings_v1', JSON.stringify({ language: 'ar', currency: a.currency, theme: 'dark', privacyHideBalances: false }));
-        if (extra) {
-          for (const [k, v] of Object.entries(extra)) {
-            localStorage.setItem(k, typeof v === 'string' ? v : JSON.stringify(v));
+        if (d) localStorage.setItem('fs_device_id', d);
+        if (!sessionStorage.getItem('__e2e_main_seeded')) {
+          sessionStorage.setItem('__e2e_main_seeded', '1');
+          localStorage.setItem('fairshare_auth_session_v1', JSON.stringify({ user: u.user, token: u.token }));
+          localStorage.setItem('fairshare_active_account_id_v1', a.id);
+          localStorage.setItem('fairshare_user_accounts_v1', JSON.stringify([a]));
+          localStorage.setItem('fairshare_active_tab_v1', 'CONTACTS');
+          localStorage.setItem('fairshare_contacts_view_tab_v3', 'FRIENDS');
+          localStorage.setItem('fairshare_clean_settings_v1', JSON.stringify({ language: 'ar', currency: a.currency, walletCurrency: a.currency, theme: 'dark' }));
+          if (extra) {
+            for (const [k, v] of Object.entries(extra)) {
+              localStorage.setItem(k, typeof v === 'string' ? v : JSON.stringify(v));
+            }
           }
         }
       } catch {}
@@ -30202,14 +30209,20 @@ async function __pw_auditHardeningDelta() {
         walletCurrency: 'KWD',
       }, { token: uKwd.token, bypassCooldown: true });
       const { ctx, page } = await openAuthContext(uKwd, { currency: 'KWD' });
+      const restoreBeforeP = page.waitForResponse((r) => r.url().includes('/api/sync/restore') && r.status() === 200, { timeout: 15000 }).catch(() => null);
       await page.goto(BASE_URL, { waitUntil: 'domcontentloaded' });
-      await page.waitForTimeout(1200);
+      await page.locator('select[aria-label="اختيار العملة"], select[aria-label="Select currency"]').first().waitFor({ state: 'visible', timeout: 15000 });
+      await restoreBeforeP;
+      await page.waitForTimeout(400);
       const bodyBefore = await page.textContent('body');
-      assert(Boolean(bodyBefore && /12\.345|123\.456|KWD|د\.ك/.test(bodyBefore)), 'KWD 3-decimal wallet/tx displayed accurately before reload');
+      assert(Boolean(bodyBefore && /12\.345|123\.456|KWD|د\.ك/.test(bodyBefore)), `KWD 3-decimal wallet/tx displayed accurately before reload (sample: ${(bodyBefore || '').slice(0, 120)})`);
+      const restoreAfterP = page.waitForResponse((r) => r.url().includes('/api/sync/restore') && r.status() === 200, { timeout: 15000 }).catch(() => null);
       await page.reload({ waitUntil: 'domcontentloaded' });
-      await page.waitForTimeout(1200);
+      await page.locator('select[aria-label="اختيار العملة"], select[aria-label="Select currency"]').first().waitFor({ state: 'visible', timeout: 15000 });
+      await restoreAfterP;
+      await page.waitForTimeout(400);
       const bodyAfter = await page.textContent('body');
-      assert(Boolean(bodyAfter && /12\.345|123\.456|KWD|د\.ك/.test(bodyAfter)), 'KWD 3-decimal formatting persisted across reload');
+      assert(Boolean(bodyAfter && /12\.345|123\.456|KWD|د\.ك/.test(bodyAfter)), `KWD 3-decimal formatting persisted across reload (sample: ${(bodyAfter || '').slice(0, 120)})`);
       await ctx.close();
     }
 
