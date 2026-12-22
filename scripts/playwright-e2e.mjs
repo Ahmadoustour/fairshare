@@ -29954,7 +29954,7 @@ async function __pw_auditHardeningDelta() {
     const port = await getFreePort();
     BASE_URL = `http://127.0.0.1:${port}`;
     spawnedChild = spawn(process.execPath, ['--import', 'tsx', 'server.ts'], {
-      cwd: path.resolve(__dirname, '..'),
+      cwd: path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..'),
       detached: true,
       env: {
         ...process.env,
