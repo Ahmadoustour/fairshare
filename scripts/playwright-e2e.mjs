@@ -30131,7 +30131,7 @@ async function __pw_auditHardeningDelta() {
       await shieldBox.click();
       const ch = await (await chP).json().catch(() => null);
       const ans = await apiReq(`/api/test/bot-challenge-answer?challengeId=${encodeURIComponent(ch.challengeId)}`, 'GET');
-      const chInput = page.locator('input[type="number"]').first();
+      const chInput = page.locator('input[type="number"][placeholder*="الناتج"], input[type="number"][placeholder*="Type the result"]').first();
       await chInput.waitFor({ state: 'visible', timeout: 8000 });
       await page.waitForTimeout(750);
       await chInput.fill(String(ans.body?.answer));
