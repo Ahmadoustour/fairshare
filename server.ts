@@ -14,7 +14,7 @@ const getDirname = (): string => {
 };
 const __dirname: string = getDirname();
 
-const isDev = process.env.NODE_ENV !== 'production';
+const isDev = process.env.NODE_ENV !== 'production' && process.env.SERVE_DIST !== 'true';
 const portArgIdx = process.argv.indexOf('--port');
 const portEqArg = process.argv.find((a) => a.startsWith('--port='));
 const portFromArgs = portArgIdx !== -1 && process.argv[portArgIdx + 1]

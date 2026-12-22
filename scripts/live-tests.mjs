@@ -24586,13 +24586,13 @@ async function __runSuite_auditHardeningDelta(argUrl) {
 
     const capMerge = await req('/api/sync/backup-merge', 'POST', {
       userId: uCap.userId, contacts: [],
-      transactions: [{ id: `tx_cap_mrg_${ts}`, originalAmount: 5, signedAmount: 5, originalCurrency: 'USD', flowType: 'INCOME', isDirectCashflow: true, status: 'CONFIRMED', date: new Date().toISOString() }],
+      transactions: [{ id: `tx_cap_mrg_${ts}`, contactId: `cc_mrg_${ts}`, contactName: 'Cap', originalAmount: 5, signedAmount: 5, remainingAmount: 5, originalCurrency: 'USD', flowType: 'YOU_PAID_THEM', isDirectDebt: true, status: 'CONFIRMED', settled: false, date: new Date().toISOString() }],
     }, { botAuth: true, token: uCap.token });
     assert(capMerge.status === 429 && capMerge.body?.activeLimitReached === true, `backup-merge enforces activeLimitReached (${capMerge.status})`);
 
     const capBatch = await req('/api/transactions/sync-batch', 'POST', {
       batchId: `b_cap_${ts}`, chunkIndex: 0, totalChunks: 1, userId: uCap.userId,
-      transactionsChunk: [{ id: `tx_cap_bat_${ts}`, originalAmount: 5, signedAmount: 5, originalCurrency: 'USD', flowType: 'INCOME', isDirectCashflow: true, status: 'CONFIRMED', date: new Date().toISOString() }],
+      transactionsChunk: [{ id: `tx_cap_bat_${ts}`, contactId: `cc_bat_${ts}`, contactName: 'Cap', originalAmount: 6, signedAmount: 6, remainingAmount: 6, originalCurrency: 'USD', flowType: 'YOU_PAID_THEM', isDirectDebt: true, status: 'CONFIRMED', settled: false, date: new Date().toISOString() }],
     }, { botAuth: true, token: uCap.token });
     assert(capBatch.status === 429 && capBatch.body?.activeLimitReached === true, `sync-batch enforces activeLimitReached (${capBatch.status})`);
 

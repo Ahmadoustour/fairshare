@@ -28876,6 +28876,7 @@ async function __pw_exhaustiveUiGaps() {
         ENABLE_TEST_ENDPOINTS: 'true',
         MAIL_MODE: 'mock',
         LIVE_TEST_BOT_SECRET: BOT_SECRET,
+        SERVE_DIST: fs.existsSync(path.resolve('dist/sw.js')) ? 'true' : 'false',
       },
       stdio: 'ignore',
     });
@@ -29222,7 +29223,11 @@ async function __pw_exhaustiveUiGaps() {
     // -------------------------------------------------------------------------
     // 8. sw.js offline reload check (Item 2)
     // -------------------------------------------------------------------------
-    await authPage.waitForTimeout(500);
+    await authPage.waitForFunction(async () => {
+      if (!('serviceWorker' in navigator)) return false;
+      const reg = await navigator.serviceWorker.ready;
+      return Boolean(reg && reg.active && navigator.serviceWorker.controller);
+    }, { timeout: 15000 }).catch(() => {});
     await authCtx.setOffline(true);
     try {
       await authPage.reload({ waitUntil: 'domcontentloaded', timeout: 10000 }).catch(() => {});
