@@ -30246,6 +30246,7 @@ async function __pw_auditHardeningDelta() {
       // Verify fixedRatesFromUSD survives backup/restore after rate shift
       const uFx = await createVerifiedUser('fx', 5000, 'USD');
       const fxTxId = `tx-fx-${uidRun}`;
+      await apiReq('/api/test/set-rate', 'POST', { currency: 'EUR', rate: 0.92 });
       const bkFx = await apiReq('/api/sync/backup', 'POST', {
         userId: uFx.user.id,
         username: uFx.user.username,
@@ -30253,7 +30254,7 @@ async function __pw_auditHardeningDelta() {
         transactions: [{
           id: fxTxId, contactId: `c-fx-${uidRun}`, contactName: 'FxPeer',
           originalAmount: 92, signedAmount: -100, originalCurrency: 'EUR',
-          fixedRatesFromUSD: { USD: 1, EUR: 0.92 },
+          settlementRateType: 'FIXED_AT_CREATION',
           flowType: 'YOU_PAID_THEM', isDirectDebt: true, status: 'CONFIRMED', settled: false, remainingAmount: 92,
           date: new Date().toISOString(),
         }],
