@@ -30142,14 +30142,28 @@ async function __pw_auditHardeningDelta() {
       const regInitP = page.waitForResponse((r) => r.url().includes('/api/auth/register-init') && r.request().method() === 'POST', { timeout: 10000 });
       await submitReg.click();
       const regInitR = await regInitP;
-      assert(regInitR.status() === 201, `AuthScreen UI register-init succeeded (${regInitR.status})`);
+      assert(regInitR.status() === 201, `AuthScreen UI register-init succeeded (${regInitR.status()})`);
+      // Direct registration logs the user in immediately (emailVerified: false);
+      // real 6-digit email OTP verification & 5x wrong OTP lockout runs in AccountSecurityView
+      const accTab = page.getByRole('button', { name: /الحساب|الأمان|Account|Security/i }).first();
+      await accTab.waitFor({ state: 'visible', timeout: 10000 });
+      await accTab.click();
+      const verifyEmailBtn = page.getByRole('button', { name: /تحقق من البريد|Verify Email/i }).first();
+      await verifyEmailBtn.waitFor({ state: 'visible', timeout: 8000 });
+      await verifyEmailBtn.click();
+      const sendOtpBtn = page.getByRole('button', { name: /إرسال رمز التحقق إلى البريد|Send Verification Code to Email/i }).first();
+      await sendOtpBtn.waitFor({ state: 'visible', timeout: 8000 });
+      const sendOtpP = page.waitForResponse((r) => r.url().includes('/api/auth/send-verify-email-otp') && r.request().method() === 'POST', { timeout: 10000 });
+      await sendOtpBtn.click();
+      const sendOtpR = await sendOtpP;
+      assert(sendOtpR.status() === 200, `AccountSecurityView send-verify-email-otp succeeded (${sendOtpR.status()})`);
       const otpInput = page.locator('input[inputmode="numeric"]').first();
       await otpInput.waitFor({ state: 'visible', timeout: 10000 });
       let sawExhausted = false;
       for (let i = 1; i <= 5; i++) {
         await otpInput.fill(`00000${i}`);
-        const verP = page.waitForResponse((r) => r.url().includes('/api/auth/register-verify') && r.request().method() === 'POST', { timeout: 8000 });
-        await page.getByRole('button', { name: /تأكيد الرمز وإنشاء الحساب|Confirm Code/i }).first().click();
+        const verP = page.waitForResponse((r) => r.url().includes('/api/auth/confirm-verify-email-otp') && r.request().method() === 'POST', { timeout: 8000 });
+        await page.getByRole('button', { name: /تأكيد الرمز وتوثيق البريد|Confirm Code & Verify Email/i }).first().click();
         const verR = await verP;
         const verJson = await verR.json().catch(() => null);
         if (verR.status() === 400 && verJson?.otpExhausted === true) {
@@ -30157,7 +30171,7 @@ async function __pw_auditHardeningDelta() {
           break;
         }
       }
-      assert(sawExhausted, 'AuthScreen UI 5 consecutive wrong OTPs hit real server otpExhausted=true');
+      assert(sawExhausted, 'AccountSecurityView UI 5 consecutive wrong OTPs hit real server otpExhausted=true');
       await page.getByText(/استنفاذ|محاولات|طلب رمز جديد|Maximum attempts/i).first().waitFor({ state: 'visible', timeout: 6000 });
       await ctx.close();
     }
