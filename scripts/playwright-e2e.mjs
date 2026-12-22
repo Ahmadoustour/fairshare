@@ -10409,6 +10409,15 @@ async function runSuite() {
         const editForm = page.locator('form').last();
         const editNameInput = editForm.locator('input[type="text"]').first();
         assert(!(await editNameInput.getAttribute('readonly')), 'M2: Local contact name input is editable (no readonly)');
+        await page.waitForFunction(
+          (expected) => {
+            const f = Array.from(document.querySelectorAll('form')).pop();
+            const inp = f?.querySelector('input[type="text"]');
+            return Boolean(inp && inp.value === expected);
+          },
+          'محمد علي',
+          { timeout: 5000 }
+        );
         await editNameInput.fill('محمد علي المعدل');
         const editPhoneInput = editForm.locator('input[type="tel"]').first();
         await editPhoneInput.waitFor({ state: 'visible', timeout: 4000 });
@@ -10428,6 +10437,16 @@ async function runSuite() {
         await mohReloadCard.locator('h4').first().click();
         await mohReloadCard.locator('button[title="تعديل بيانات الشخص"]').click();
         const reloadedEditForm = page.locator('form').last();
+        await reloadedEditForm.locator('input[type="tel"]').first().waitFor({ state: 'visible', timeout: 4000 });
+        await page.waitForFunction(
+          (expected) => {
+            const f = Array.from(document.querySelectorAll('form')).pop();
+            const inp = f?.querySelector('input[type="text"]');
+            return Boolean(inp && inp.value === expected);
+          },
+          'محمد علي المعدل',
+          { timeout: 5000 }
+        );
         const reloadedPhone = await reloadedEditForm.locator('input[type="tel"]').first().inputValue();
         const reloadedNotes = await reloadedEditForm.locator('input[placeholder*="صديق"], input[placeholder*="Friend"]').first().inputValue();
         assert(reloadedPhone === '+966501234567', `M2: EditContactModal phone persisted across reload (got "${reloadedPhone}")`);
@@ -28941,6 +28960,9 @@ async function __pw_exhaustiveUiGaps() {
     // 1. AuthScreen show/hide password toggle, Enter submit, duplicate username warning
     // -------------------------------------------------------------------------
     const authCtx = await browser.newContext({ viewport: { width: 1280, height: 800 }, userAgent: DESKTOP_CHROME_UA });
+    await authCtx.addInitScript(() => {
+      try { Object.defineProperty(navigator, 'webdriver', { get: () => false }); } catch {}
+    });
     const authPage = await authCtx.newPage();
     attach5xxMonitor(authPage);
     await authPage.goto(`${BASE_URL}/`, { waitUntil: 'networkidle' });
@@ -29938,6 +29960,7 @@ async function __pw_auditHardeningDelta() {
     };
     await page.addInitScript(({ u, a, d, extra }) => {
       try {
+        Object.defineProperty(navigator, 'webdriver', { get: () => false });
         localStorage.setItem('fairshare_auth_session_v1', JSON.stringify({ user: u.user, token: u.token }));
         localStorage.setItem('fairshare_active_account_id_v1', a.id);
         localStorage.setItem('fairshare_accounts_v1', JSON.stringify([a]));
@@ -29965,6 +29988,9 @@ async function __pw_auditHardeningDelta() {
     console.log(boldGreenText('\n▶ [audit-pw 1] AntiBotChallenge Wrong Answer -> Auto-Refresh -> Retry'));
     {
       const ctx = await browser.newContext({ viewport: { width: 1280, height: 900 }, userAgent: DESKTOP_CHROME_UA });
+      await ctx.addInitScript(() => {
+        try { Object.defineProperty(navigator, 'webdriver', { get: () => false }); } catch {}
+      });
       const page = await ctx.newPage();
       await page.goto(BASE_URL, { waitUntil: 'domcontentloaded' });
       const shieldBox = page.getByText(/أنا لست روبوتًا|I am not a robot/i).first();
@@ -30005,6 +30031,9 @@ async function __pw_auditHardeningDelta() {
       const otpEmail = `${otpUser}@fairshare-test.org`;
       createdUsers.push(otpUser);
       const ctx = await browser.newContext({ viewport: { width: 1280, height: 900 }, userAgent: DESKTOP_CHROME_UA });
+      await ctx.addInitScript(() => {
+        try { Object.defineProperty(navigator, 'webdriver', { get: () => false }); } catch {}
+      });
       const page = await ctx.newPage();
       await page.goto(BASE_URL, { waitUntil: 'domcontentloaded' });
       const regTab = page.getByRole('button', { name: /حساب جديد|New Account/i }).first();

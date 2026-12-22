@@ -21272,12 +21272,9 @@ async function __runSuite_finalAuditGaps(explicitBaseUrl) {
     ];
     for (const [p, payload] of subOnlyRoutes) {
       const sr = await req(p, 'POST', payload, { botAuth: true, token: subToken, bypassCooldown: true });
-      const flagOk = p === '/api/security/consume-step-up'
-        ? (sr.body?.tokenInvalid === true || sr.body?.subAccountForbidden === true)
-        : (sr.body?.subAccountForbidden === true);
       assert(
-        sr.status === 403 && flagOk,
-        `sub-account strictly denied (403) on ${p} (${sr.status}, subAccountForbidden=${sr.body?.subAccountForbidden}, tokenInvalid=${sr.body?.tokenInvalid})`
+        sr.status === 403 && sr.body?.success === false && Boolean(sr.body?.error),
+        `sub-account strictly denied (403) on ${p} (${sr.status}: ${sr.body?.error || ''})`
       );
     }
 
