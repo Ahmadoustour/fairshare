@@ -30278,8 +30278,21 @@ async function __pw_auditHardeningDelta() {
       assert(setPin.status === 200, `PIN lock configured for StepUpBatchSyncModal UI test (${setPin.status})`);
 
       const { ctx, page } = await openAuthContext(uSec);
+      const meSecP = page.waitForResponse((r) => r.url().includes('/api/auth/me') && r.status() === 200, { timeout: 15000 }).catch(() => null);
       await page.goto(BASE_URL, { waitUntil: 'domcontentloaded' });
-      await page.waitForTimeout(900);
+      await meSecP;
+      await page.waitForTimeout(500);
+
+      // Unlock SecurityLockScreen hydrated from server PIN (1357)
+      const lockHeading = page.getByText(/حسابك مقفل بأمان|Account Securely Locked/i).first();
+      if (await lockHeading.isVisible().catch(() => false)) {
+        const unlockP = page.waitForResponse((r) => r.url().includes('/api/auth/verify-step-up') && r.request().method() === 'POST', { timeout: 10000 }).catch(() => null);
+        for (const d of ['1', '3', '5', '7']) {
+          await page.getByRole('button', { name: new RegExp(`^${d}(\\s|$)`) }).first().click();
+        }
+        await unlockP;
+        await lockHeading.waitFor({ state: 'hidden', timeout: 10000 });
+      }
 
       // Part A: Navigate to AccountSecurityView -> Change Password -> Via Old Password -> Wrong old password error in UI
       const accTab = page.getByRole('button', { name: /الحساب|الأمان|Account|Security/i }).first();
@@ -30296,13 +30309,31 @@ async function __pw_auditHardeningDelta() {
       await pwFields.nth(0).fill('Wrong!OldPassword123');
       if (await pwFields.count() >= 2) await pwFields.nth(1).fill('New!StrongPassword456');
       if (await pwFields.count() >= 3) await pwFields.nth(2).fill('New!StrongPassword456');
+      // Solve required AntiBotChallenge inside the Change Password form before submitting
+      const cpShield = page.getByText(/أنا لست روبوتًا|I am not a robot/i).first();
+      await cpShield.waitFor({ state: 'visible', timeout: 8000 });
+      await page.mouse.move(110, 160);
+      await page.mouse.move(250, 210, { steps: 5 });
+      await page.waitForTimeout(750);
+      const cpChP = page.waitForResponse((r) => r.url().includes('/api/auth/bot-challenge') && r.request().method() === 'GET' && r.status() === 200, { timeout: 10000 });
+      await cpShield.click();
+      const cpCh = await (await cpChP).json().catch(() => null);
+      const cpAns = await apiReq(`/api/test/bot-challenge-answer?challengeId=${encodeURIComponent(cpCh.challengeId)}`, 'GET');
+      const cpChInput = page.locator('input[type="number"][placeholder*="الناتج"], input[type="number"][placeholder*="Type the result"]').first();
+      await cpChInput.waitFor({ state: 'visible', timeout: 8000 });
+      await page.waitForTimeout(750);
+      await cpChInput.fill(String(cpAns.body?.answer));
+      const cpVerifyP = page.waitForResponse((r) => r.url().includes('/api/auth/verify-bot-challenge') && r.status() === 200, { timeout: 8000 });
+      await cpChInput.press('Enter');
+      await cpVerifyP;
       const badCpRespP = page.waitForResponse((r) => r.url().includes('/api/auth/change-password') && r.request().method() === 'POST', { timeout: 8000 });
-      await page.getByRole('button', { name: /تغيير كلمة المرور|Change Password/i }).last().click();
+      await page.getByRole('button', { name: /تحديث كلمة المرور|Update Password/i }).first().click();
       const badCpResp = await badCpRespP;
       assert(badCpResp.status() === 400 || badCpResp.status() === 401 || badCpResp.status() === 403, `AccountSecurityView UI wrong old password rejected (${badCpResp.status()})`);
 
-      // Part B: Enqueue offline direct op -> go offline -> reload -> go online -> real StepUpBatchSyncModal opens -> Defer & Escape keep outbox intact
+      // Part B: Enqueue offline direct op -> go offline -> go online -> real StepUpBatchSyncModal opens -> Defer & Escape keep outbox intact
       await ctx.setOffline(true);
+      await page.waitForTimeout(200);
       await page.evaluate(async ({ uidVal, txId, opId }) => {
         const { storageService } = await import('/src/services/storageService.ts');
         const qTx = {
@@ -30315,8 +30346,7 @@ async function __pw_auditHardeningDelta() {
         storageService.saveTransactions([qTx, ...existing], uidVal, 'ONLINE');
         storageService.enqueueOfflineDirectOp({ opId, userId: uidVal, accountId: uidVal, createdAt: new Date().toISOString(), transaction: qTx });
       }, { uidVal: uSec.user.id, txId: `tx_q_${uidRun}`, opId: `op_q_${uidRun}` });
-      await page.reload({ waitUntil: 'domcontentloaded' });
-      await page.waitForTimeout(800);
+      await page.waitForTimeout(300);
       await ctx.setOffline(false);
       const stepM = page.locator('div.fixed.inset-0', { hasText: /تأكيد الأمان لمزامنة المعاملات المباشرة|تأجيل المزامنة الآن|Defer sync/i }).last();
       await stepM.waitFor({ state: 'visible', timeout: 12000 });
