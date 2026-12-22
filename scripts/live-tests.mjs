@@ -24725,6 +24725,10 @@ async function __runSuite_auditHardeningDelta(argUrl) {
       debtCurrency: 'USD', settlementCurrency: 'EUR', accountLedgerCurrency: 'USD', paymentAmountInB: 10,
     }, { botAuth: true, token: uA.token, bypassCooldown: true });
     assert(tcPsc.status === 409 && tcPsc.body?.pendingSettlementConflict === true, `tri-currency-settle blocks with 409 pendingSettlementConflict (${tcPsc.status})`);
+    const rejPsc = await req('/api/transactions/respond-online', 'POST', {
+      transactionId: `tx_ah_pscreq_${ts}`, actionType: 'REJECT', senderUsername: uB.username, responderUsername: uA.username,
+    }, { botAuth: true, token: uA.token, bypassCooldown: true });
+    assert(rejPsc.status === 200, `cleanup pending settlement request rejected (${rejPsc.status})`);
 
     // 12. edit-pending invalidCurrency (400)
     console.log('\n▶ [audit-hardening 12] edit-pending invalidCurrency');
