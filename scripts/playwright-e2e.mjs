@@ -28999,7 +28999,7 @@ async function __pw_exhaustiveUiGaps() {
 
     // Login via Enter key submit (Item 9) — must solve AntiBotChallenge first
     await authPage.getByRole('button', { name: /تسجيل الدخول|Sign In/i }).first().click();
-    const idIn = authPage.locator('input[type="text"], input[type="email"]').first();
+    const idIn = authPage.locator('input[placeholder*="أدخل اسمك أو بريدك"], input[placeholder*="Enter your username or email"]').first();
     await idIn.fill(uA.username);
     const pIn = authPage.locator('input[type="password"]').first();
     await pIn.fill(TEST_PASSWORD);
@@ -30039,9 +30039,9 @@ async function __pw_auditHardeningDelta() {
       const regTab = page.getByRole('button', { name: /حساب جديد|New Account/i }).first();
       await regTab.waitFor({ state: 'visible', timeout: 10000 });
       await regTab.click();
-      await page.locator('input[type="text"]').first().fill('OTP Lock User');
-      const uInput = page.locator('input[name="username"], input[placeholder*="username" i], input[placeholder*="أحمد" i]').first();
-      if (await uInput.count()) await uInput.fill(otpUser);
+      await page.locator('input[placeholder*="محمد علي"], input[placeholder*="Mohammad Ali"]').first().fill('OTP Lock User');
+      const uInput = page.locator('input[placeholder="user_2026"]').first();
+      await uInput.fill(otpUser);
       await page.locator('input[type="email"]').first().fill(otpEmail);
       const pwdInputs = page.locator('input[type="password"]');
       const pwdCount = await pwdInputs.count();

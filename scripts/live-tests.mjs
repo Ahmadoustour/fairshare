@@ -24403,8 +24403,13 @@ async function __runSuite_auditHardeningDelta(argUrl) {
     assert(chRev.status === 200 && chRev.body?.sessionRevoked !== true, `publicBypassPath bot-challenge bypasses revoked creds (${chRev.status})`);
     const ansRev = await req(`/api/test/bot-challenge-answer?challengeId=${encodeURIComponent(chRev.body.challengeId)}`, 'GET', null, { botAuth: true });
     assert(ansRev.status === 200, `fetched bot-challenge answer for revoked-creds test`);
-    const vrRev = await req('/api/auth/verify-bot-challenge', 'POST', { challengeId: chRev.body.challengeId, answer: String(ansRev.body?.answer) }, { headers: revHdrs });
-    assert(vrRev.status === 200 && Boolean(vrRev.body?.token) && vrRev.body?.sessionRevoked !== true, `verify-bot-challenge succeeds even with revoked Cookie+Bearer (${vrRev.status})`);
+    await new Promise((r) => setTimeout(r, 700));
+    const vrRev = await req('/api/auth/verify-bot-challenge', 'POST', {
+      challengeId: chRev.body.challengeId,
+      answer: String(ansRev.body?.answer),
+      telemetry: { isTrusted: true, isHeadless: false, elapsedMs: 750 },
+    }, { headers: revHdrs });
+    assert(vrRev.status === 200 && Boolean(vrRev.body?.token) && vrRev.body?.sessionRevoked !== true, `verify-bot-challenge succeeds even with revoked Cookie+Bearer (${vrRev.status}: ${vrRev.body?.error || ''})`);
 
     // 3. otpExhausted on register-verify & verify-email-change
     console.log('\n▶ [audit-hardening 3] otpExhausted on register-verify & verify-email-change');
