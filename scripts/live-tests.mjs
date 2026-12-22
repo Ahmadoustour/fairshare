@@ -24411,19 +24411,24 @@ async function __runSuite_auditHardeningDelta(argUrl) {
     }, { headers: revHdrs });
     assert(vrRev.status === 200 && Boolean(vrRev.body?.token) && vrRev.body?.sessionRevoked !== true, `verify-bot-challenge succeeds even with revoked Cookie+Bearer (${vrRev.status}: ${vrRev.body?.error || ''})`);
 
-    // 3. otpExhausted on register-verify & verify-email-change
-    console.log('\n▶ [audit-hardening 3] otpExhausted on register-verify & verify-email-change');
+    // 3. otpExhausted on confirm-verify-email-otp & verify-email-change
+    console.log('\n▶ [audit-hardening 3] otpExhausted on confirm-verify-email-otp & verify-email-change');
     const exhUser = `ah_exh_${ts}`.toLowerCase().slice(0, 22);
     const exhEmail = `${exhUser}@fairshare-test.org`;
     createdUsers.push(exhUser);
     const exhInit = await req('/api/auth/register-init', 'POST', { username: exhUser, email: exhEmail, password: `Ah!Exh#${ts}Z9`, name: 'AH Exh' }, { botAuth: true });
-    assert(exhInit.status === 201, `register-init for otpExhausted succeeded (${exhInit.status})`);
+    assert(exhInit.status === 201 && Boolean(exhInit.body?.token), `register-init for otpExhausted succeeded (${exhInit.status})`);
+    const exhUserId = exhInit.body?.user?.id || exhInit.body?.userId;
+    const exhSend = await req('/api/auth/send-verify-email-otp', 'POST', { userId: exhUserId, email: exhEmail, username: exhUser }, { botAuth: true, token: exhInit.body.token, bypassCooldown: true });
+    assert(exhSend.status === 200, `send-verify-email-otp for otpExhausted succeeded (${exhSend.status})`);
     let regExhausted = false;
+    let lastRegRes = null;
     for (let i = 1; i <= 5; i++) {
-      const rv = await req('/api/auth/register-verify', 'POST', { email: exhEmail, otp: `99999${i}` }, { botAuth: true, bypassCooldown: true });
+      const rv = await req('/api/auth/confirm-verify-email-otp', 'POST', { userId: exhUserId, email: exhEmail, username: exhUser, otp: `99999${i}` }, { botAuth: true, token: exhInit.body.token, bypassCooldown: true });
+      lastRegRes = rv;
       if (rv.status === 400 && rv.body?.otpExhausted === true) { regExhausted = true; break; }
     }
-    assert(regExhausted, 'register-verify enforces otpExhausted=true after 5 wrong OTP attempts');
+    assert(regExhausted, `confirm-verify-email-otp enforces otpExhausted=true after 5 wrong OTP attempts (last=${lastRegRes?.status}: ${lastRegRes?.body?.error || ''})`);
 
     const uEc = await createVerifiedUser('ec');
     const ecNewEmail = `ah_ecnew_${ts}@fairshare-test.org`;

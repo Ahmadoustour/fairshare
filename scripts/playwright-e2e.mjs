@@ -4795,11 +4795,36 @@ async function main() {
           await page.getByText(/لا يوجد اتصال بالإنترنت/).first().waitFor({ state: 'visible', timeout: 8000 });
 
           await page.unroute('**/api/sync/**');
-          await aliceObj.context.setOffline(false);
-          await triggerAndWaitApi(page, '/api/sync/backup', () =>
-            page.evaluate(() => window.dispatchEvent(new Event('online')))
-          ).catch(() => {});
-          await page.waitForFunction(() => !localStorage.getItem('fairshare_pending_unload_backup_v1'), null, { timeout: 15000 });
+          let lastSyncStatus = 'none';
+          const onSyncResp = async (r) => {
+            if (r.url().includes('/api/sync/backup')) {
+              lastSyncStatus = String(r.status());
+            }
+          };
+          page.on('response', onSyncResp);
+          try {
+            const recoveryResp = await triggerAndWaitApi(page, '/api/sync/backup', () =>
+              aliceObj.context.setOffline(false),
+              { timeout: 6000 }
+            ).catch(() => null);
+            if (!recoveryResp && await page.evaluate(() => Boolean(localStorage.getItem('fairshare_pending_unload_backup_v1')))) {
+              await triggerAndWaitApi(page, '/api/sync/backup', () =>
+                page.evaluate(() => window.dispatchEvent(new Event('online'))),
+                { timeout: 10000 }
+              ).catch(() => null);
+            }
+            const cleared = await page.waitForFunction(
+              () => !localStorage.getItem('fairshare_pending_unload_backup_v1'),
+              null,
+              { timeout: 15000 }
+            ).then(() => true).catch(() => false);
+            assert(
+              cleared,
+              `Scenario 12: fairshare_pending_unload_backup_v1 failed to clear after online recovery (lastBackupStatus=${lastSyncStatus})`
+            );
+          } finally {
+            page.off('response', onSyncResp);
+          }
           await page.waitForTimeout(500);
           aliceObj.errorState.allowExpectedNetworkErrors = false;
 
