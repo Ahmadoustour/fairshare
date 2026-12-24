@@ -3340,7 +3340,7 @@ function sanitizePendingPeerTxPayload(tx: any): any {
 function sanitizeSubAccountSummary(acc: any, overrides: Record<string, any> = {}): Record<string, any> {
   const safe: Record<string, any> = {};
   if (acc && typeof acc === 'object') {
-    if (acc.id !== undefined) safe.id = String(acc.id).trim();
+    if (acc.id !== undefined) safe.id = String(acc.id).trim().slice(0, 128);
     if (acc.name !== undefined) safe.name = sanitizeSafeText(acc.name);
     if (acc.username !== undefined) safe.username = sanitizeUsername(acc.username);
     if (acc.email !== undefined) safe.email = String(acc.email).trim().toLowerCase();
@@ -4814,6 +4814,122 @@ function generateServerTxId(prefix: 'tx' | 'tx_mirror' | 'tx-settle' | 'tx-waive
 
 function generateServerFriendContactId(): string {
   return `c-online-friend-${generateServerUuidV4()}`;
+}
+
+const MAX_SERVER_TX_ID_LENGTH = 128;
+
+function isMirrorTxIdServer(id: any): boolean {
+  return String(id || '').trim().toLowerCase().startsWith('tx_mirror_');
+}
+
+function isSettleTxIdServer(id: any): boolean {
+  return String(id || '').trim().toLowerCase().startsWith('tx-settle-');
+}
+
+function isDisallowedClientDirectTxId(tx: any): boolean {
+  const cleanId = String(tx?.id || '').trim();
+  const cleanOrigId = String(tx?.originalTxId || '').trim();
+  return (
+    !cleanId ||
+    cleanId.length > MAX_SERVER_TX_ID_LENGTH ||
+    isSettleTxIdServer(cleanId) ||
+    isMirrorTxIdServer(cleanId) ||
+    isSettleTxIdServer(cleanOrigId) ||
+    isMirrorTxIdServer(cleanOrigId)
+  );
+}
+
+function isDisallowedClientPeerTxId(tx: any): boolean {
+  const cleanId = String(tx?.id || '').trim();
+  const cleanOrigId = String(tx?.originalTxId || '').trim();
+  return (
+    !cleanId ||
+    cleanId.length > MAX_SERVER_TX_ID_LENGTH ||
+    isMirrorTxIdServer(cleanId) ||
+    isMirrorTxIdServer(cleanOrigId)
+  );
+}
+
+async function hasGlobalServerTxIdCollision(
+  candidateId: string,
+  extraLedgers?: Record<string, ServerLedgerEntry>,
+  isAllowedExisting?: (tx: any) => boolean
+): Promise<boolean> {
+  const cleanCand = String(candidateId || '').trim();
+  if (!cleanCand || cleanCand.length > MAX_SERVER_TX_ID_LENGTH || isMirrorTxIdServer(cleanCand)) {
+    return true;
+  }
+  const bareCand = cleanCand.replace(/^tx_mirror_/i, '');
+  const cleanCandLow = cleanCand.toLowerCase();
+  const bareCandLow = bareCand.toLowerCase();
+  const aliasSetLow = new Set<string>([cleanCandLow, bareCandLow, `tx_mirror_${bareCandLow}`].filter(Boolean));
+  const scanLedgerMap = (map?: Record<string, ServerLedgerEntry>): boolean => {
+    if (!map) return false;
+    for (const entry of Object.values(map)) {
+      if (!entry || !Array.isArray(entry.transactions)) continue;
+      for (const t of entry.transactions) {
+        if (!t) continue;
+        const tid = String(t.id || '').trim().toLowerCase();
+        const tOrig = String(t.originalTxId || '').trim().toLowerCase();
+        const tSettleId = String(t.pendingSettlement?.settlementTxId || '').trim().toLowerCase();
+        if (
+          (tid && aliasSetLow.has(tid)) ||
+          (tOrig && aliasSetLow.has(tOrig)) ||
+          (tSettleId && aliasSetLow.has(tSettleId))
+        ) {
+          if (isAllowedExisting && isAllowedExisting(t)) continue;
+          return true;
+        }
+      }
+    }
+    return false;
+  };
+  if (scanLedgerMap(extraLedgers) || scanLedgerMap(getLedgers())) {
+    return true;
+  }
+  if (isCloudflareConfigured() && getCloudflareConfig().d1DatabaseId) {
+    try {
+      await ensureD1Table();
+      const rows = await queryCloudflareD1(
+        isAllowedExisting
+          ? 'SELECT id, raw_data FROM transactions WHERE id = ? OR id = ? LIMIT 5;'
+          : 'SELECT id FROM transactions WHERE id = ? OR id = ? LIMIT 1;',
+        [cleanCand, `tx_mirror_${bareCand}`]
+      );
+      if (Array.isArray(rows) && rows.length > 0) {
+        if (!isAllowedExisting) {
+          return true;
+        }
+        for (const row of rows) {
+          let parsed: any = null;
+          if (typeof row?.raw_data === 'string' && row.raw_data.trim()) {
+            try {
+              parsed = JSON.parse(row.raw_data);
+            } catch {
+              parsed = null;
+            }
+          }
+          if (!parsed || !isAllowedExisting(parsed)) {
+            return true;
+          }
+        }
+      }
+    } catch {}
+  }
+  return false;
+}
+
+async function generateCollisionFreeServerTxId(
+  prefix: 'tx' | 'tx_mirror' | 'tx-settle' | 'tx-waiver' | 'tx_netting' = 'tx',
+  extraLedgers?: Record<string, ServerLedgerEntry>
+): Promise<string> {
+  let freshTxId = generateServerTxId(prefix);
+  let attempts = 0;
+  while ((await hasGlobalServerTxIdCollision(freshTxId, extraLedgers)) && attempts < 5) {
+    freshTxId = generateServerTxId(prefix);
+    attempts++;
+  }
+  return freshTxId;
 }
 
 function extractLegacyOnlineFriendUsernameServer(id?: any): string {
@@ -20782,10 +20898,7 @@ app.post(['/api/sync/backup', '/sync/backup', '/api/sync-ledgers', '/sync-ledger
         ) {
           continue;
         }
-        if (
-          String(clientTx.id || '').startsWith('tx_mirror_') ||
-          String(clientTx.originalTxId || '').startsWith('tx_mirror_')
-        ) {
+        if (isDisallowedClientPeerTxId(clientTx)) {
           continue;
         }
         const myBackupNameClean = sanitizeUsername(user?.username || req.body?.username || auth.authUser.username);
@@ -20812,6 +20925,8 @@ app.post(['/api/sync/backup', '/sync/backup', '/api/sync-ledgers', '/sync-ledger
         // Offline-queued direct transactions must enter exclusively through /api/transactions/sync-direct-batch
         // so walletCash deduction, serverWalletApplied, and daily limits are enforced atomically.
         continue;
+      } else if (isDisallowedClientDirectTxId(clientTx)) {
+        continue;
       } else if (isServerUndatedConfirmedCashflow(clientTx)) {
         const sanitizedClient = { ...sanitizeDirectTxClientPayload(clientTx), settled: true };
         delete sanitizedClient.remainingAmount;
@@ -20832,6 +20947,7 @@ app.post(['/api/sync/backup', '/sync/backup', '/api/sync-ledgers', '/sync-ledger
         !isTxDeletedInBackup(c) &&
         isDirectTxServer(c) &&
         !isServerSettlementTx(c) &&
+        !isDisallowedClientDirectTxId(c) &&
         !findSameServerTxInIndex(serverExistingIndex, c)
     );
     if (newlyAddedDirectTxs.length > 0) {
@@ -25441,13 +25557,17 @@ app.post(['/api/transactions/create-online', '/transactions/create-online'], asy
       ].filter(Boolean) as string[])
     );
 
+    if (typeof transaction.originalTxId === 'string' && isMirrorTxIdServer(transaction.originalTxId)) {
+      delete transaction.originalTxId;
+    }
+
     const isNewSettlementReq = Boolean(
       transaction.subType === 'SETTLEMENT' ||
       transaction.subType === 'FULL_SETTLEMENT' ||
       transaction.type === 'SETTLEMENT' ||
       transaction.isSettlementClaim === true ||
-      String(transaction.id || '').startsWith('tx-settle-') ||
-      (transaction.originalTxId && String(transaction.originalTxId).startsWith('tx-settle-')) ||
+      isSettleTxIdServer(transaction.id) ||
+      (transaction.originalTxId && isSettleTxIdServer(transaction.originalTxId)) ||
       Boolean(transaction.debtTransactionId)
     );
 
@@ -25467,18 +25587,42 @@ app.post(['/api/transactions/create-online', '/transactions/create-online'], asy
       }
     }
     await pruneExpiredPendingRequestsForLedgers(ledgers);
+
+    // Protection 0.C: Guard against missing, oversized (>128), mirror-prefixed, or colliding client transaction IDs
+    // and strip spoofed originalTxId on non-settlement requests (mirror copy receives originalTxId: transaction.id below)
+    if (
+      (typeof transaction.originalTxId === 'string' && isMirrorTxIdServer(transaction.originalTxId)) ||
+      (!isNewSettlementReq && transaction.originalTxId !== undefined)
+    ) {
+      delete transaction.originalTxId;
+    }
+
+    const incomingTxId = typeof transaction.id === 'string' ? transaction.id.trim() : '';
+    const isInvalidOrCollidingTxId =
+      !incomingTxId ||
+      incomingTxId.length > MAX_SERVER_TX_ID_LENGTH ||
+      isMirrorTxIdServer(incomingTxId) ||
+      (await hasGlobalServerTxIdCollision(incomingTxId, ledgers));
+    if (isInvalidOrCollidingTxId) {
+      const txIdPrefix: 'tx' | 'tx-settle' = isNewSettlementReq ? 'tx-settle' : 'tx';
+      transaction.id = await generateCollisionFreeServerTxId(txIdPrefix, ledgers);
+    } else if (transaction.id !== incomingTxId) {
+      transaction.id = incomingTxId;
+    }
+
     const ledgerBeforeSnap = snapshotLedgerEntries(ledgers);
     let hasActiveSettlementBetweenPeers = false;
+    const txIdLowForConflict = String(transaction.id || '').trim().toLowerCase();
     for (const entry of Object.values(ledgers)) {
       if (!Array.isArray(entry.transactions)) continue;
       for (const t of entry.transactions) {
         if (t.status !== 'PENDING_APPROVAL') continue;
         if (
-          transaction.id &&
-          (t.id === transaction.id ||
-            t.originalTxId === transaction.id ||
-            t.id === `tx_mirror_${transaction.id}` ||
-            t.pendingSettlement?.settlementTxId === transaction.id)
+          txIdLowForConflict &&
+          (String(t.id || '').trim().toLowerCase() === txIdLowForConflict ||
+            String(t.originalTxId || '').trim().toLowerCase() === txIdLowForConflict ||
+            String(t.id || '').trim().toLowerCase() === `tx_mirror_${txIdLowForConflict}` ||
+            String(t.pendingSettlement?.settlementTxId || '').trim().toLowerCase() === txIdLowForConflict)
         ) {
           continue;
         }
@@ -25494,8 +25638,8 @@ app.post(['/api/transactions/create-online', '/transactions/create-online'], asy
           t.subType === 'FULL_SETTLEMENT' ||
           t.type === 'SETTLEMENT' ||
           t.isSettlementClaim === true ||
-          String(t.id || '').startsWith('tx-settle-') ||
-          (t.originalTxId && String(t.originalTxId).startsWith('tx-settle-')) ||
+          isSettleTxIdServer(t.id) ||
+          (t.originalTxId && isSettleTxIdServer(t.originalTxId)) ||
           Boolean(t.debtTransactionId) ||
           t.pendingSettlement?.status === 'PENDING'
         );
@@ -30993,15 +31137,7 @@ app.post('/api/transactions/create-direct', async (req, res) => {
     if (!(await requireStepUpIfConfigured(req, res, auth.authUser, 'CREATE_TRANSACTION', isSubAccCreateTarget ? { targetAccountId: cleanAccId } : { forcePrimary: true }))) return;
 
     const cleanTxId = String(transaction.id || '').trim();
-    const cleanOrigTxId = String(transaction.originalTxId || '').trim();
-    if (
-      !cleanTxId ||
-      cleanTxId.length > 128 ||
-      cleanTxId.startsWith('tx-settle-') ||
-      cleanTxId.startsWith('tx_mirror_') ||
-      cleanOrigTxId.startsWith('tx-settle-') ||
-      cleanOrigTxId.startsWith('tx_mirror_')
-    ) {
+    if (isDisallowedClientDirectTxId(transaction)) {
       return res.status(400).json({ success: false, invalidTransactionId: true, error: isArCreate ? 'معرف المعاملة غير صالح' : 'Invalid transaction ID' });
     }
 
@@ -31810,15 +31946,7 @@ app.post(['/api/transactions/sync-direct-batch', '/transactions/sync-direct-batc
         }
 
         const cleanTxId = String(tx.id || '').trim();
-        const cleanOrigTxId = String(tx.originalTxId || '').trim();
-        if (
-          !cleanTxId ||
-          cleanTxId.length > 128 ||
-          cleanTxId.startsWith('tx-settle-') ||
-          cleanTxId.startsWith('tx_mirror_') ||
-          cleanOrigTxId.startsWith('tx-settle-') ||
-          cleanOrigTxId.startsWith('tx_mirror_')
-        ) {
+        if (isDisallowedClientDirectTxId(tx)) {
           rejectItem('INVALID_TRANSACTION_ID', isArBatch ? 'معرف المعاملة غير صالح' : 'Invalid transaction ID');
           continue;
         }
@@ -36048,12 +36176,24 @@ app.post('/api/transactions/partial-repayment', async (req, res) => {
     }
 
     const cleanWaiverActor = String(rawActorUsername || cleanPayer || auth.authUser.username || '').trim().toLowerCase().replace(/^@+/, '');
-    const buildWaiverTxToPersist = (fallbackIso: string) => {
+    const buildWaiverTxToPersist = async (fallbackIso: string, allowSameDebtRetry = false) => {
       if (!isCreditorWaiver || !rawWaiverTransaction || typeof rawWaiverTransaction !== 'object' || debtTx?.isRequestCashflow) {
         return null;
       }
       const rawWaiverId = String(rawWaiverTransaction.id || '').trim();
-      const waiverTxId = /^tx-waiver-/i.test(rawWaiverId) ? rawWaiverId : generateServerTxId('tx-waiver');
+      const isValidWaiverFormat = /^tx-waiver-/i.test(rawWaiverId) && rawWaiverId.length <= MAX_SERVER_TX_ID_LENGTH;
+      const isCollidingWaiver =
+        !isValidWaiverFormat ||
+        (await hasGlobalServerTxIdCollision(
+          rawWaiverId,
+          ledgers,
+          allowSameDebtRetry
+            ? (existingTx: any) => Boolean(existingTx?.isWaiver && existingTx?.parentDebtId === debtTx.id)
+            : undefined
+        ));
+      const waiverTxId = isCollidingWaiver
+        ? await generateCollisionFreeServerTxId('tx-waiver', ledgers)
+        : rawWaiverId;
       const rawWCurr = String(rawWaiverTransaction.originalCurrency || rawWaiverTransaction.currency || debtTx.originalCurrency || 'USD').trim().toUpperCase();
       const safeWCurr = isSupportedServerCurrency(rawWCurr) ? rawWCurr : String(debtTx.originalCurrency || 'USD').trim().toUpperCase();
       const rawWFlow = String(rawWaiverTransaction.flowType || debtTx.flowType || '').trim().toUpperCase();
@@ -36101,7 +36241,7 @@ app.post('/api/transactions/partial-repayment', async (req, res) => {
     if (alreadyAppliedTx) {
       const syncedRem = alreadyAppliedTx.remainingAmount !== undefined ? alreadyAppliedTx.remainingAmount : 0;
       const syncedOrig = alreadyAppliedTx.originalAmount || Math.abs(alreadyAppliedTx.signedAmount || 0);
-      const waiverRetryTx = buildWaiverTxToPersist(alreadyAppliedTx.updatedAt || new Date().toISOString());
+      const waiverRetryTx = await buildWaiverTxToPersist(alreadyAppliedTx.updatedAt || new Date().toISOString(), true);
       for (const [ledgerKey, entry] of Object.entries(ledgers)) {
         if (!Array.isArray(entry.transactions)) continue;
         let mod = false;
@@ -36449,7 +36589,7 @@ app.post('/api/transactions/partial-repayment', async (req, res) => {
     };
 
     let latestHistory: any[] = [];
-    const waiverTxToPersist = buildWaiverTxToPersist(nowIso);
+    const waiverTxToPersist = await buildWaiverTxToPersist(nowIso);
     const creditedPrEntries = new Set<any>();
     const dirtyPrCreditors = new Map<string, ServerUser>();
 
@@ -39771,10 +39911,7 @@ app.post('/api/sync/backup-merge', async (req, res) => {
           const isNewPeerMerge = Boolean(!isDirectTxServer(incTx) && (incTx.targetUsername || incTx.senderUsername || incTx.senderUserId || incTx.targetUserId));
           let addedTxForQuota: any = null;
           if (isNewPeerMerge) {
-            if (
-              incIdStr.startsWith('tx_mirror_') ||
-              incOrigStr.startsWith('tx_mirror_')
-            ) {
+            if (isDisallowedClientPeerTxId(incTx)) {
               continue;
             }
             const myMergeUname = sanitizeUsername(mergeUserObj?.username || auth.authUser.username);
@@ -39792,6 +39929,8 @@ app.post('/api/sync/backup-merge', async (req, res) => {
             mergedTransactionsMerge.push(safeNewMerge);
             addTxToServerIndex(mergedMergeIdx, safeNewMerge, newMergeIdx);
             addedTxForQuota = safeNewMerge;
+          } else if (isDisallowedClientDirectTxId(incTx)) {
+            continue;
           } else if (isServerUndatedConfirmedCashflow(incTx)) {
             const cleanInc = { ...sanitizeDirectTxClientPayload(incTx), settled: true };
             delete cleanInc.remainingAmount;
@@ -40815,11 +40954,16 @@ app.post('/api/transactions/sync-batch', async (req, res) => {
           await getUserFriendRequests([cleanBatchUid, auth.authUser.username].filter(Boolean));
           const verifiedBatchFriends = getAcceptedFriendUsernamesSet(auth.authUser.username || cleanBatchUid);
           const existingList = Array.isArray(entry.transactions) ? entry.transactions : [];
-          const existingMap = new Map(existingList.map((t: any) => [t.id, t]));
+          const existingMap = new Map(
+            existingList
+              .filter((t: any) => t && String(t.id || '').trim())
+              .map((t: any) => [String(t.id).trim(), t])
+          );
           const newDirectBatch: any[] = [];
           for (const t of allTxs) {
-            if (!t || !t.id) continue;
-            const existingTx = existingMap.get(t.id);
+            const cleanBatchTxId = String(t?.id || '').trim();
+            if (!t || !cleanBatchTxId) continue;
+            const existingTx = existingMap.get(cleanBatchTxId);
             if (existingTx) {
               if (isTxProtectedFromBackupSync(existingTx) || isTxProtectedFromBackupSync(t)) continue;
               if (existingTx.isDeletedPeerSnapshot || existingTx.isFormerFriendTx) continue;
@@ -40871,10 +41015,7 @@ app.post('/api/transactions/sync-batch', async (req, res) => {
               }
               const isNewPeerBatch = Boolean(!isDirectTxServer(t) && (t.targetUsername || t.senderUsername || t.senderUserId || t.targetUserId));
               if (isNewPeerBatch) {
-                if (
-                  String(t.id || '').startsWith('tx_mirror_') ||
-                  String(t.originalTxId || '').startsWith('tx_mirror_')
-                ) {
+                if (isDisallowedClientPeerTxId(t)) {
                   continue;
                 }
                 const myBatchUname = sanitizeUsername(auth.authUser.username);
@@ -40886,10 +41027,13 @@ app.post('/api/transactions/sync-batch', async (req, res) => {
                   continue;
                 }
               }
+              if (!isNewPeerBatch && isDisallowedClientDirectTxId(t)) {
+                continue;
+              }
               const safeTx = isNewPeerBatch
                 ? sanitizePendingPeerTxPayload(t)
                 : sanitizeDirectTxClientPayload(t);
-              existingMap.set(t.id, safeTx);
+              existingMap.set(cleanBatchTxId, safeTx);
               if (isDirectTxServer(safeTx) && !isServerSettlementTx(safeTx)) {
                 newDirectBatch.push(safeTx);
               }

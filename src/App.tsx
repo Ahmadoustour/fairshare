@@ -5691,6 +5691,7 @@ export default function App() {
               const confirmedOnlineTx: Transaction = srvCreatedTx?.id
                 ? {
                     ...newTx,
+                    id: srvCreatedTx.id,
                     ...(srvCreatedTx.settlementRateType ? { settlementRateType: srvCreatedTx.settlementRateType } : {}),
                     ...(srvCreatedTx.fixedRateFromUSD !== undefined ? { fixedRateFromUSD: srvCreatedTx.fixedRateFromUSD } : {}),
                     ...(srvCreatedTx.fixedRatesFromUSD ? { fixedRatesFromUSD: srvCreatedTx.fixedRatesFromUSD } : {}),
