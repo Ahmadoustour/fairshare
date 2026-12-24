@@ -31,7 +31,7 @@ import {
   executeSequentialDirectTxDeletes,
   shouldBilateralTxKeepLocalFinalStatus,
 } from './utils/optimisticSync';
-import { generateSecureIdSuffix } from './utils/debtMatching';
+import { createUuidV4 } from './utils/debtMatching';
 import { normalizeOtpDigits } from './utils/authValidation';
 
 import { Header } from './components/Header';
@@ -6172,7 +6172,7 @@ export default function App() {
 
       if (willHitServer && authUser) {
         const delDebtMutEpoch = activeAccountEpochRef.current;
-        const clientDelDebtKey = `del_${id}_${Date.now()}_${generateSecureIdSuffix(4)}`;
+        const clientDelDebtKey = `del_${id}_${createUuidV4()}`;
         addInFlightTxAliases(delTrackingAliases);
         let deleteResult: { ok: boolean; error?: string } = { ok: false };
         try {
@@ -6345,7 +6345,7 @@ export default function App() {
 
     if (willHitServer && authUser) {
       const delCfMutEpoch = activeAccountEpochRef.current;
-      const clientDelCfKey = `del_${id}_${Date.now()}_${generateSecureIdSuffix(4)}`;
+      const clientDelCfKey = `del_${id}_${createUuidV4()}`;
       addInFlightTxAliases(delTrackingAliases);
       let directCfResult: { ok: boolean; error?: string } = { ok: false };
       try {
@@ -6538,7 +6538,7 @@ export default function App() {
 
           const history = Array.isArray(t.repaymentHistory) ? [...t.repaymentHistory] : [];
           history.push({
-            repaymentId: `rep_offset_${Date.now()}_${generateSecureIdSuffix(6)}`,
+            repaymentId: `rep_offset_${createUuidV4()}`,
             payerUsername: isDebtYouOwe ? activeAccount.name : contact.name,
             amount: deductOrig,
             paidAmount: deductOrig,
@@ -6676,7 +6676,7 @@ export default function App() {
       // CRITICAL: Wallet cash is NOT modified in Stage 1 mutual offset!
       if (isOnline && authUser && isPeerFriend) {
         const netMutEpoch = activeAccountEpochRef.current;
-        const clientNettingId = `net_${Date.now()}_${generateSecureIdSuffix(6)}`;
+        const clientNettingId = `net_${createUuidV4()}`;
         const netTxAliases = new Set<string>();
         for (const nt of allNettingStageTxs) {
           for (const a of buildEditTxAliases(nt)) netTxAliases.add(a);
@@ -7276,7 +7276,7 @@ export default function App() {
 
         const history = Array.isArray(t.repaymentHistory) ? [...t.repaymentHistory] : [];
         history.push({
-          repaymentId: `rep_${Date.now()}_${generateSecureIdSuffix(6)}`,
+          repaymentId: `rep_${createUuidV4()}`,
           payerUsername: t.signedAmount > 0 ? activeAccount.name : contact.name,
           amount: curRem,
           paidAmount: actualPaidAmt,
@@ -7405,7 +7405,7 @@ export default function App() {
 
         const history = Array.isArray(t.repaymentHistory) ? [...t.repaymentHistory] : [];
         history.push({
-          repaymentId: `rep_${Date.now()}_${generateSecureIdSuffix(6)}`,
+          repaymentId: `rep_${createUuidV4()}`,
           payerUsername: isDebtor ? activeAccount.name : contact.name,
           amount: payThisOrig,
           paidAmount: actualPaidAmt,
@@ -7543,7 +7543,7 @@ export default function App() {
       }
 
       if (isPeerFriend) {
-        const clientMultiSettleId = `ms_${Date.now()}_${generateSecureIdSuffix(6)}`;
+        const clientMultiSettleId = `ms_${createUuidV4()}`;
         const peerUsernameFromUpdates = (() => {
           for (const utx of txUpdatesMap.values()) {
             const tU = cleanUsername(utx.targetUsername);
@@ -7853,7 +7853,7 @@ export default function App() {
           : Date.now();
       const settleNowIso = new Date(settleNowMs).toISOString();
       const repaymentRecord = {
-        repaymentId: `rep_${Date.now()}`,
+        repaymentId: `rep_${createUuidV4()}`,
         payerUsername: isDebtor ? authUser.username : targetUserClean,
         amount: payAmt,
         paidAmount: isCrossCurrency ? paymentMeta!.paidAmount : payAmt,
@@ -8059,7 +8059,7 @@ export default function App() {
     }
 
     const repaymentRecord = {
-      repaymentId: `rep_${Date.now()}_${generateSecureIdSuffix(6)}`,
+      repaymentId: `rep_${createUuidV4()}`,
       payerUsername: isDebtor ? activeAccount.name : tx.contactName,
       amount: payAmt,
       paidAmount: isCrossCurrency ? paymentMeta!.paidAmount : payAmt,
@@ -9477,7 +9477,7 @@ export default function App() {
       }
 
       const directNowIso = new Date().toISOString();
-      const directModId = `mod_dir_${Date.now()}_${generateSecureIdSuffix(6)}`;
+      const directModId = `mod_dir_${createUuidV4()}`;
       const directAliases = buildEditTxAliases(tx);
 
       const computeProjectedDirectWalletCash = () => {
@@ -9877,7 +9877,7 @@ export default function App() {
           Array.isArray(updates.newReasons) && updates.newReasons.length > 0
             ? updates.newReasons
             : tx.reasons;
-        const case2ModId = `mod_debt_${Date.now()}_${generateSecureIdSuffix(6)}`;
+        const case2ModId = `mod_debt_${createUuidV4()}`;
         const case2AAliases = buildEditTxAliases(tx);
 
         const commitCase2AState = (serverOpts?: {
@@ -10208,7 +10208,7 @@ export default function App() {
       }
 
       const actorHandle = authUser?.username || activeAccount.name;
-      const case2PendingModId = `mod_debt_${Date.now()}_${generateSecureIdSuffix(6)}`;
+      const case2PendingModId = `mod_debt_${createUuidV4()}`;
       const pendingModObj: NonNullable<Transaction['pendingAmountModification']> = {
         modId: case2PendingModId,
         requestedBy: actorHandle,
@@ -10446,7 +10446,7 @@ export default function App() {
       }
     }
 
-    const pendingModId = `mod_pend_${Date.now()}_${generateSecureIdSuffix(6)}`;
+    const pendingModId = `mod_pend_${createUuidV4()}`;
     const pendingEditAliases = buildEditTxAliases(tx);
 
     const commitPendingEditState = (serverOpts?: {
@@ -10878,7 +10878,7 @@ export default function App() {
           (t.originalTxId && t.originalTxId === tx.id);
         if (!isMatch) return t;
         const modHist = Array.isArray(t.amountModificationHistory) ? [...t.amountModificationHistory] : [];
-        const acceptModId = pendingMod.modId || `mod_acc_${Date.now()}_${generateSecureIdSuffix(6)}`;
+        const acceptModId = pendingMod.modId || `mod_acc_${createUuidV4()}`;
         if (!modHist.some((h) => h.modId && h.modId === acceptModId)) {
           modHist.push({
             modId: acceptModId,
@@ -11176,7 +11176,7 @@ export default function App() {
         (t.originalTxId && t.originalTxId === tx.id);
       if (!isMatch) return t;
       const modHist = Array.isArray(t.amountModificationHistory) ? [...t.amountModificationHistory] : [];
-      const rejModId = pendingMod.modId || `mod_rej_${Date.now()}_${generateSecureIdSuffix(6)}`;
+      const rejModId = pendingMod.modId || `mod_rej_${createUuidV4()}`;
       if (!modHist.some((h) => h.modId && h.modId === rejModId)) {
         modHist.push({
           modId: rejModId,
@@ -11548,7 +11548,7 @@ export default function App() {
       : (tx.remainingAmount !== undefined ? tx.remainingAmount : Math.abs(tx.signedAmount));
     const txOrigCurr = (tx.originalCurrency || currency) as CurrencyCode;
 
-    const negModId = `mod_neg_${Date.now()}_${generateSecureIdSuffix(6)}`;
+    const negModId = `mod_neg_${createUuidV4()}`;
     const pendingMod = {
       modId: negModId,
       requestedBy: authUser?.username || activeAccount.name,
@@ -11574,7 +11574,7 @@ export default function App() {
         String(prevMod.requestedBy || '').toLowerCase().replace(/^@+/, '') !==
           String(authUser?.username || activeAccount.name || '').toLowerCase().replace(/^@+/, '')
       ) {
-        const supId = prevMod.modId || `mod_sup_${Date.now()}`;
+        const supId = prevMod.modId || `mod_sup_${createUuidV4()}`;
         if (!modHist.some((h) => h.modId && h.modId === supId)) {
           modHist.push({
             modId: supId,
@@ -11956,7 +11956,7 @@ export default function App() {
       ''
     ).replace(/^@+/, '');
 
-    const cancelIdempotencyKey = `cancel_${targetTx.id}_${Date.now()}_${generateSecureIdSuffix(4)}`;
+    const cancelIdempotencyKey = `cancel_${targetTx.id}_${createUuidV4()}`;
     const expectedTxVersion = typeof targetTx.txVersion === 'number' ? targetTx.txVersion : undefined;
 
     setCancelModalState((prev) => ({
@@ -12383,7 +12383,7 @@ export default function App() {
           );
           const history = Array.isArray(d.repaymentHistory) ? [...d.repaymentHistory] : [];
           history.push({
-            repaymentId: `rep_${Date.now()}_${d.id.slice(-4)}`,
+            repaymentId: `rep_${d.id.slice(-4)}_${createUuidV4()}`,
             payerUsername: payerUserClean,
             amount: settleInDebt,
             paidAmount: roundCurrencyAmount(paidSliceInPayCurr, payCurr),
@@ -12489,7 +12489,7 @@ export default function App() {
               const curRem = typeof tx.remainingAmount === 'number' ? tx.remainingAmount : origAmt;
               const history = Array.isArray(tx.repaymentHistory) ? [...tx.repaymentHistory] : [];
               history.push({
-                repaymentId: `rep_${Date.now()}_${generateSecureIdSuffix(6)}`,
+                repaymentId: `rep_${createUuidV4()}`,
                 payerUsername: payerUserClean,
                 amount: curRem,
                 date: verifyNowIso,
@@ -12549,7 +12549,7 @@ export default function App() {
             );
             const history = Array.isArray(tx.repaymentHistory) ? [...tx.repaymentHistory] : [];
             history.push({
-              repaymentId: `rep_${Date.now()}`,
+              repaymentId: `rep_${createUuidV4()}`,
               payerUsername: payerUserClean,
               amount: settleInDebt,
               paidAmount: settleAmt,
@@ -13196,7 +13196,7 @@ export default function App() {
     }
 
     const extNowIso = new Date().toISOString();
-    const extIdDirect = `ext_${Date.now()}_${generateSecureIdSuffix(6)}`;
+    const extIdDirect = `ext_${createUuidV4()}`;
     const applyExtDirectTxs = (baseTxs: Transaction[], srvExtTx?: Transaction): Transaction[] =>
       baseTxs.map((t) => {
         if (!isSettlementTransaction(t) && (targetTx ? isSameDebt(t, targetTx) : expandClientTxAliases(t.id).includes(txId))) {
@@ -13406,7 +13406,7 @@ export default function App() {
           : targetTx.signedAmount < 0)
       : false;
     const extReqIso = new Date().toISOString();
-    const extIdReq = `ext_${Date.now()}_${generateSecureIdSuffix(6)}`;
+    const extIdReq = `ext_${createUuidV4()}`;
 
     const applyExtReqTxs = (baseTxs: Transaction[], srvExtTx?: Transaction): Transaction[] =>
       baseTxs.map((t) => {
@@ -13596,7 +13596,7 @@ export default function App() {
       (!isNaN(prevDueMs) && !isNaN(newDueMs) && newDueMs < prevDueMs)
     );
     const extAccNow = new Date().toISOString();
-    const extAccId = targetTx?.pendingExtension?.extId || `ext_${Date.now()}_${generateSecureIdSuffix(6)}`;
+    const extAccId = targetTx?.pendingExtension?.extId || `ext_${createUuidV4()}`;
     const updatedTxs = prevTxsExtAccept.map((t) => {
       if (!isSettlementTransaction(t) && (targetTx ? isSameDebt(t, targetTx) : expandClientTxAliases(t.id).includes(txId))) {
         const history = Array.isArray(t.extensionHistory) ? [...t.extensionHistory] : [];
@@ -13797,7 +13797,7 @@ export default function App() {
       (!isNaN(prevDueMs) && !isNaN(pendDueMs) && pendDueMs < prevDueMs)
     );
     const extRejNow = new Date().toISOString();
-    const extRejId = targetTx?.pendingExtension?.extId || `ext_${Date.now()}_${generateSecureIdSuffix(6)}`;
+    const extRejId = targetTx?.pendingExtension?.extId || `ext_${createUuidV4()}`;
     const updatedTxs = prevTxsExtReject.map((t) => {
       if (!isSettlementTransaction(t) && (targetTx ? isSameDebt(t, targetTx) : expandClientTxAliases(t.id).includes(txId))) {
         const history = Array.isArray(t.extensionHistory) ? [...t.extensionHistory] : [];
@@ -13998,7 +13998,7 @@ export default function App() {
       (!isNaN(prevDueMs) && !isNaN(pendDueMs) && pendDueMs < prevDueMs)
     );
     const extCanNow = new Date().toISOString();
-    const extCanId = targetTx?.pendingExtension?.extId || `ext_${Date.now()}_${generateSecureIdSuffix(6)}`;
+    const extCanId = targetTx?.pendingExtension?.extId || `ext_${createUuidV4()}`;
     const updatedTxs = prevTxsExtCancel.map((t) => {
       if (!isSettlementTransaction(t) && isSameDebt(t, targetTx)) {
         const history = Array.isArray(t.extensionHistory) ? [...t.extensionHistory] : [];
@@ -14372,7 +14372,7 @@ export default function App() {
     const currentReductionTxsSnap = transactionsRef.current || transactions;
     const currentReductionContactsSnap = contactsRef.current || contacts;
     const nowIso = new Date().toISOString();
-    const waiverRepId = `rep_waiver_${Date.now()}_${generateSecureIdSuffix(6)}`;
+    const waiverRepId = `rep_waiver_${createUuidV4()}`;
     // Build balancing waiver entry upfront (only added locally after server confirmation)
     let waiverTxRecord: Transaction | undefined;
     if (!tx.isRequestCashflow) {
@@ -14477,7 +14477,7 @@ export default function App() {
         if (counterAccount && counterAccount.id !== activeAccount.id) {
           const actorHandle = myClean || authUser?.username || activeAccount.name;
           notificationService.addNotification({
-            id: `red_${tx.id}_${Date.now()}`,
+            id: `red_${tx.id}_${createUuidV4()}`,
             type: 'DEBT_REDUCED',
             title: isArabic ? 'تم تخفيض مبلغ المعاملة' : 'Transaction Amount Reduced',
             message: isArabic

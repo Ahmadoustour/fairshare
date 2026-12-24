@@ -19455,7 +19455,7 @@ app.post(['/api/auth/delete-account', '/auth/delete-account'], async (req, res) 
               if (typeof n.id === 'string' && idMentionsDeletedUser) {
                 if (!nStore.deletedIdsByUser[peerStoreKey]) nStore.deletedIdsByUser[peerStoreKey] = {};
                 nStore.deletedIdsByUser[peerStoreKey][n.id] = Date.now();
-                n.id = `notif_scrubbed_${crypto.randomBytes(6).toString('hex')}`;
+                n.id = `notif_scrubbed_${generateServerUuidV4()}`;
               }
               if (typeof n.message === 'string') n.message = scrubNotifText(n.message);
               if (typeof n.title === 'string') n.title = scrubNotifText(n.title);
@@ -23227,7 +23227,7 @@ app.post(['/api/sync/accounts', '/sync/accounts'], async (req, res) => {
           const newUser: any = {
             id: serverSubUserId,
             parentUserId: String(userId).trim(),
-            username: accUser || (accEmail ? accEmail.split('@')[0] : `user_${Date.now()}`),
+            username: accUser || (accEmail ? accEmail.split('@')[0] : `user_${generateServerUuidV4().replace(/-/g, '').slice(0, 12)}`),
             email: accEmail,
             passwordHash: hashedSubPass,
             passwordHistory: hashedSubPass ? [hashedSubPass] : [],
@@ -29764,7 +29764,7 @@ app.post(['/api/transactions/extend-debt', '/transactions/extend-debt'], async (
               isShortening: finalIsShortening,
             });
       await pushServerNotification(resolvedCounter, {
-        id: `ext_${cleanTxId}_${actionType}_${Date.now()}`,
+        id: `ext_${cleanTxId}_${actionType}_${generateServerUuidV4()}`,
         type: extType,
         title: extTitle,
         message: extMsg,
@@ -34500,7 +34500,7 @@ app.post('/api/transactions/modify-debt', async (req, res) => {
             // Bilateral Counter-Negotiation: The counterparty is presenting a counter-proposal
             // Archive previous proposal in history across ledgers and advance negotiation round
             const supersededEntry = {
-              modId: prevMod.modId || `mod_sup_${cleanTxId}_${Date.now()}`,
+              modId: prevMod.modId || `mod_sup_${cleanTxId}_${generateServerUuidV4()}`,
               modifiedBy: prevMod.requestedBy,
               modifiedByRole: prevMod.requestedByRole,
               previousAmount: prevMod.previousAmount,
@@ -35503,7 +35503,7 @@ app.post('/api/transactions/modify-debt', async (req, res) => {
             currency: modCurr,
           });
           await pushServerNotification(requesterClean, {
-            id: `mod_acc_${cleanTxId}_${Date.now()}`,
+            id: `mod_acc_${cleanTxId}_${generateServerUuidV4()}`,
             type: 'DEBT_MODIFICATION_ACCEPTED',
             title: accTitle,
             message: accMsg,
@@ -35650,7 +35650,7 @@ app.post('/api/transactions/modify-debt', async (req, res) => {
             currency: rejCurr,
           });
           await pushServerNotification(requesterClean, {
-            id: `mod_rej_${cleanTxId}_${Date.now()}`,
+            id: `mod_rej_${cleanTxId}_${generateServerUuidV4()}`,
             type: 'DEBT_MODIFICATION_REJECTED',
             title: rejTitle,
             message: rejMsg,
@@ -36608,7 +36608,7 @@ app.post('/api/transactions/partial-repayment', async (req, res) => {
       const isDirectTxWaiver = Boolean(debtTx?.isDirectDebt || (debtTx?.isDirectCashflow && !debtTx?.isRequestCashflow));
       if (!isDirectTxWaiver && cleanWaiverActor && resolvedCounter && resolvedCounter !== cleanWaiverActor) {
         await pushServerNotification(resolvedCounter, {
-          id: `red_${debtTransactionId}_${Date.now()}`,
+          id: `red_${debtTransactionId}_${generateServerUuidV4()}`,
           type: 'DEBT_REDUCED',
           title: 'تم تخفيض مبلغ المعاملة',
           message: `قام @${cleanWaiverActor} بتخفيض مبلغ المعاملة من ${currentRemaining} ${baseDebtCurrency} الى ${newRemaining} ${baseDebtCurrency}`,
@@ -38551,7 +38551,7 @@ app.post(['/api/debts/netting', '/api/transactions/netting'], async (req, res) =
         if (updatedRem <= 0) settledDebtsCount++;
 
         const netRecord = {
-          repaymentId: `net_${Date.now()}_${d.id}_${suffix}`,
+          repaymentId: `net_${d.id}_${suffix}_${generateServerUuidV4()}`,
           amount: applyNative,
           paidAmount: applyNative,
           paymentCurrency: dCurr,

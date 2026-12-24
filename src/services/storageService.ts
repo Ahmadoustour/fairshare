@@ -6,8 +6,8 @@
 
 import { Contact, Transaction, CurrencyCode, Language, UserAccount, AppSyncMode } from '../types';
 import {
+  createUuidV4,
   generateRandomAccountId,
-  generateSecureIdSuffix,
   isFriendContact,
   pruneExpiredPendingRequests,
   pruneRolling24hContactTimestamps,
@@ -247,7 +247,7 @@ function getDeviceVaultSeed(): string {
     }
   } catch {}
   if (!generated) {
-    generated = `${Date.now().toString(16)}_${generateSecureIdSuffix(24)}`;
+    generated = `${createUuidV4().replace(/-/g, '')}${createUuidV4().replace(/-/g, '').slice(0, 16)}`;
   }
   inMemoryVaultSeed = generated;
   // Never write raw seed material into localStorage in browser contexts with IndexedDB keystore support
@@ -602,7 +602,7 @@ export function protectLocalStorageValue(storageKey: string, plaintext: string):
     crypto.getRandomValues(nb);
     nonce = Array.from(nb, (b) => b.toString(16).padStart(2, '0')).join('');
   } else {
-    nonce = generateSecureIdSuffix(24).padEnd(24, '0').slice(0, 24);
+    nonce = createUuidV4().replace(/-/g, '').slice(0, 24);
   }
   const encoder = new TextEncoder();
   const rawBytes = encoder.encode(plaintext);

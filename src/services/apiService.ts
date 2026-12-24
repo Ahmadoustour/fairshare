@@ -14,6 +14,7 @@ import { Contact, Transaction, AppSyncMode, UserAccount, CurrencyCode } from '..
 import { safeString } from '../utils/safeString';
 import { canonicalizeEmail, areEmailsEqual, asciiToLowerCase } from '../utils/canonicalEmail';
 import { signBiometricChallenge } from '../utils/biometrics';
+import { createUuidV4 } from '../utils/debtMatching';
 import { safeProtectedGet, safeProtectedSet } from './storageService';
 
 let cachedRegistrationHandshake: { token: string; expiresAt: number } | null = null;
@@ -107,16 +108,7 @@ function utf8ByteLength(str: string): number {
   return str.length;
 }
 
-function getSecureRandomHex(byteLen: number = 8): string {
-  try {
-    if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
-      const buf = new Uint8Array(byteLen);
-      crypto.getRandomValues(buf);
-      return Array.from(buf, (b) => b.toString(16).padStart(2, '0')).join('');
-    }
-  } catch {}
-  return Date.now().toString(16);
-}
+let inMemoryFallbackDeviceId = '';
 
 let inMemoryAuthToken = '';
 let authSessionTransitionInFlight = 0;
@@ -345,7 +337,7 @@ function getPoliteApiErrorMessage(
 }
 
 let unloadBackupSeq = 0;
-const UNLOAD_BACKUP_TAB_ID = `${Date.now()}_${getSecureRandomHex(4)}`;
+const UNLOAD_BACKUP_TAB_ID = `tab_${createUuidV4()}`;
 
 export function savePendingUnloadBackup(queueKey: string, params: BackupLedgerParams): void {
   try {
@@ -647,13 +639,16 @@ export function getOrCreateDeviceId(): string {
     if (typeof window !== 'undefined' && window.localStorage) {
       let devId = window.localStorage.getItem('fs_device_id');
       if (!devId) {
-        devId = `dev_${getSecureRandomHex(8)}_${Date.now()}`;
+        devId = `dev_${createUuidV4()}`;
         window.localStorage.setItem('fs_device_id', devId);
       }
       return devId;
     }
   } catch {}
-  return 'dev_web_client';
+  if (!inMemoryFallbackDeviceId) {
+    inMemoryFallbackDeviceId = `dev_${createUuidV4()}`;
+  }
+  return inMemoryFallbackDeviceId;
 }
 
 export interface AuthUser {
@@ -2863,7 +2858,7 @@ export const apiService = {
     const idempotencyKey =
       params.idempotencyKey ||
       params.transaction?.idempotencyKey ||
-      `idemp_${params.transaction?.id || Date.now()}_${getSecureRandomHex(4)}`;
+      `idemp_${params.transaction?.id || 'tx'}_${createUuidV4()}`;
     params.idempotencyKey = idempotencyKey;
     if (params.transaction && typeof params.transaction === 'object') {
       params.transaction.idempotencyKey = idempotencyKey;
@@ -3010,7 +3005,7 @@ export const apiService = {
 
     const effIdempKey =
       params.idempotencyKey ||
-      `resp_${params.actionType}_${params.transactionId}_${Date.now()}_${getSecureRandomHex(4)}`;
+      `resp_${params.actionType}_${params.transactionId}_${createUuidV4()}`;
 
     const sanitizeRespondErr = (rawErr: unknown, statusCode: number): string => {
       if (statusCode === 429) {
@@ -3216,7 +3211,7 @@ export const apiService = {
       const offlineMsg = getOfflineFastFailMessage();
       return { success: false, offline: true, retryable: false, error: offlineMsg, message: offlineMsg };
     }
-    const effEditPendKey = params.idempotencyKey || params.modId || `ep_${params.transactionId}_${Date.now()}_${getSecureRandomHex(4)}`;
+    const effEditPendKey = params.idempotencyKey || params.modId || `ep_${params.transactionId}_${createUuidV4()}`;
     try {
       const executeEditPend = async (tok?: string) => {
         const bodyStr = JSON.stringify({ ...params, idempotencyKey: effEditPendKey, ...(tok ? { stepUpToken: tok } : {}) });
@@ -3316,7 +3311,7 @@ export const apiService = {
       const offlineMsg = getOfflineFastFailMessage();
       return { success: false, offline: true, retryable: false, error: offlineMsg, message: offlineMsg };
     }
-    const idempKey = params.idempotencyKey || `del_${params.transactionId}_${Date.now()}_${getSecureRandomHex(4)}`;
+    const idempKey = params.idempotencyKey || `del_${params.transactionId}_${createUuidV4()}`;
     try {
       const sendReq = async (stepUpToken?: string) => {
         const extraHeaders: Record<string, string> = { 'x-idempotency-key': idempKey };
@@ -3429,7 +3424,7 @@ export const apiService = {
       const offlineMsg = getOfflineFastFailMessage();
       return { success: false, offline: true, retryable: false, error: offlineMsg, message: offlineMsg };
     }
-    const effEditDirKey = params.idempotencyKey || params.modId || `ed_${params.transactionId}_${Date.now()}_${getSecureRandomHex(4)}`;
+    const effEditDirKey = params.idempotencyKey || params.modId || `ed_${params.transactionId}_${createUuidV4()}`;
     try {
       const sendReq = async (tok?: string) => {
         const bodyStr = JSON.stringify({
@@ -3553,7 +3548,7 @@ export const apiService = {
       const offlineMsg = getOfflineFastFailMessage();
       return { success: false, offline: true, retryable: false, error: offlineMsg, message: offlineMsg };
     }
-    const effModDebtKey = params.idempotencyKey || params.modId || `md_${params.actionType}_${params.transactionId}_${Date.now()}_${getSecureRandomHex(4)}`;
+    const effModDebtKey = params.idempotencyKey || params.modId || `md_${params.actionType}_${params.transactionId}_${createUuidV4()}`;
     try {
       const sendReq = async (tok?: string) => {
         const bodyStr = JSON.stringify({
@@ -3672,7 +3667,7 @@ export const apiService = {
       const offlineMsg = getOfflineFastFailMessage();
       return { success: false, offline: true, retryable: false, error: offlineMsg, message: offlineMsg };
     }
-    const effClientRepaymentId = params.clientRepaymentId || params.idempotencyKey || `rep_${Date.now()}_${getSecureRandomHex(4)}`;
+    const effClientRepaymentId = params.clientRepaymentId || params.idempotencyKey || `rep_${createUuidV4()}`;
     const payloadBase = { ...params, clientRepaymentId: effClientRepaymentId, idempotencyKey: effClientRepaymentId };
     try {
       const sendReq = async (tok?: string) => {
@@ -3780,7 +3775,7 @@ export const apiService = {
       const offlineMsg = getOfflineFastFailMessage();
       return { success: false, networkError: true, offline: true, retryable: false, error: offlineMsg };
     }
-    const effCreateDirKey = params.idempotencyKey || (params.transaction as any)?.idempotencyKey || `cd_${params.transaction?.id || Date.now()}_${getSecureRandomHex(4)}`;
+    const effCreateDirKey = params.idempotencyKey || (params.transaction as any)?.idempotencyKey || `cd_${params.transaction?.id || 'tx'}_${createUuidV4()}`;
     try {
       const sendReq = async (tok?: string) => {
         const bodyStr = JSON.stringify({
@@ -4042,7 +4037,7 @@ export const apiService = {
       const offlineMsg = getOfflineFastFailMessage();
       return { success: false, networkError: true, offline: true, retryable: false, error: offlineMsg };
     }
-    const batchFallbackId = `rep_dir_${Date.now()}_${getSecureRandomHex(4)}`;
+    const batchFallbackId = `rep_dir_${createUuidV4()}`;
     const normalizedSettlements = Array.isArray(params.settlements)
       ? params.settlements.map((it, idx) => ({
           ...it,
@@ -4373,7 +4368,7 @@ export const apiService = {
       const offlineMsg = getOfflineFastFailMessage();
       return { success: false, offline: true, retryable: false, error: offlineMsg, message: offlineMsg };
     }
-    const effExtId = params.extId || params.idempotencyKey || `ext_${Date.now()}_${getSecureRandomHex(4)}`;
+    const effExtId = params.extId || params.idempotencyKey || `ext_${createUuidV4()}`;
     const payloadBase = { ...params, extId: effExtId, idempotencyKey: effExtId };
     try {
       const executeExtend = async (tok?: string) => {
@@ -4459,7 +4454,7 @@ export const apiService = {
       const offlineMsg = getOfflineFastFailMessage();
       return { success: false, offline: true, retryable: false, error: offlineMsg, message: offlineMsg };
     }
-    const effRemKey = params.idempotencyKey || `rem_${params.transactionId}_${Date.now()}_${getSecureRandomHex(4)}`;
+    const effRemKey = params.idempotencyKey || `rem_${params.transactionId}_${createUuidV4()}`;
     const bodyStr = JSON.stringify({ ...params, idempotencyKey: effRemKey });
     const execReminder = async () => {
       const res = await fetchWithInteractiveTimeout('/api/transactions/send-debt-reminder', {
@@ -4547,7 +4542,7 @@ export const apiService = {
       const offlineMsg = getOfflineFastFailMessage();
       return { success: false, offline: true, retryable: false, error: offlineMsg, message: offlineMsg };
     }
-    const effMultiId = params.clientMultiSettleId || params.idempotencyKey || `multi_${Date.now()}_${getSecureRandomHex(4)}`;
+    const effMultiId = params.clientMultiSettleId || params.idempotencyKey || `multi_${createUuidV4()}`;
     const payloadBase = { ...params, clientMultiSettleId: effMultiId, idempotencyKey: effMultiId };
     try {
       const sendReq = async (stepUpToken?: string) => {
@@ -4653,7 +4648,7 @@ export const apiService = {
       const offlineMsg = getOfflineFastFailMessage();
       return { success: false, offline: true, retryable: false, error: offlineMsg, message: offlineMsg };
     }
-    const effNetId = params.clientNettingId || params.idempotencyKey || `net_${Date.now()}_${getSecureRandomHex(4)}`;
+    const effNetId = params.clientNettingId || params.idempotencyKey || `net_${createUuidV4()}`;
     const payloadBase = { ...params, clientNettingId: effNetId, idempotencyKey: effNetId };
     try {
       const sendReq = async (stepUpToken?: string) => {
