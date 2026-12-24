@@ -14903,15 +14903,28 @@ async function openAuthenticatedPage(browser, authSession, label, opts = {}) {
   await page.waitForTimeout(200);
 
   const setOfflineMode = async (offline) => {
-    controller.isOffline = offline;
-    controller.allowExpectedNetworkErrors = offline;
-    await page.evaluate((off) => {
-      if (off) sessionStorage.setItem('__b5_offline', '1');
-      else sessionStorage.removeItem('__b5_offline');
-      window.dispatchEvent(new Event(off ? 'offline' : 'online'));
-    }, offline);
-    await context.setOffline(offline);
-    await page.waitForTimeout(150);
+    if (offline) {
+      controller.isOffline = true;
+      controller.allowExpectedNetworkErrors = true;
+      await context.setOffline(true);
+      await page.evaluate(() => {
+        sessionStorage.setItem('__b5_offline', '1');
+        window.dispatchEvent(new Event('offline'));
+      });
+      await page.waitForTimeout(150);
+    } else {
+      controller.isOffline = false;
+      try {
+        await context.setOffline(false);
+        await page.evaluate(() => {
+          sessionStorage.removeItem('__b5_offline');
+          window.dispatchEvent(new Event('online'));
+        });
+        await page.waitForTimeout(150);
+      } finally {
+        controller.allowExpectedNetworkErrors = false;
+      }
+    }
   };
 
   return { context, page, controller, setOfflineMode };
