@@ -12,7 +12,7 @@
 import { Contact, Transaction, AppSyncMode, UserAccount, CurrencyCode } from '../types';
 
 import { safeString } from '../utils/safeString';
-import { canonicalizeEmail, areEmailsEqual } from '../utils/canonicalEmail';
+import { canonicalizeEmail, areEmailsEqual, asciiToLowerCase } from '../utils/canonicalEmail';
 import { signBiometricChallenge } from '../utils/biometrics';
 import { safeProtectedGet, safeProtectedSet } from './storageService';
 
@@ -902,7 +902,7 @@ export function getRegisteredUsersList(): StoredUserRecord[] {
 export function findLocalRegisteredUser(identifier: string): StoredUserRecord | null {
   if (!identifier) return null;
   const rawId = identifier.trim();
-  const cleanId = rawId.toLowerCase();
+  const cleanId = asciiToLowerCase(rawId);
   const cleanIdNoAt = cleanId.replace(/^@+/, '');
   const isEmailInput = cleanId.includes('@');
 
@@ -917,10 +917,9 @@ export function findLocalRegisteredUser(identifier: string): StoredUserRecord | 
       }
       continue;
     }
-    if (u.id === cleanId) return record;
+    if (u.id && u.id.toLowerCase() === cleanId) return record;
     if (u.username && (u.username.toLowerCase() === cleanId || u.username.toLowerCase().replace(/^@+/, '') === cleanIdNoAt)) return record;
     if (u.phone && (u.phone.trim() === rawId || u.phone.trim().toLowerCase() === cleanId)) return record;
-    if (u.name && u.name.trim().toLowerCase() === cleanId) return record;
   }
 
   // Also search local user accounts list

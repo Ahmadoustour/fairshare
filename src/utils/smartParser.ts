@@ -229,7 +229,7 @@ export function calculateNetBalance(
 ): NetBalance {
   const contactTxs = transactions.filter(
     (t) =>
-      (t.contactId === contactId || t.contactName.toLowerCase() === contactName.toLowerCase()) &&
+      (t.contactId ? t.contactId === contactId : t.contactName.toLowerCase() === contactName.toLowerCase()) &&
       !t.isDirectCashflow &&
       t.flowType !== 'INCOME' &&
       t.flowType !== 'EXPENSE' &&
@@ -340,7 +340,7 @@ export function generateWhatsAppSummary(
   // Active dated obligations for this contact (dated expenses, dated revenues, and dated debts)
   const datedItems = transactions.filter(
     (t) =>
-      (t.contactId === contact.id || (t.contactName && t.contactName.toLowerCase() === contact.name.toLowerCase())) &&
+      (t.contactId ? t.contactId === contact.id : Boolean(t.contactName && t.contactName.toLowerCase() === contact.name.toLowerCase())) &&
       Boolean(t.dueDate) &&
       !t.settled &&
       t.status !== 'REJECTED'

@@ -529,7 +529,7 @@ const PENDING_EMAIL_CHANGE_SPLIT_DIR = path.join(DATA_DIR, 'pending_email_change
 const PENDING_DELETION_SPLIT_DIR = path.join(DATA_DIR, 'pending_deletions');
 const RETIRED_EMAILS_SPLIT_DIR = path.join(DATA_DIR, 'retired_emails');
 
-function encodeSplitEntityFilename(rawKey: string): string {
+export function encodeSplitEntityFilename(rawKey: string): string {
   const clean = String(rawKey || '').trim();
   const encoded = encodeURIComponent(clean || '_empty_');
   if (encoded.length <= 140) {
@@ -4131,7 +4131,7 @@ function getStoredPendingRegistrations(): Record<string, PendingRegistration> {
 }
 
 async function getStoredPendingRegistrationByEmail(email: string): Promise<PendingRegistration | undefined> {
-  const clean = String(email || '').trim().toLowerCase();
+  const clean = asciiToLowerCase(String(email || '').trim());
   const canon = canonicalizeEmail(clean);
   if (!clean) return undefined;
 
@@ -5527,9 +5527,9 @@ function findAuthoritativeSingleUser(
   users: ServerUser[],
   opts: { userId?: string; email?: string; username?: string }
 ): { user?: ServerUser; conflict?: boolean } {
-  const cleanId = String(opts.userId || '').trim().toLowerCase();
-  const cleanEmail = String(opts.email || '').trim().toLowerCase();
-  const cleanUname = String(opts.username || '').trim().toLowerCase().replace(/^@+/, '');
+  const cleanId = asciiToLowerCase(String(opts.userId || '').trim());
+  const cleanEmail = asciiToLowerCase(String(opts.email || '').trim());
+  const cleanUname = asciiToLowerCase(String(opts.username || '').trim()).replace(/^@+/, '');
 
   const byId = cleanId
     ? users.find(
@@ -6405,9 +6405,9 @@ function ensureUsersLoadedFromSplitDisk(): ServerUser[] {
 
 function findUserInMemory(id?: string, username?: string, email?: string): ServerUser | undefined {
   const users = ensureUsersLoadedFromSplitDisk();
-  const cleanId = String(id || '').trim().toLowerCase();
-  const cleanUser = String(username || '').trim().toLowerCase().replace(/^@+/, '');
-  const cleanEmail = String(email || '').trim().toLowerCase();
+  const cleanId = asciiToLowerCase(String(id || '').trim());
+  const cleanUser = asciiToLowerCase(String(username || '').trim()).replace(/^@+/, '');
+  const cleanEmail = asciiToLowerCase(String(email || '').trim());
   if (!cleanId && !cleanUser && !cleanEmail) return undefined;
 
   return users.find((u) => {
@@ -6516,7 +6516,7 @@ async function getUserRecord(identifier: string, options?: { forceCloud?: boolea
   const raw = String(identifier || '').trim();
   if (!raw) return undefined;
   ensureRevokedDeletionsLoaded();
-  const clean = raw.toLowerCase();
+  const clean = asciiToLowerCase(raw);
   const cleanNoAt = clean.replace(/^@+/, '');
   const isEmail = clean.includes('@') && !clean.startsWith('@');
   const canonEmail = isEmail ? canonicalizeEmail(clean) : '';
@@ -9572,18 +9572,19 @@ function extractRequestHydrationKeys(req: express.Request): string[] {
 
 // Middleware to ensure scoped per-user Cloudflare hydration (zero full-database downloads)
 app.use(async (req, _res, next) => {
+  const reqPathLow = (req.path || '').toLowerCase();
   const isStaticAsset =
-    req.path.startsWith('/assets') ||
-    req.path.startsWith('/@') ||
-    req.path.startsWith('/src') ||
-    req.path.startsWith('/node_modules') ||
-    (!req.path.startsWith('/api') && !req.path.startsWith('/auth') && req.path.includes('.'));
+    reqPathLow.startsWith('/assets') ||
+    reqPathLow.startsWith('/@') ||
+    reqPathLow.startsWith('/src') ||
+    reqPathLow.startsWith('/node_modules') ||
+    (!reqPathLow.startsWith('/api') && !reqPathLow.startsWith('/auth') && reqPathLow.includes('.'));
 
   const isPingOrHealth =
-    req.path === '/api/ping' ||
-    req.path === '/ping' ||
-    req.path === '/api/health' ||
-    req.path === '/health';
+    reqPathLow === '/api/ping' ||
+    reqPathLow === '/ping' ||
+    reqPathLow === '/api/health' ||
+    reqPathLow === '/health';
 
   if (isCloudflareConfigured() && !isStaticAsset && !isPingOrHealth) {
     const reqKeys = extractRequestHydrationKeys(req);
@@ -10109,7 +10110,7 @@ function extractThreatContext(req: express.Request): ThreatContext {
   const rawDev = String(req.headers['x-device-id'] || req.body?.deviceId || 'dev_client').trim();
   const deviceId = rawDev.replace(/[^a-zA-Z0-9._-]/g, '').slice(0, 64) || 'dev_client';
   const userAgent = String(req.headers['user-agent'] || 'sys_client').trim();
-  const signature = `${ip}::${deviceId}::${userAgent.slice(0, 32)}`;
+  const signature = `${ip}::${deviceId}::${userAgent.toLowerCase().slice(0, 32)}`;
   return { ip, deviceId, userAgent, signature };
 }
 
@@ -10290,9 +10291,9 @@ const DISPOSABLE_EMAIL_DOMAINS = new Set([
   'emailfake.com', 'getnada.com', 'airmail.news', 'byom.de'
 ]);
 
-function isDisposableEmail(email: string | undefined | null): boolean {
+export function isDisposableEmail(email: string | undefined | null): boolean {
   if (!email || !email.includes('@')) return false;
-  const parts = email.trim().toLowerCase().split('@');
+  const parts = asciiToLowerCase(email.trim()).split('@');
   if (parts.length !== 2) return false;
   const domain = parts[1].trim();
   if (DISPOSABLE_EMAIL_DOMAINS.has(domain)) return true;
@@ -10743,14 +10744,12 @@ export function sanitizeSafeText(input: any): string {
     str = str.replace(/<\s*iframe[^>]*>/gi, '');
     str = str.replace(/<\s*[a-zA-Z\/!][^>]*>/gi, '');
   }
-  str = str.replace(/[\u202A-\u202E\u2066-\u2069]/g, '');
+  str = str.replace(/[\u200B\u200E\u200F\u202A-\u202E\u2060-\u2069\uFEFF]/g, '');
   return str.trim();
 }
 
 export function sanitizeUsername(input: any): string {
-  return String(input || '')
-    .trim()
-    .toLowerCase()
+  return asciiToLowerCase(String(input || '').trim())
     .replace(/^@+/, '')
     .replace(/@+$/, '')
     .trim();
@@ -10767,7 +10766,7 @@ const COMMON_PASSWORDS = new Set([
   'changeme', 'root', 'user123', 'fairshare', 'fairshare123', 'p@ssword', 'p@ssword1'
 ]);
 
-function validatePasswordStrength(password: string, username?: string, email?: string): { valid: boolean; reason?: string } {
+export function validatePasswordStrength(password: string, username?: string, email?: string): { valid: boolean; reason?: string } {
   if (!password || typeof password !== 'string') {
     return { valid: false, reason: 'كلمة المرور مطلوبة' };
   }
@@ -10776,31 +10775,34 @@ function validatePasswordStrength(password: string, username?: string, email?: s
     return { valid: false, reason: 'يجب أن لا تقل كلمة المرور عن 8 خانات' };
   }
 
-  const lower = cleanPass.toLowerCase();
-  if (COMMON_PASSWORDS.has(lower)) {
+  const normalizedForCheck = cleanPass.normalize('NFKC').toLowerCase();
+  if (COMMON_PASSWORDS.has(normalizedForCheck)) {
     return { valid: false, reason: 'كلمة المرور ضعيفة، يرجى اختيار كلمة مرور أقوى' };
   }
 
   // Check if username or email prefix is embedded
   if (username) {
-    const uClean = username.toLowerCase().replace(/[^a-z0-9]/g, '');
-    if (uClean.length >= 3 && lower.includes(uClean)) {
+    const uNorm = username.trim().normalize('NFKC').toLowerCase();
+    const uClean = uNorm.replace(/[^a-z0-9]/g, '');
+    if ((uNorm.length >= 3 && normalizedForCheck.includes(uNorm)) || (uClean.length >= 3 && normalizedForCheck.includes(uClean))) {
       return { valid: false, reason: 'لا يجوز تضمين اسم المستخدم كجزء من كلمة المرور' };
     }
   }
   if (email && email.includes('@')) {
-    const localPart = email.split('@')[0].toLowerCase().replace(/[^a-z0-9]/g, '');
-    if (localPart.length >= 3 && lower.includes(localPart)) {
+    const eNorm = email.split('@')[0].trim().normalize('NFKC').toLowerCase();
+    const localPart = eNorm.replace(/[^a-z0-9]/g, '');
+    if ((eNorm.length >= 3 && normalizedForCheck.includes(eNorm)) || (localPart.length >= 3 && normalizedForCheck.includes(localPart))) {
       return { valid: false, reason: 'لا يجوز تضمين البريد الإلكتروني كجزء من كلمة المرور' };
     }
   }
 
   // Character diversity check (at least 3 distinct character classes: uppercase, lowercase, numbers, symbols)
+  const hasSymbol = /[\p{P}\p{S} ]/u.test(cleanPass);
   let classCount = 0;
   if (/[a-z]/.test(cleanPass)) classCount++;
   if (/[A-Z]/.test(cleanPass)) classCount++;
   if (/[0-9]/.test(cleanPass)) classCount++;
-  if (/[^a-zA-Z0-9]/.test(cleanPass)) classCount++;
+  if (hasSymbol) classCount++;
 
   if (classCount < 3) {
     return { valid: false, reason: 'يجب أن تحتوي كلمة المرور على 3 أنواع من: أحرف كبيرة، صغيرة، أرقام، رموز' };
@@ -10811,7 +10813,7 @@ function validatePasswordStrength(password: string, username?: string, email?: s
   if (/[a-z]/.test(cleanPass)) poolSize += 26;
   if (/[A-Z]/.test(cleanPass)) poolSize += 26;
   if (/[0-9]/.test(cleanPass)) poolSize += 10;
-  if (/[^a-zA-Z0-9]/.test(cleanPass)) poolSize += 32;
+  if (hasSymbol) poolSize += 32;
 
   const entropyBits = cleanPass.length * (Math.log(poolSize) / Math.LN2);
   if (entropyBits < 32) {
@@ -10969,8 +10971,8 @@ function generateUniqueTotpSecret(forUserId: string): string {
   return secret;
 }
 
-function base32ToBuffer(base32: string): Buffer {
-  const clean = base32.toUpperCase().replace(/[^A-Z2-7]/g, '');
+export function base32ToBuffer(base32: string): Buffer {
+  const clean = String(base32 || '').replace(/[^a-zA-Z2-7]/g, '').toUpperCase();
   let bits = 0;
   let value = 0;
   const bytes: number[] = [];
@@ -11034,8 +11036,8 @@ async function verifyTotpForUser(user: ServerUser, code: string, usePending = fa
 const BACKUP_CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 const BACKUP_CODE_COUNT = 8;
 
-function normalizeBackupCode(raw: string): string {
-  return String(raw || '').trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
+export function normalizeBackupCode(raw: string): string {
+  return String(raw || '').trim().replace(/[^a-zA-Z0-9]/g, '').toUpperCase();
 }
 
 function generatePlainBackupCode(): string {
@@ -11085,9 +11087,13 @@ async function verifySecondFactorForUser(
   return { valid: false, usedBackupCode: false };
 }
 
-function canonicalizeEmail(email: string | undefined | null): string {
+export function asciiToLowerCase(str: string): string {
+  return str.replace(/[A-Z]/g, (c) => String.fromCharCode(c.charCodeAt(0) + 32));
+}
+
+export function canonicalizeEmail(email: string | undefined | null): string {
   if (!email) return '';
-  const clean = String(email).trim().toLowerCase();
+  const clean = asciiToLowerCase(String(email).trim());
   if (!clean.includes('@')) return clean;
 
   const parts = clean.split('@');
@@ -11105,10 +11111,10 @@ function canonicalizeEmail(email: string | undefined | null): string {
   return `${local}@${domain}`;
 }
 
-function areEmailsEqual(email1: string | undefined | null, email2: string | undefined | null): boolean {
+export function areEmailsEqual(email1: string | undefined | null, email2: string | undefined | null): boolean {
   if (!email1 || !email2) return false;
-  const c1 = String(email1).trim().toLowerCase();
-  const c2 = String(email2).trim().toLowerCase();
+  const c1 = asciiToLowerCase(String(email1).trim());
+  const c2 = asciiToLowerCase(String(email2).trim());
   if (c1 === c2) return true;
 
   const canon1 = canonicalizeEmail(c1);
@@ -11335,7 +11341,7 @@ function checkAndSetOtpRateLimit(
 
   for (const id of identifiers) {
     if (!id) continue;
-    const clean = String(id).trim().toLowerCase();
+    const clean = asciiToLowerCase(String(id).trim());
     if (!clean) continue;
     if (!seenKeys.has(clean)) {
       seenKeys.add(clean);
@@ -12015,7 +12021,8 @@ app.use((req, _res, next) => {
 
 // Multi-Device Immediate Forced Logout & Deleted Account Session Shield
 app.use((req, res, next) => {
-  const reqPath = (req.path || '').toLowerCase();
+  const rawReqPath = (req.path || '').toLowerCase();
+  const reqPath = rawReqPath.length > 1 ? rawReqPath.replace(/\/+$/, '') : rawReqPath;
   if (!isApiRoutePath(reqPath)) {
     return next();
   }
@@ -12967,17 +12974,17 @@ function cleanFromAddress(user: string, envFrom?: string): string {
   return cleaned;
 }
 
-function validateEmail(email: string): { valid: boolean; error?: string } {
-  const clean = String(email || '').trim().toLowerCase();
-  if (!clean) return { valid: false, error: 'البريد الإلكتروني مطلوب' };
-  if (clean.length < 6 || clean.length > 128) {
+export function validateEmail(email: string): { valid: boolean; error?: string } {
+  const raw = String(email || '').trim();
+  if (!raw) return { valid: false, error: 'البريد الإلكتروني مطلوب' };
+  if (raw.length < 6 || raw.length > 128) {
     return { valid: false, error: 'يرجى إدخال بريد إلكتروني صالح' };
   }
   const emailRegex = /^[a-zA-Z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?(?:\.[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)+$/;
-  if (!emailRegex.test(clean) || clean.includes('..')) {
+  if (!emailRegex.test(raw) || raw.includes('..')) {
     return { valid: false, error: 'يرجى إدخال بريد إلكتروني صالح' };
   }
-  const parts = clean.split('@');
+  const parts = raw.split('@');
   if (parts.length !== 2) return { valid: false, error: 'يرجى إدخال بريد إلكتروني صالح' };
   const [local, domain] = parts;
   if (!local || local.length > 64) return { valid: false, error: 'يرجى إدخال بريد إلكتروني صالح' };
@@ -13480,12 +13487,12 @@ function isEmailTakenOnServer(
   excludeEmail?: string,
   excludeUsername?: string
 ): { taken: boolean; reason?: string } {
-  const cleanTarget = String(targetEmail || '').trim().toLowerCase();
+  const cleanTarget = asciiToLowerCase(String(targetEmail || '').trim());
   if (!cleanTarget || !cleanTarget.includes('@')) return { taken: false };
 
   const cleanExId = String(excludeUserId || '').trim().toLowerCase();
-  const cleanExEmail = String(excludeEmail || '').trim().toLowerCase();
-  const cleanExUser = String(excludeUsername || '').trim().toLowerCase().replace(/^@+/, '');
+  const cleanExEmail = asciiToLowerCase(String(excludeEmail || '').trim());
+  const cleanExUser = asciiToLowerCase(String(excludeUsername || '').trim()).replace(/^@+/, '');
 
   // If the target email is explicitly the excluded email (the caller's own email), it is NOT taken
   if (cleanExEmail && areEmailsEqual(cleanExEmail, cleanTarget)) {
@@ -14089,11 +14096,11 @@ function isUsernameTakenOnServer(
   excludeUserId?: string,
   excludeUsername?: string
 ): { taken: boolean; reason?: string } {
-  const cleanTarget = String(targetUsername || '').trim().toLowerCase().replace(/^@+/, '');
+  const cleanTarget = asciiToLowerCase(String(targetUsername || '').trim()).replace(/^@+/, '');
   if (!cleanTarget) return { taken: false };
 
   const cleanExId = String(excludeUserId || '').trim().toLowerCase();
-  const cleanExUser = String(excludeUsername || '').trim().toLowerCase().replace(/^@+/, '');
+  const cleanExUser = asciiToLowerCase(String(excludeUsername || '').trim()).replace(/^@+/, '');
 
   // 1. Check users.json
   const users = getUsers();
@@ -14486,10 +14493,10 @@ const handleCheckAvailability = async (req: express.Request, res: express.Respon
       } catch {}
     }
 
-    const cleanUsername = rawUsername.trim().toLowerCase().replace(/^@+/, '');
-    const cleanEmail = rawEmail.trim().toLowerCase();
+    const cleanUsername = asciiToLowerCase(rawUsername.trim()).replace(/^@+/, '');
+    const cleanEmail = asciiToLowerCase(rawEmail.trim());
     const cleanUserId = rawUserId.trim().toLowerCase();
-    const cleanExcludeEmail = rawExcludeEmail.trim().toLowerCase();
+    const cleanExcludeEmail = asciiToLowerCase(rawExcludeEmail.trim());
 
     if (!cleanUsername && !cleanEmail) {
       return res.status(400).json({
@@ -14746,8 +14753,8 @@ app.post(['/api/auth/register-init', '/auth/register-init'], async (req, res) =>
       return res.status(400).json({ success: false, error: phoneVal.error });
     }
 
-    const cleanUsername = String(username).trim().toLowerCase().replace(/^@+/, '');
-    const cleanEmail = String(email).trim().toLowerCase();
+    const cleanUsername = asciiToLowerCase(String(username).trim()).replace(/^@+/, '');
+    const cleanEmail = asciiToLowerCase(String(email).trim());
     const canonEmail = canonicalizeEmail(cleanEmail);
     lockUsername = cleanUsername;
     lockEmail = cleanEmail;
@@ -14997,8 +15004,8 @@ app.post(['/api/auth/send-verify-email-otp', '/auth/send-verify-email-otp', '/ap
 
     const users = getUsers();
     const cleanUserId = String(userId || auth.authUser.id || '').trim().toLowerCase();
-    const cleanEmail = String(email || '').trim().toLowerCase();
-    const cleanUsername = String(username || req.body?.user?.username || '').trim().toLowerCase().replace(/^@+/, '');
+    const cleanEmail = asciiToLowerCase(String(email || '').trim());
+    const cleanUsername = asciiToLowerCase(String(username || req.body?.user?.username || '').trim()).replace(/^@+/, '');
 
     const resolvedVerify = findAuthoritativeSingleUser(users, {
       userId: cleanUserId,
@@ -15020,19 +15027,27 @@ app.post(['/api/auth/send-verify-email-otp', '/auth/send-verify-email-otp', '/ap
       });
     }
 
-    const targetEmail = (cleanEmail || user.email || '').trim().toLowerCase();
-
-    if (!targetEmail || !targetEmail.includes('@')) {
-      return res.status(400).json({ success: false, error: isAr ? 'يرجى إدخال بريد إلكتروني صالح' : 'Please enter a valid email address.' });
+    const rawTargetEmail = String((email !== undefined && email !== null && String(email).trim() !== '') ? email : (user.email || '')).trim();
+    const targetEmailCheck = validateEmail(rawTargetEmail);
+    if (!targetEmailCheck.valid) {
+      return res.status(400).json({ success: false, error: isAr ? (targetEmailCheck.error || 'يرجى إدخال بريد إلكتروني صالح') : 'Please enter a valid email address.' });
     }
+    if (isDisposableEmail(rawTargetEmail)) {
+      return res.status(400).json({ success: false, error: isAr ? 'لا يُسمح باستخدام البريد الإلكتروني المؤقت' : 'Disposable email addresses are not allowed.' });
+    }
+    const targetEmail = asciiToLowerCase(rawTargetEmail);
 
     // Check if another different user has this email
     const effectiveUserId = user.id || cleanUserId;
+    const effectiveUserIdLow = effectiveUserId ? String(effectiveUserId).trim().toLowerCase() : '';
     const effectiveUsername = user.username || cleanUsername || '';
+    const canonTargetEmail = canonicalizeEmail(targetEmail);
 
     // Clear any previous pending verification for this user or targetEmail so it does not conflict
     pendingEmailVerifications.delete(targetEmail);
+    if (canonTargetEmail && canonTargetEmail !== targetEmail) pendingEmailVerifications.delete(canonTargetEmail);
     if (effectiveUserId) pendingEmailVerifications.delete(effectiveUserId);
+    if (effectiveUserIdLow && effectiveUserIdLow !== effectiveUserId) pendingEmailVerifications.delete(effectiveUserIdLow);
     if (cleanUserId) pendingEmailVerifications.delete(cleanUserId);
 
     const emailCheck = isEmailTakenOnServer(targetEmail, effectiveUserId, user.email, effectiveUsername);
@@ -15045,14 +15060,18 @@ app.post(['/api/auth/send-verify-email-otp', '/auth/send-verify-email-otp', '/ap
       });
     }
 
-    if (user.emailVerified && user.email?.toLowerCase() === targetEmail) {
+    if (user.emailVerified && user.email && areEmailsEqual(user.email, targetEmail)) {
       if ((!isProdRuntime() && process.env.NODE_ENV === 'test') || isAuthorizedLiveTestBot(req)) {
         const otp = generateCsprngDigits(6);
         const vData = { userId: effectiveUserId, otp, email: targetEmail, expiresAt: Date.now() + 15 * 60 * 1000 };
         pendingEmailVerifications.set(targetEmail, vData);
+        if (canonTargetEmail && canonTargetEmail !== targetEmail) pendingEmailVerifications.set(canonTargetEmail, vData);
         if (effectiveUserId) pendingEmailVerifications.set(effectiveUserId, vData);
+        if (effectiveUserIdLow && effectiveUserIdLow !== effectiveUserId) pendingEmailVerifications.set(effectiveUserIdLow, vData);
         saveOtpToFirestoreCloud(targetEmail, { otp, type: 'email_verification', email: targetEmail, userId: effectiveUserId, expiresAt: vData.expiresAt, failedAttempts: 0 });
+        if (canonTargetEmail && canonTargetEmail !== targetEmail) saveOtpToFirestoreCloud(canonTargetEmail, { otp, type: 'email_verification', email: targetEmail, userId: effectiveUserId, expiresAt: vData.expiresAt, failedAttempts: 0 });
         if (effectiveUserId) saveOtpToFirestoreCloud(effectiveUserId, { otp, type: 'email_verification', email: targetEmail, userId: effectiveUserId, expiresAt: vData.expiresAt, failedAttempts: 0 });
+        if (effectiveUserIdLow && effectiveUserIdLow !== effectiveUserId) saveOtpToFirestoreCloud(effectiveUserIdLow, { otp, type: 'email_verification', email: targetEmail, userId: effectiveUserId, expiresAt: vData.expiresAt, failedAttempts: 0 });
         return res.json({ success: true, code: otp, alreadyVerified: true, message: isAr ? 'البريد الإلكتروني موثق ومؤكد بالفعل ✓' : 'Email is already verified and confirmed ✓' });
       }
       return res.json({ success: true, message: isAr ? 'البريد الإلكتروني موثق ومؤكد بالفعل ✓' : 'Email is already verified and confirmed ✓' });
@@ -15086,8 +15105,10 @@ app.post(['/api/auth/send-verify-email-otp', '/auth/send-verify-email-otp', '/ap
       expiresAt: Date.now() + 15 * 60 * 1000,
     };
 
+    const normUserId = user.id ? String(user.id).trim().toLowerCase() : '';
     if (user.id) pendingEmailVerifications.set(user.id, pendingData);
-    if (cleanUserId && cleanUserId !== user.id) pendingEmailVerifications.set(cleanUserId, pendingData);
+    if (normUserId && normUserId !== user.id) pendingEmailVerifications.set(normUserId, pendingData);
+    if (cleanUserId && cleanUserId !== user.id && cleanUserId !== normUserId) pendingEmailVerifications.set(cleanUserId, pendingData);
     pendingEmailVerifications.set(targetEmail, pendingData);
     if (canonicalizeEmail(targetEmail) !== targetEmail) {
       pendingEmailVerifications.set(canonicalizeEmail(targetEmail), pendingData);
@@ -15095,18 +15116,20 @@ app.post(['/api/auth/send-verify-email-otp', '/auth/send-verify-email-otp', '/ap
 
     // Persist to split storage for cross-process and serverless persistence
     await saveStoredPendingEmailVerification(targetEmail, pendingData);
-    if (canonicalizeEmail(targetEmail) !== targetEmail) {
-      await saveStoredPendingEmailVerification(canonicalizeEmail(targetEmail), pendingData);
+    if (canonTargetEmail && canonTargetEmail !== targetEmail) {
+      await saveStoredPendingEmailVerification(canonTargetEmail, pendingData);
     }
     if (user.id) await saveStoredPendingEmailVerification(user.id, pendingData);
-    if (cleanUserId && cleanUserId !== user.id) await saveStoredPendingEmailVerification(cleanUserId, pendingData);
+    if (normUserId && normUserId !== user.id) await saveStoredPendingEmailVerification(normUserId, pendingData);
+    if (cleanUserId && cleanUserId !== user.id && cleanUserId !== normUserId) await saveStoredPendingEmailVerification(cleanUserId, pendingData);
 
     // Save OTP to Firestore Cloud for cross-container serverless routing
     saveOtpToFirestoreCloud(targetEmail, { otp, type: 'email_verification', email: targetEmail, userId: user.id, expiresAt: pendingData.expiresAt, failedAttempts: 0 });
     if (user.id) saveOtpToFirestoreCloud(user.id, { otp, type: 'email_verification', email: targetEmail, userId: user.id, expiresAt: pendingData.expiresAt, failedAttempts: 0 });
-    if (cleanUserId && cleanUserId !== user.id) saveOtpToFirestoreCloud(cleanUserId, { otp, type: 'email_verification', email: targetEmail, userId: user.id, expiresAt: pendingData.expiresAt, failedAttempts: 0 });
-    if (canonicalizeEmail(targetEmail) !== targetEmail) {
-      saveOtpToFirestoreCloud(canonicalizeEmail(targetEmail), { otp, type: 'email_verification', email: targetEmail, userId: user.id, expiresAt: pendingData.expiresAt, failedAttempts: 0 });
+    if (normUserId && normUserId !== user.id) saveOtpToFirestoreCloud(normUserId, { otp, type: 'email_verification', email: targetEmail, userId: user.id, expiresAt: pendingData.expiresAt, failedAttempts: 0 });
+    if (cleanUserId && cleanUserId !== user.id && cleanUserId !== normUserId) saveOtpToFirestoreCloud(cleanUserId, { otp, type: 'email_verification', email: targetEmail, userId: user.id, expiresAt: pendingData.expiresAt, failedAttempts: 0 });
+    if (canonTargetEmail && canonTargetEmail !== targetEmail) {
+      saveOtpToFirestoreCloud(canonTargetEmail, { otp, type: 'email_verification', email: targetEmail, userId: user.id, expiresAt: pendingData.expiresAt, failedAttempts: 0 });
     }
 
     const mailRes = await sendEmailOtp(
@@ -15169,9 +15192,9 @@ app.post(['/api/auth/confirm-verify-email-otp', '/auth/confirm-verify-email-otp'
     }
 
     const cleanOtp = normalizeOtpInputServer(otp, 6);
-    const cleanEmail = email ? String(email).trim().toLowerCase() : '';
+    const cleanEmail = email ? asciiToLowerCase(String(email).trim()) : '';
     const cleanUserId = userId ? String(userId).trim().toLowerCase() : '';
-    const cleanUsername = username ? String(username).trim().toLowerCase().replace(/^@+/, '') : '';
+    const cleanUsername = username ? asciiToLowerCase(String(username).trim()).replace(/^@+/, '') : '';
     const canonEmail = cleanEmail ? canonicalizeEmail(cleanEmail) : '';
     const isArEvOtp = !(req.body?.lang || req.query?.lang || req.headers['x-lang'] || req.headers['accept-language'] || '').toString().toLowerCase().startsWith('en');
     const evOtpThreat = extractThreatContext(req);
@@ -15186,12 +15209,12 @@ app.post(['/api/auth/confirm-verify-email-otp', '/auth/confirm-verify-email-otp'
     ]));
     if (!(await checkSecurityVerifyThrottle(evOtpThrottleKeys, res, isArEvOtp))) return;
     
-    // 1. Look up by userId, cleanUserId, cleanEmail, or canonEmail in memory
+    // 1. Look up by cleanUserId, userId, cleanEmail, or canonEmail in memory
     let pending: PendingEmailVerification | undefined =
       (cleanEmail && pendingEmailVerifications.get(cleanEmail)) ||
       (canonEmail && pendingEmailVerifications.get(canonEmail)) ||
-      (userId && pendingEmailVerifications.get(userId)) ||
-      (cleanUserId && pendingEmailVerifications.get(cleanUserId));
+      (cleanUserId && pendingEmailVerifications.get(cleanUserId)) ||
+      (userId && pendingEmailVerifications.get(userId));
 
     if (!pending) {
       for (const [k, v] of pendingEmailVerifications.entries()) {
@@ -15199,7 +15222,6 @@ app.post(['/api/auth/confirm-verify-email-otp', '/auth/confirm-verify-email-otp'
         const vCanon = vEmail ? canonicalizeEmail(vEmail) : '';
         if (
           (cleanEmail && (vEmail === cleanEmail || vCanon === canonEmail)) ||
-          (userId && (v.userId === userId || k === userId)) ||
           (cleanUserId && (v.userId?.toLowerCase() === cleanUserId || k.toLowerCase() === cleanUserId))
         ) {
           pending = v;
@@ -15213,8 +15235,7 @@ app.post(['/api/auth/confirm-verify-email-otp', '/auth/confirm-verify-email-otp'
       const stored = getStoredPendingEmailVerifications();
       pending = (cleanEmail && stored[cleanEmail]) ||
                 (canonEmail && stored[canonEmail]) ||
-                (cleanUserId && stored[cleanUserId]) ||
-                (userId && stored[userId.toLowerCase()]);
+                (cleanUserId && stored[cleanUserId]);
 
       if (!pending) {
         for (const [k, v] of Object.entries(stored)) {
@@ -15222,8 +15243,7 @@ app.post(['/api/auth/confirm-verify-email-otp', '/auth/confirm-verify-email-otp'
           const vCanon = vEmail ? canonicalizeEmail(vEmail) : '';
           if (
             (cleanEmail && (vEmail === cleanEmail || vCanon === canonEmail)) ||
-            (userId && (v.userId === userId || k === userId.toLowerCase())) ||
-            (cleanUserId && (v.userId?.toLowerCase() === cleanUserId || k === cleanUserId))
+            (cleanUserId && (v.userId?.toLowerCase() === cleanUserId || k.toLowerCase() === cleanUserId))
           ) {
             pending = v;
             break;
@@ -15234,7 +15254,7 @@ app.post(['/api/auth/confirm-verify-email-otp', '/auth/confirm-verify-email-otp'
 
     // 3. Look up from cross-serverless cloud storage (Cloudflare KV / D1 / Firestore)
     if (!pending && isCloudflareConfigured() && getCloudflareConfig().kvNamespaceId) {
-      for (const kvKey of [cleanEmail, canonEmail, userId, cleanUserId].filter(Boolean)) {
+      for (const kvKey of Array.from(new Set([cleanEmail, canonEmail, cleanUserId].filter(Boolean)))) {
         const kvRec = await getCloudflareKV<PendingEmailVerification>(`fairshare_pverif:${encodeURIComponent(kvKey.toLowerCase())}`).catch(() => null);
         if (kvRec && kvRec.otp) {
           pending = kvRec;
@@ -15245,8 +15265,7 @@ app.post(['/api/auth/confirm-verify-email-otp', '/auth/confirm-verify-email-otp'
     if (!pending) {
       const cloudRecord = (cleanEmail ? await getOtpFromFirestoreCloud(cleanEmail) : null) ||
                           (canonEmail && canonEmail !== cleanEmail ? await getOtpFromFirestoreCloud(canonEmail) : null) ||
-                          (userId ? await getOtpFromFirestoreCloud(userId) : null) ||
-                          (cleanUserId && cleanUserId !== userId ? await getOtpFromFirestoreCloud(cleanUserId) : null);
+                          (cleanUserId ? await getOtpFromFirestoreCloud(cleanUserId) : null);
       if (cloudRecord && cloudRecord.otp) {
         const cloudExp = typeof cloudRecord.expiresAt === 'number' ? cloudRecord.expiresAt : 0;
         const cloudAtt = Number(cloudRecord.failedAttempts || 0);
@@ -15513,7 +15532,7 @@ app.post(['/api/auth/register-verify', '/auth/register-verify', '/api/auth/verif
       });
     }
 
-    const cleanEmail = String(email).trim().toLowerCase();
+    const cleanEmail = asciiToLowerCase(String(email).trim());
     const canonEmail = canonicalizeEmail(cleanEmail);
     const cleanOtp = normalizeOtpInputServer(otp, 6);
     const isArRegVer = !(req.body?.lang || req.query?.lang || req.headers['x-lang'] || req.headers['accept-language'] || '').toString().toLowerCase().startsWith('en');
@@ -15686,7 +15705,7 @@ app.post(['/api/auth/register-resend-otp', '/auth/register-resend-otp', '/api/au
       return res.status(400).json({ success: false, error: 'البريد الإلكتروني مطلوب' });
     }
 
-    const cleanEmail = String(email).trim().toLowerCase();
+    const cleanEmail = asciiToLowerCase(String(email).trim());
     const canonEmail = canonicalizeEmail(cleanEmail);
     const bypassCooldown = isAuthorizedTest && req.headers['x-bypass-cooldown'] === 'true';
     const now = Date.now();
@@ -15748,7 +15767,7 @@ app.post(['/api/auth/register-resend-otp', '/auth/register-resend-otp', '/api/au
       });
     }
 
-    const rateLimit = bypassCooldown ? { allowed: true, remainingSec: 0 } : checkAndSetOtpRateLimit([cleanEmail]);
+    const rateLimit = bypassCooldown ? { allowed: true, remainingSec: 0 } : checkAndSetOtpRateLimit(Array.from(new Set([cleanEmail, canonEmail].filter(Boolean))));
     if (!rateLimit.allowed) {
       return res.status(200).json({
         success: false,
@@ -15767,6 +15786,15 @@ app.post(['/api/auth/register-resend-otp', '/auth/register-resend-otp', '/api/au
     pending.resendCount = (pending.resendCount || 0) + 1;
     pendingRegistrations.set(cleanEmail, pending);
     await saveStoredPendingRegistration(cleanEmail, pending);
+    if (canonEmail && canonEmail !== cleanEmail) {
+      pendingRegistrations.set(canonEmail, pending);
+      await saveStoredPendingRegistration(canonEmail, pending);
+    }
+    const storedOrigEmail = pending.userData?.email ? asciiToLowerCase(String(pending.userData.email).trim()) : '';
+    if (storedOrigEmail && storedOrigEmail !== cleanEmail && storedOrigEmail !== canonEmail) {
+      pendingRegistrations.set(storedOrigEmail, pending);
+      await saveStoredPendingRegistration(storedOrigEmail, pending);
+    }
 
     const mailRes = await sendEmailOtp(
       cleanEmail,
@@ -15817,7 +15845,7 @@ app.post(['/api/auth/login', '/auth/login'], async (req, res) => {
     }
 
     const rawId = String(identifier).trim();
-    const cleanId = rawId.toLowerCase();
+    const cleanId = asciiToLowerCase(rawId);
     const cleanIdNoAt = cleanId.replace(/^@+/, '');
     const cleanPass = String(password);
     const isAr = (req.body?.lang || req.query?.lang || req.headers['x-lang'] || req.headers['accept-language'] || '').toString().toLowerCase().startsWith('en') ? false : true;
@@ -15922,7 +15950,11 @@ app.post(['/api/auth/login', '/auth/login'], async (req, res) => {
     // Authoritatively verify user against Cloudflare so deleted accounts cannot log in via stale worker cache
     if (isCloudflareConfigured()) {
       try {
-        const cfAuthoritative = await getUserRecord(isEmailInput ? cleanId : cleanIdNoAt, { forceCloud: true });
+        const localMatchId = matchedUser?.id;
+        let cfAuthoritative = await getUserRecord(isEmailInput ? cleanId : cleanIdNoAt, { forceCloud: true });
+        if (!cfAuthoritative && localMatchId) {
+          cfAuthoritative = await getUserRecord(localMatchId, { forceCloud: true });
+        }
         matchedUser = cfAuthoritative;
       } catch (err) {
         console.warn('[Cloudflare Split User Lookup Warning]', err);
@@ -16426,7 +16458,7 @@ app.post(['/api/auth/change-password', '/auth/change-password', '/api/auth/chang
       for (const [k, entry] of Object.entries(allLedgers)) {
         if (k.endsWith('_accounts_list') && (k.toLowerCase().startsWith(`${authIdLower}_`) || String(entry?.userId || '').toLowerCase() === authIdLower) && entry && Array.isArray(entry.transactions)) {
           const subAcc = entry.transactions.find((a: any) =>
-            (cleanId && (a.id === cleanId || (a.username && a.username.toLowerCase() === cleanId.toLowerCase()) || (a.email && areEmailsEqual(a.email, cleanId)))) ||
+            (cleanId && ((a.id && String(a.id).toLowerCase() === cleanId.toLowerCase()) || (a.username && a.username.toLowerCase() === cleanId.toLowerCase()) || (a.email && areEmailsEqual(a.email, cleanId)))) ||
             (!cleanId && cleanEmail && a.email && areEmailsEqual(a.email, cleanEmail)) ||
             (!cleanId && !cleanEmail && cleanUsername && a.username && a.username.toLowerCase() === cleanUsername)
           );
@@ -16661,7 +16693,7 @@ app.post(['/api/auth/change-password', '/auth/change-password', '/api/auth/chang
 app.post(['/api/auth/send-reset-otp', '/auth/send-reset-otp', '/api/auth/request-password-reset-otp', '/auth/request-password-reset-otp'], async (req, res) => {
   try {
     const { userId, email, username } = req.body;
-    const cleanUsername = username ? String(username).trim().toLowerCase().replace(/^@+/, '') : '';
+    const cleanUsername = username ? asciiToLowerCase(String(username).trim()).replace(/^@+/, '') : '';
     const isAr = (req.body?.lang || req.query?.lang || req.headers['x-lang'] || req.headers['accept-language'] || '').toString().toLowerCase().startsWith('en') ? false : true;
 
     // Honeypot Trap Check
@@ -16687,12 +16719,12 @@ app.post(['/api/auth/send-reset-otp', '/auth/send-reset-otp', '/api/auth/request
       });
     }
 
-    const cleanEmail = email
-      ? String(email).trim().toLowerCase()
-      : (username && String(username).includes('@') ? String(username).trim().toLowerCase() : '');
+    const rawEmailInput = email
+      ? String(email).trim()
+      : (username && String(username).includes('@') ? String(username).trim() : '');
 
     // Strictly validate that a valid registered email address was provided (reject usernames or non-email inputs)
-    if (!cleanEmail || !cleanEmail.includes('@')) {
+    if (!rawEmailInput || !rawEmailInput.includes('@')) {
       return res.status(400).json({
         success: false,
         error: isAr
@@ -16701,15 +16733,16 @@ app.post(['/api/auth/send-reset-otp', '/auth/send-reset-otp', '/api/auth/request
       });
     }
 
-    const emailVal = validateEmail(cleanEmail);
+    const emailVal = validateEmail(rawEmailInput);
     if (!emailVal.valid) {
       return res.status(400).json({
         success: false,
         error: isAr
-          ? 'يرجى إدخال بريد إلكتروني صالح'
+          ? (emailVal.error || 'يرجى إدخال بريد إلكتروني صالح')
           : 'Please enter a valid email address.',
       });
     }
+    const cleanEmail = asciiToLowerCase(rawEmailInput);
 
     let user = await getUserRecord(cleanEmail);
     if (!user) {
@@ -16786,8 +16819,11 @@ app.post(['/api/auth/send-reset-otp', '/auth/send-reset-otp', '/api/auth/request
     };
 
     const canonTargetEmail = targetEmail ? canonicalizeEmail(targetEmail) : '';
+    const normResetUserId = user.id ? String(user.id).trim().toLowerCase() : '';
+    const normReqUserId = userId ? String(userId).trim().toLowerCase() : '';
     if (user.id) pendingPasswordResets.set(user.id, resetData);
-    if (userId) pendingPasswordResets.set(userId, resetData);
+    if (normResetUserId && normResetUserId !== user.id) pendingPasswordResets.set(normResetUserId, resetData);
+    if (normReqUserId && normReqUserId !== normResetUserId) pendingPasswordResets.set(normReqUserId, resetData);
     if (targetEmail) pendingPasswordResets.set(targetEmail, resetData);
     if (canonTargetEmail && canonTargetEmail !== targetEmail) pendingPasswordResets.set(canonTargetEmail, resetData);
     if (cleanEmail) pendingPasswordResets.set(cleanEmail, resetData);
@@ -16854,8 +16890,8 @@ app.post(['/api/auth/reset-password-with-otp', '/auth/reset-password-with-otp'],
     const cleanOtp = normalizeOtpInputServer(otp, 6);
     const cleanNew = String(newPassword);
     const cleanConfirm = String(confirmPassword);
-    const cleanEmail = email ? String(email).trim().toLowerCase() : '';
-    const cleanUsername = username ? String(username).trim().toLowerCase().replace(/^@+/, '') : '';
+    const cleanEmail = email ? asciiToLowerCase(String(email).trim()) : '';
+    const cleanUsername = username ? asciiToLowerCase(String(username).trim()).replace(/^@+/, '') : '';
     const rstOtpThreat = extractThreatContext(req);
     const cleanRstUserId = userId ? String(userId).trim().toLowerCase() : '';
     const canonRstEmail = cleanEmail ? canonicalizeEmail(cleanEmail) : '';
@@ -16915,7 +16951,8 @@ app.post(['/api/auth/reset-password-with-otp', '/auth/reset-password-with-otp'],
       return res.status(400).json({ success: false, error: passStrength.reason });
     }
 
-    let pending = (userId ? pendingPasswordResets.get(userId) : undefined) ||
+    let pending = (cleanRstUserId ? pendingPasswordResets.get(cleanRstUserId) : undefined) ||
+                  (userId ? pendingPasswordResets.get(userId) : undefined) ||
                   (cleanEmail ? pendingPasswordResets.get(cleanEmail) : undefined) ||
                   (canonRstEmail ? pendingPasswordResets.get(canonRstEmail) : undefined);
 
@@ -16923,9 +16960,9 @@ app.post(['/api/auth/reset-password-with-otp', '/auth/reset-password-with-otp'],
       for (const [key, val] of pendingPasswordResets.entries()) {
         if (
           (cleanEmail && val.email && areEmailsEqual(val.email, cleanEmail)) ||
-          (userId && val.userId === userId) ||
+          (cleanRstUserId && val.userId?.toLowerCase() === cleanRstUserId) ||
           (cleanEmail && key.includes('@') && areEmailsEqual(key, cleanEmail)) ||
-          (userId && key === userId)
+          (cleanRstUserId && key.toLowerCase() === cleanRstUserId)
         ) {
           pending = val;
           break;
@@ -16937,14 +16974,14 @@ app.post(['/api/auth/reset-password-with-otp', '/auth/reset-password-with-otp'],
       const stored = getStoredPendingPasswordResets();
       pending = (cleanEmail && stored[cleanEmail]) ||
                 (canonRstEmail && stored[canonRstEmail]) ||
-                (userId && stored[userId.toLowerCase()]);
+                (cleanRstUserId && stored[cleanRstUserId]);
       if (!pending) {
         for (const [key, val] of Object.entries(stored)) {
           if (
             (cleanEmail && val.email && areEmailsEqual(val.email, cleanEmail)) ||
-            (userId && val.userId === userId) ||
+            (cleanRstUserId && val.userId?.toLowerCase() === cleanRstUserId) ||
             (cleanEmail && key.includes('@') && areEmailsEqual(key, cleanEmail)) ||
-            (key.toLowerCase() === (userId || '').toLowerCase())
+            (cleanRstUserId && key.toLowerCase() === cleanRstUserId)
           ) {
             pending = val;
             break;
@@ -17357,14 +17394,15 @@ app.post(['/api/auth/send-email-change-otp', '/auth/send-email-change-otp', '/ap
       });
     }
 
-    const cleanNewEmail = String(newEmail).trim().toLowerCase();
-    const emailVal = validateEmail(cleanNewEmail);
+    const rawNewEmail = String(newEmail).trim();
+    const emailVal = validateEmail(rawNewEmail);
     if (!emailVal.valid) {
       return res.status(400).json({
         success: false,
         error: emailVal.error,
       });
     }
+    const cleanNewEmail = asciiToLowerCase(rawNewEmail);
 
     // Disposable Email Check
     if (isDisposableEmail(cleanNewEmail)) {
@@ -17686,8 +17724,8 @@ app.post(['/api/auth/verify-email-change', '/auth/verify-email-change'], async (
     }
 
     const cleanOtp = normalizeOtpInputServer(otp, 6);
-    const currentEmail = String(req.body.currentEmail || req.body.email || req.body.oldEmail || '').trim().toLowerCase();
-    const currentUsername = String(req.body.username || '').trim().toLowerCase().replace(/^@+/, '');
+    const currentEmail = asciiToLowerCase(String(req.body.currentEmail || req.body.email || req.body.oldEmail || '').trim());
+    const currentUsername = asciiToLowerCase(String(req.body.username || '').trim()).replace(/^@+/, '');
 
     let pending = cleanUserId ? pendingEmailChanges.get(cleanUserId) : undefined;
     if (!pending && currentEmail) {
@@ -17696,11 +17734,9 @@ app.post(['/api/auth/verify-email-change', '/auth/verify-email-change'], async (
     if (!pending) {
       for (const [key, val] of pendingEmailChanges.entries()) {
         if (
-          key === userId ||
-          val.userId === userId ||
           (cleanUserId && (key.toLowerCase() === cleanUserId || val.userId.toLowerCase() === cleanUserId)) ||
-          (currentEmail && (val.oldEmail.toLowerCase() === currentEmail || val.newEmail.toLowerCase() === currentEmail)) ||
-          (req.body.newEmail && val.newEmail.toLowerCase() === String(req.body.newEmail).trim().toLowerCase())
+          (currentEmail && (areEmailsEqual(val.oldEmail, currentEmail) || areEmailsEqual(val.newEmail, currentEmail))) ||
+          (req.body.newEmail && areEmailsEqual(val.newEmail, String(req.body.newEmail)))
         ) {
           pending = val;
           break;
@@ -17708,7 +17744,7 @@ app.post(['/api/auth/verify-email-change', '/auth/verify-email-change'], async (
       }
     }
 
-    const requestedNewEmail = String(req.body.newEmail || '').trim().toLowerCase();
+    const requestedNewEmail = asciiToLowerCase(String(req.body.newEmail || '').trim());
     if (!pending) {
       pending = await getStoredPendingEmailChangeByKeys([
         cleanUserId,
@@ -18387,8 +18423,8 @@ app.post(['/api/auth/delete-account/request-otp', '/auth/delete-account/request-
     if (!auth) return;
 
     const cleanId = String(userId || auth.authUser.id || '').trim().toLowerCase();
-    const cleanEmail = String(email || '').trim().toLowerCase();
-    const cleanUser = String(username || '').trim().toLowerCase().replace(/^@+/, '');
+    const cleanEmail = asciiToLowerCase(String(email || '').trim());
+    const cleanUser = asciiToLowerCase(String(username || '').trim()).replace(/^@+/, '');
 
     const allowedTarget = await canActForAllIdentifiers(auth.authUser, [
       userId || auth.authUser.id,
@@ -18463,9 +18499,10 @@ app.post(['/api/auth/delete-account/request-otp', '/auth/delete-account/request-
 
     const isAuthorizedTest = isAuthorizedLiveTestBot(req);
     const bypassCooldown = isAuthorizedTest && req.headers['x-bypass-cooldown'] === 'true';
+    const canonDelEmail = canonicalizeEmail(targetEmail) || targetEmail;
     const rateLimit = bypassCooldown
       ? { allowed: true, remainingSec: 0 }
-      : checkAndSetOtpRateLimit([`del:${targetUser.id}`, `del:${targetEmail}`]);
+      : checkAndSetOtpRateLimit([`del:${String(targetUser.id || '').trim().toLowerCase()}`, `del:${canonDelEmail}`]);
     if (!rateLimit.allowed) {
       return res.status(200).json({
         success: false,
@@ -18576,8 +18613,8 @@ app.post(['/api/auth/delete-account', '/auth/delete-account'], async (req, res) 
     }
 
     const cleanId = String(userId || authContext?.authUser.id || '').trim().toLowerCase();
-    const cleanEmail = String(email || '').trim().toLowerCase();
-    const cleanUser = String(username || '').trim().toLowerCase().replace(/^@+/, '');
+    const cleanEmail = asciiToLowerCase(String(email || '').trim());
+    const cleanUser = asciiToLowerCase(String(username || '').trim()).replace(/^@+/, '');
 
     if (!cleanId && !cleanEmail && !cleanUser) {
       return res.status(400).json({
@@ -23291,7 +23328,7 @@ const handleResolveIdentifier = async (req: express.Request, res: express.Respon
     if (!rawId) {
       return res.status(400).json({ success: false, error: 'معرف المستخدم أو البريد الإلكتروني مطلوب' });
     }
-    const cleanId = rawId.toLowerCase();
+    const cleanId = asciiToLowerCase(rawId);
     const cleanIdNoAt = cleanId.replace(/^@+/, '');
 
     // Do not leak retiredEmail/newEmail metadata on lookup
@@ -23424,7 +23461,8 @@ app.post(['/api/sync/get-accounts', '/sync/get-accounts'], async (req, res) => {
 
     const ledgers = await getUserLedgers([String(userId)]);
     const accountsKey = `${userId}_accounts_list`;
-    const entry = ledgers[accountsKey];
+    const accountsKeyLower = `${String(userId).trim().toLowerCase()}_accounts_list`;
+    const entry = ledgers[accountsKey] || ledgers[accountsKeyLower];
 
     if (!entry || !Array.isArray(entry.transactions) || entry.transactions.length === 0) {
       return res.json({ success: true, hasData: false, accounts: [] });
@@ -23487,7 +23525,8 @@ app.get(['/api/users/search', '/users/search'], async (req, res) => {
         return;
       }
     }
-    const q = String(req.query.q || req.query.query || '').trim().toLowerCase().replace(/^@/, '');
+    const rawQ = String(req.query.q || req.query.query || '').trim().replace(/^@/, '');
+    const q = rawQ.toLowerCase();
     if (!q || q.length < 2) {
       return res.json({ success: true, users: [] });
     }
@@ -23520,10 +23559,12 @@ app.get(['/api/users/search', '/users/search'], async (req, res) => {
         if (cfg.d1DatabaseId) {
           await ensureD1Table();
           const escapedQ = q.replace(/[\\%_]/g, '\\$&');
+          const escapedRawQ = rawQ.replace(/[\\%_]/g, '\\$&');
           const likePattern = `%${escapedQ}%`;
+          const rawLikePattern = `%${escapedRawQ}%`;
           const rows = await queryCloudflareD1(
-            "SELECT raw_data FROM users WHERE LOWER(username) LIKE ? ESCAPE '\\' OR LOWER(display_name) LIKE ? ESCAPE '\\' LIMIT 25;",
-            [likePattern, likePattern]
+            "SELECT raw_data FROM users WHERE LOWER(username) LIKE ? ESCAPE '\\' OR LOWER(display_name) LIKE ? ESCAPE '\\' OR username LIKE ? ESCAPE '\\' OR display_name LIKE ? ESCAPE '\\' LIMIT 25;",
+            [likePattern, likePattern, rawLikePattern, rawLikePattern]
           );
           if (Array.isArray(rows)) {
             for (const row of rows) {
@@ -23606,7 +23647,8 @@ app.post(['/api/friends/send-request', '/friends/send-request', '/api/friends/re
     }
     await getUsersByKeys([String(senderUserId || ''), cleanSender, cleanTarget].filter(Boolean));
     const allUsers = getUsers();
-    const senderObj = allUsers.find(u => (senderUserId && u.id === senderUserId) || (cleanSender && u.username.toLowerCase() === cleanSender));
+    const senderIdLower = senderUserId ? String(senderUserId).trim().toLowerCase() : '';
+    const senderObj = allUsers.find(u => (senderIdLower && u.id.toLowerCase() === senderIdLower) || (cleanSender && u.username.toLowerCase() === cleanSender));
     const targetObj = allUsers.find(u => u.username.toLowerCase() === cleanTarget || (u.email && areEmailsEqual(u.email, cleanTarget)) || u.id.toLowerCase() === cleanTarget);
 
     if (
@@ -25388,7 +25430,7 @@ app.post(['/api/transactions/create-online', '/transactions/create-online'], asy
     const targetUserPreview = hydratedUsers.find((u) => sanitizeUsername(u.username) === cleanTargetUser);
     const senderPreview =
       hydratedUsers.find((u) => sanitizeUsername(u.username) === cleanSenderUser) ||
-      hydratedUsers.find((u) => u.id === senderUserId && (!cleanSenderUser || sanitizeUsername(u.username) === cleanSenderUser));
+      hydratedUsers.find((u) => String(u.id || '').toLowerCase() === String(senderUserId || '').trim().toLowerCase() && (!cleanSenderUser || sanitizeUsername(u.username) === cleanSenderUser));
     const reqRawCreateAcc = String(req.body?.accountId || transaction?.accountId || '').trim();
     const bilateralLedgerKeys = Array.from(
       new Set([
@@ -25646,7 +25688,7 @@ app.post(['/api/transactions/create-online', '/transactions/create-online'], asy
     const targetUser = users.find((u) => sanitizeUsername(u.username) === cleanTargetUser);
     const sender =
       users.find((u) => sanitizeUsername(u.username) === cleanSenderUser) ||
-      users.find((u) => u.id === senderUserId && (!cleanSenderUser || sanitizeUsername(u.username) === cleanSenderUser));
+      users.find((u) => String(u.id || '').toLowerCase() === String(senderUserId || '').trim().toLowerCase() && (!cleanSenderUser || sanitizeUsername(u.username) === cleanSenderUser));
     const reqCreateAccId = String(req.body?.accountId || transaction?.accountId || '').trim();
     const isReqSubAccId = Boolean(
       reqCreateAccId &&

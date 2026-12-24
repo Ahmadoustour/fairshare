@@ -8,9 +8,13 @@
  * - googlemail.com is unified to gmail.com
  */
 
+export function asciiToLowerCase(str: string): string {
+  return str.replace(/[A-Z]/g, (c) => String.fromCharCode(c.charCodeAt(0) + 32));
+}
+
 export function canonicalizeEmail(email: string | undefined | null): string {
   if (!email) return '';
-  const clean = String(email).trim().toLowerCase();
+  const clean = asciiToLowerCase(String(email).trim());
   if (!clean.includes('@')) return clean;
 
   const parts = clean.split('@');
@@ -30,8 +34,8 @@ export function canonicalizeEmail(email: string | undefined | null): string {
 
 export function areEmailsEqual(email1: string | undefined | null, email2: string | undefined | null): boolean {
   if (!email1 || !email2) return false;
-  const c1 = String(email1).trim().toLowerCase();
-  const c2 = String(email2).trim().toLowerCase();
+  const c1 = asciiToLowerCase(String(email1).trim());
+  const c2 = asciiToLowerCase(String(email2).trim());
   if (c1 === c2) return true;
 
   const canon1 = canonicalizeEmail(c1);

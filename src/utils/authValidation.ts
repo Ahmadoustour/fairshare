@@ -3,13 +3,15 @@
  * Consolidates email, username, and password validation across AuthScreen and AccountSecurityView.
  */
 
+import { asciiToLowerCase } from './canonicalEmail';
+
 export function isValidEmailFormat(val: string): boolean {
-  const clean = String(val || '').trim().toLowerCase();
-  if (!clean || clean.length < 6 || clean.length > 128) return false;
-  if (clean.includes('..')) return false;
+  const raw = String(val || '').trim();
+  if (!raw || raw.length < 6 || raw.length > 128) return false;
+  if (raw.includes('..')) return false;
   const regex = /^[a-zA-Z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?(?:\.[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)+$/;
-  if (!regex.test(clean)) return false;
-  const parts = clean.split('@');
+  if (!regex.test(raw)) return false;
+  const parts = raw.split('@');
   if (parts.length !== 2) return false;
   const [local, domain] = parts;
   if (!local || local.length > 64) return false;
@@ -25,7 +27,7 @@ export const DISPOSABLE_EMAIL_DOMAIN_PATTERNS = [
 ];
 
 export function isDisposableEmailClient(email: string): boolean {
-  const clean = String(email || '').trim().toLowerCase();
+  const clean = asciiToLowerCase(String(email || '').trim());
   const domain = clean.split('@')[1] || '';
   return DISPOSABLE_EMAIL_DOMAIN_PATTERNS.some((pattern) => domain.includes(pattern));
 }
@@ -103,17 +105,19 @@ export function validatePasswordClient(
   const hasLower = /[a-z]/.test(clean);
   const hasUpper = /[A-Z]/.test(clean);
   const hasNumber = /[0-9]/.test(clean);
-  const hasSymbol = /[^a-zA-Z0-9]/.test(clean);
+  const hasSymbol = /[\p{P}\p{S} ]/u.test(clean);
   const classCount = (hasLower ? 1 : 0) + (hasUpper ? 1 : 0) + (hasNumber ? 1 : 0) + (hasSymbol ? 1 : 0);
   const has3Types = classCount >= 3;
 
-  const lower = clean.toLowerCase();
-  const uClean = (uName || '').trim().toLowerCase().replace(/[^a-z0-9]/g, '');
-  const eClean = uEmail && uEmail.includes('@')
-    ? uEmail.split('@')[0].trim().toLowerCase().replace(/[^a-z0-9]/g, '')
+  const lower = clean.normalize('NFKC').toLowerCase();
+  const uNorm = (uName || '').trim().normalize('NFKC').toLowerCase();
+  const uClean = uNorm.replace(/[^a-z0-9]/g, '');
+  const eNorm = uEmail && uEmail.includes('@')
+    ? uEmail.split('@')[0].trim().normalize('NFKC').toLowerCase()
     : '';
-  const containsUsername = Boolean(uClean.length >= 3 && lower.includes(uClean));
-  const containsEmail = Boolean(eClean.length >= 3 && lower.includes(eClean));
+  const eClean = eNorm.replace(/[^a-z0-9]/g, '');
+  const containsUsername = Boolean((uNorm.length >= 3 && lower.includes(uNorm)) || (uClean.length >= 3 && lower.includes(uClean)));
+  const containsEmail = Boolean((eNorm.length >= 3 && lower.includes(eNorm)) || (eClean.length >= 3 && lower.includes(eClean)));
   const noUserOrEmail = !containsUsername && !containsEmail;
 
   const base = {

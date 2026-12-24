@@ -213,11 +213,13 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
   const passHasMinLength = passEval.hasMinLength;
   const passHas3Types = passEval.has3Types;
 
-  const uClean = username.trim().toLowerCase().replace(/[^a-z0-9]/g, '');
-  const eClean = email.includes('@') ? email.split('@')[0].trim().toLowerCase().replace(/[^a-z0-9]/g, '') : '';
-  const passLower = password.toLowerCase();
-  const containsUsername = Boolean(uClean.length >= 3 && passLower.includes(uClean));
-  const containsEmail = Boolean(eClean.length >= 3 && passLower.includes(eClean));
+  const uNorm = username.trim().normalize('NFKC').toLowerCase();
+  const uClean = uNorm.replace(/[^a-z0-9]/g, '');
+  const eNorm = email.includes('@') ? email.split('@')[0].trim().normalize('NFKC').toLowerCase() : '';
+  const eClean = eNorm.replace(/[^a-z0-9]/g, '');
+  const passLower = password.normalize('NFKC').toLowerCase();
+  const containsUsername = Boolean((uNorm.length >= 3 && passLower.includes(uNorm)) || (uClean.length >= 3 && passLower.includes(uClean)));
+  const containsEmail = Boolean((eNorm.length >= 3 && passLower.includes(eNorm)) || (eClean.length >= 3 && passLower.includes(eClean)));
   const passNoUserOrEmail = passEval.noUserOrEmail;
 
   const isPasswordValid = passEval.valid;
@@ -1431,7 +1433,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                     value={username}
                     dir="ltr"
                     onChange={(e) => {
-                      const val = e.target.value.toLowerCase().replace(/[^a-z0-9._]/g, '');
+                      const val = e.target.value.replace(/[^a-zA-Z0-9._]/g, '').toLowerCase();
                       setUsername(val);
                       if (registerFieldErrors.username) {
                         setRegisterFieldErrors((prev) => ({ ...prev, username: undefined }));

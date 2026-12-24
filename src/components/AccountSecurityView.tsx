@@ -30,7 +30,7 @@ import { UserAccount, Contact, Transaction } from '../types';
 import { SecurityConfig, storageService } from '../services/storageService';
 import { AuthUser, apiService, saveRegisteredUser, freeEmailFromLocalRegistries } from '../services/apiService';
 
-import { areEmailsEqual } from '../utils/canonicalEmail';
+import { areEmailsEqual, asciiToLowerCase } from '../utils/canonicalEmail';
 import { Language, formatAccountName, translateServerMessage } from '../utils/translations';
 import { notificationService } from '../services/notificationService';
 import { buildAccountPreDeleteBackupPayload } from '../utils/safeExport';
@@ -807,8 +807,9 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
       return;
     }
 
-    const cleanNew = newEmailInput.trim().toLowerCase();
-    if (!isValidEmailFormat(cleanNew)) {
+    const rawNew = newEmailInput.trim();
+    const cleanNew = asciiToLowerCase(rawNew);
+    if (!isValidEmailFormat(rawNew)) {
       setEmailError(
         isArabic
           ? 'يرجى إدخال بريد إلكتروني صالح'
@@ -940,7 +941,7 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
     const currentUsername = (activeAccount?.username || authUser?.username || '').trim();
 
     if (emailResendCooldown > 0 || emailLoading) return;
-    const cleanNew = newEmailInput.trim().toLowerCase();
+    const cleanNew = asciiToLowerCase(newEmailInput.trim());
 
     setEmailLoading(true);
     const serverUser = await apiService.fetchServerUser(currentUserId, currentUsername);
@@ -1014,7 +1015,7 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
       return;
     }
 
-    const cleanNew = newEmailInput.trim().toLowerCase();
+    const cleanNew = asciiToLowerCase(newEmailInput.trim());
 
     setEmailLoading(true);
     const res = await apiService.verifyEmailChange({
