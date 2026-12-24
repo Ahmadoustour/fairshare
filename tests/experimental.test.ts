@@ -53428,11 +53428,12 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
           transaction: reqTxPayload,
         });
         expect(createRes.status).toBe(200);
+        const createdDatedReqId = createRes.body?.transaction?.id || datedReqId;
 
         const confirmReqRes = await request(app).post('/api/transactions/respond-online').send({
           responderUsername: reg1B.username,
           senderUsername: reg1A.username,
-          transactionId: datedReqId,
+          transactionId: createdDatedReqId,
           actionType: 'CONFIRM',
         });
         expect(confirmReqRes.status).toBe(200);
@@ -53441,7 +53442,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
         const pullB = await request(app).get(`/api/sync/pull?userId=${reg1B.id}&mode=ONLINE`);
         expect(pullB.status).toBe(200);
         const mirroredOnB = (pullB.body.transactions || []).find(
-          (t: any) => t.id === datedReqId || t.originalTxId === datedReqId
+          (t: any) => t.id === createdDatedReqId || t.originalTxId === createdDatedReqId
         );
         expect(mirroredOnB).toBeDefined();
         expect(mirroredOnB.flowType).toBe('INCOME');
@@ -53453,7 +53454,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
           userId: reg1A.id,
           accountId: reg1A.id,
           username: reg1A.username,
-          transactionId: datedReqId,
+          transactionId: createdDatedReqId,
           updates: { originalAmount: 75, signedAmount: -75 },
         });
         expect(directEditRes.status).toBe(403);
@@ -53461,7 +53462,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
 
         // 3. Even when Receiver (reg1B, INCOME) proposes a DECREASE (100 -> 70), it MUST require negotiation/approval (never unilateral)
         const receiverDecRes = await request(app).post('/api/transactions/modify-debt').send({
-          transactionId: datedReqId,
+          transactionId: createdDatedReqId,
           actorUsername: reg1B.username,
           counterpartyUsername: reg1A.username,
           actionType: 'PROPOSE_OR_APPLY',
@@ -53475,7 +53476,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
 
         // 4. Payer (reg1A) approves -> both ledgers update to 70, signs stay (-70 for EXPENSE, +70 for INCOME), walletCash stays 500
         const acceptDecRes = await request(app).post('/api/transactions/modify-debt').send({
-          transactionId: datedReqId,
+          transactionId: createdDatedReqId,
           actorUsername: reg1A.username,
           counterpartyUsername: reg1B.username,
           actionType: 'ACCEPT',
@@ -53486,8 +53487,8 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
 
         const postPullA = await request(app).get(`/api/sync/pull?userId=${reg1A.id}&mode=ONLINE`);
         const postPullB = await request(app).get(`/api/sync/pull?userId=${reg1B.id}&mode=ONLINE`);
-        const txOnA = (postPullA.body.transactions || []).find((t: any) => t.id === datedReqId || t.originalTxId === datedReqId);
-        const txOnB = (postPullB.body.transactions || []).find((t: any) => t.id === datedReqId || t.originalTxId === datedReqId);
+        const txOnA = (postPullA.body.transactions || []).find((t: any) => t.id === createdDatedReqId || t.originalTxId === createdDatedReqId);
+        const txOnB = (postPullB.body.transactions || []).find((t: any) => t.id === createdDatedReqId || t.originalTxId === createdDatedReqId);
 
         expect(txOnA.originalAmount).toBe(70);
         expect(txOnA.remainingAmount).toBe(70);
@@ -72684,13 +72685,16 @@ describe('Comprehensive Verification: Privacy UUIDv4 IDs, Mutual Unfriend, Local
           },
         });
       expect(createMirrorCheck.status).toBe(200);
+      const createdMirrorCheckId = createMirrorCheck.body?.transaction?.id;
+      expect(createdMirrorCheckId).toBeDefined();
+      expect(createdMirrorCheckId).not.toBe(`tx_mirror_privacy_${ts}`);
 
       const restoreBAfterMirror = await request(app)
         .post('/api/sync/restore')
         .set('Authorization', `Bearer ${tokFor(uB)}`)
         .send({ userId: uB.id, accountId: uB.id, username: uB.username, mode: 'ONLINE' });
       const mirroredAtB = (restoreBAfterMirror.body.transactions || []).find(
-        (t: any) => t.originalTxId === `tx_mirror_privacy_${ts}` || t.id === `tx_mirror_privacy_${ts}`
+        (t: any) => t.originalTxId === createdMirrorCheckId || t.id === createdMirrorCheckId
       );
       expect(mirroredAtB).toBeDefined();
       expect(mirroredAtB.contactId).toBe(cardAAtB.id);
