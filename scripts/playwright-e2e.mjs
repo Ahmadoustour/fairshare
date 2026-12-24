@@ -20790,14 +20790,22 @@ async function main() {
             });
             try {
               const batchP = aliceObj.page.waitForResponse((r) => r.url().includes('/api/transactions/sync-direct-batch') && r.status() === 200, { timeout: 25000 });
-              const syncBannerBtn = aliceObj.page.getByRole('button', { name: /مزامنة الآن|إرسال الآن|مزامنة المعاملات/ }).first();
-              if ((await syncBannerBtn.count()) > 0 && (await syncBannerBtn.isVisible().catch(() => false))) {
-                await syncBannerBtn.click();
-              } else {
-                await aliceObj.page.reload({ waitUntil: 'domcontentloaded' });
-                await unlockPinIfLocked(aliceObj.page, '1357');
-              }
               const stepModal = aliceObj.page.locator('div.fixed.inset-0', { hasText: /تأكيد الأمان لمزامنة المعاملات المباشرة|تأكيد الهوية|رمز PIN|Security Check/ }).last();
+              if (!(await stepModal.isVisible().catch(() => false))) {
+                const syncBannerBtn = aliceObj.page.getByRole('button', { name: /مزامنة الآن|إرسال الآن|مزامنة المعاملات/ }).first();
+                if ((await syncBannerBtn.count()) > 0 && (await syncBannerBtn.isVisible().catch(() => false))) {
+                  try {
+                    await syncBannerBtn.click({ timeout: 5000 });
+                  } catch (clickErr) {
+                    if (!(await stepModal.isVisible().catch(() => false))) {
+                      throw clickErr;
+                    }
+                  }
+                } else {
+                  await aliceObj.page.reload({ waitUntil: 'domcontentloaded' });
+                  await unlockPinIfLocked(aliceObj.page, '1357');
+                }
+              }
               await stepModal.waitFor({ state: 'visible', timeout: 10000 });
               assert(await stepModal.isVisible(), 'U18: Step-Up modal MUST be visible on retry flush');
               for (const d of ['1', '3', '5', '7']) {
@@ -22838,14 +22846,22 @@ async function main() {
               const batchRespP = aliceObj.page
                 .waitForResponse((r) => r.url().includes('/api/transactions/sync-direct-batch') && r.status() === 200, { timeout: 25000 })
                 .catch((err) => ({ __err: err }));
-              const syncNowBtn = aliceObj.page.getByRole('button', { name: /مزامنة الآن|إرسال الآن|مزامنة المعاملات/ }).first();
-              if ((await syncNowBtn.count()) > 0 && (await syncNowBtn.isVisible().catch(() => false))) {
-                await syncNowBtn.click();
-              } else {
-                await aliceObj.page.reload({ waitUntil: 'domcontentloaded' });
-                await unlockPinIfLocked(aliceObj.page, '1357');
-              }
               const stepMRetry = aliceObj.page.locator('div.fixed.inset-0', { hasText: /تأكيد الأمان لمزامنة المعاملات المباشرة|تأكيد الهوية|رمز PIN|Security Check/ }).last();
+              if (!(await stepMRetry.isVisible().catch(() => false))) {
+                const syncNowBtn = aliceObj.page.getByRole('button', { name: /مزامنة الآن|إرسال الآن|مزامنة المعاملات/ }).first();
+                if ((await syncNowBtn.count()) > 0 && (await syncNowBtn.isVisible().catch(() => false))) {
+                  try {
+                    await syncNowBtn.click({ timeout: 5000 });
+                  } catch (clickErr) {
+                    if (!(await stepMRetry.isVisible().catch(() => false))) {
+                      throw clickErr;
+                    }
+                  }
+                } else {
+                  await aliceObj.page.reload({ waitUntil: 'domcontentloaded' });
+                  await unlockPinIfLocked(aliceObj.page, '1357');
+                }
+              }
               await stepMRetry.waitFor({ state: 'visible', timeout: 10000 });
               assert(await stepMRetry.isVisible(), 'U22: Step-Up modal MUST open on clean retry flush (no silent skip)');
               for (const d of ['1', '3', '5', '7']) {
