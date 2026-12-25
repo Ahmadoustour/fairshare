@@ -81,16 +81,13 @@
     "src/components/CancelTransactionModal.tsx": "مكون واجهة مستخدم React (CancelTransactionModal) لعرض وإدارة عناصر الشاشة.",
     "src/utils/botChallengeController.ts": "دوال وأدوات مساعدة حسابية ومنطقية (botChallengeController).",
     "src/utils/optimisticSync.ts": "دوال وأدوات مساعدة حسابية ومنطقية (optimisticSync).",
-    "api/server-data/pending_email_verifications.json": "ملف قاعدة بيانات ومستودع JSON لتخزين بيانات (pending_email_verifications) على الخادم.",
-    "api/server-data/pending_password_resets.json": "ملف قاعدة بيانات ومستودع JSON لتخزين بيانات (pending_password_resets) على الخادم.",
-    "api/server-data/pending_registrations.json": "مستودع مؤقت لتخزين طلبات التسجيل المعلقة ورموز التحقق OTP قبل التفعيل.",
-    "api/server-data/retired_emails.json": "سجل تتبع عناوين البريد الإلكتروني القديمة المستبدلة وفك ارتباطها لإتاحتها للجميع.",
     "scripts/live-tests.mjs": "حزمة الاختبارات الحية الموحدة عبر HTTP على الخادم الفعلي، تجمع كافة حزم التحقق الحية الـ 5 بالكامل (البوت الشامل 2686 فحصاً، الثوابت المالية، التعديلات والمحفظة، حد 75/24س، والخصوصية وحذف الحسابات).",
     "scripts/playwright-e2e.mjs": "حزمة اختبارات المتصفح الحقيقي Chromium عبر Playwright الموحدة، تجمع كافة حزم E2E الـ 8 بالكامل (المتصفح الأساسي، 12 سيناريو إعادة التحميل، مصفوفة 70 الأوفلاين، الأصدقاء، M1-M16، الصرف العائم، ثبات 15ث، وعزل إشعارات الحذف وإعادة التسجيل).",
-    "server-data/pending_email_verifications.json": "مستودع مؤقت لطلبات تغيير وتوثيق البريد الإلكتروني المعلقة ورموز OTP الخاصة بها.",
-    "server-data/pending_password_resets.json": "مستودع مؤقت لطلبات استعادة كلمة المرور عبر رمز OTP ومعدلات التقييد.",
-    "server-data/pending_registrations.json": "نسخة مطابقة لمخزن التسجيلات المعلقة لبيئة الخادم الأساسية المحلية.",
-    "server-data/retired_emails.json": "نسخة مطابقة لسجل الإيميلات المحذوفة والمستبدلة لبيئة الخادم الأساسية المحلية.",
-    "tests/experimental.test.ts": "حزمة اختبارات Jest التجريبية والتكاملية والأمنية الموحدة، تجمع كافة حزم الاختبارات الـ 58 بالكامل دون أي إنقاص مع عزل تام للحالة ودعم التجزئة للشرائح."
+    "tests/experimental.test.ts": "حزمة اختبارات Jest التجريبية والتكاملية والأمنية الموحدة، تجمع كافة حزم الاختبارات الـ 58 بالكامل دون أي إنقاص مع عزل تام للحالة ودعم التجزئة للشرائح.",
+    "api/bloomFilters.ts": "ملف تكوين ومصدر برمجي للمشروع (bloomFilters.ts).",
+    "login-log out-sign up-change email and password-delete account.txt": "ملف تكوين ومصدر برمجي للمشروع (login-log out-sign up-change email and password-delete account.txt).",
+    "tests/bloom-filters.test.ts": "حزمة اختبارات وتحقق مؤتمتة (bloom-filters.test.ts) لضمان استقرار العمليات البرمجية والأمنية.",
+    "tests/tx-id-security.test.ts": "حزمة اختبارات وتحقق مؤتمتة (tx-id-security.test.ts) لضمان استقرار العمليات البرمجية والأمنية.",
+    "tests/unicode-case-mapping.test.ts": "حزمة اختبارات وتحقق مؤتمتة (unicode-case-mapping.test.ts) لضمان استقرار العمليات البرمجية والأمنية."
   }
 }

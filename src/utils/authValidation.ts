@@ -26,9 +26,15 @@ export const DISPOSABLE_EMAIL_DOMAIN_PATTERNS = [
   'mohmal', 'throwawaymail', 'crazymailing', 'nada.ltd', 'inboxkitten', 'burnermail',
 ];
 
+export const TRUSTED_EMAIL_DOMAINS_CLIENT: ReadonlySet<string> = new Set([
+  'gmail.com', 'googlemail.com', 'outlook.com', 'hotmail.com', 'live.com',
+  'yahoo.com', 'icloud.com', 'proton.me', 'protonmail.com',
+]);
+
 export function isDisposableEmailClient(email: string): boolean {
   const clean = asciiToLowerCase(String(email || '').trim());
-  const domain = clean.split('@')[1] || '';
+  const domain = (clean.split('@')[1] || '').trim();
+  if (!domain || TRUSTED_EMAIL_DOMAINS_CLIENT.has(domain)) return false;
   return DISPOSABLE_EMAIL_DOMAIN_PATTERNS.some((pattern) => domain.includes(pattern));
 }
 

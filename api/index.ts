@@ -39,6 +39,18 @@ import {
   deleteCloudflareKVByPrefix,
   clearCloudflareDatabase as clearBaseCloudflareDatabase,
 } from './cloudflare.js';
+import {
+  BloomFilter,
+  CountingBloomFilter,
+  RotatingBloomFilter,
+  TRUSTED_EMAIL_DOMAINS,
+  bloomFilters,
+  resetAllBloomFilters,
+  isTrustedEmailDomain,
+  normalizeFilterUsername,
+  normalizeFilterId,
+  normalizeFilterPassword,
+} from './bloomFilters.js';
 
 export {
   type CloudflareConfig,
@@ -56,6 +68,11 @@ export {
   getOtpFromCloudflare,
   deleteOtpFromCloudflare,
   deleteCloudflareKVByPrefix,
+  BloomFilter,
+  CountingBloomFilter,
+  RotatingBloomFilter,
+  bloomFilters,
+  resetAllBloomFilters,
 };
 
 let legacyUsersKvMigratedForCfg = '';
@@ -4163,6 +4180,13 @@ async function getStoredPendingRegistrationByEmail(email: string): Promise<Pendi
   } catch {}
 
   if (isCloudflareConfigured()) {
+    const canSkipRemotePendingReg =
+      bloomFilters.pendingRegistrations.isHydrated() &&
+      !bloomFilters.pendingRegistrations.has(clean) &&
+      (!canon || !bloomFilters.pendingRegistrations.has(canon));
+    if (canSkipRemotePendingReg) {
+      return undefined;
+    }
     const cfg = getCloudflareConfig();
     if (cfg.d1DatabaseId) {
       await ensureD1Table();
@@ -4202,9 +4226,12 @@ async function getStoredPendingRegistrationByEmail(email: string): Promise<Pendi
 
 async function saveStoredPendingRegistration(email: string, data: PendingRegistration): Promise<void> {
   const clean = String(email || '').trim().toLowerCase();
+  const canon = canonicalizeEmail(clean);
   if (!clean) return;
   try {
     writeSplitJsonFile(PENDING_REG_SPLIT_DIR, clean, data);
+    bloomFilters.pendingRegistrations.add(clean);
+    if (canon && canon !== clean) bloomFilters.pendingRegistrations.add(canon);
     if (isCloudflareConfigured()) {
       const cfg = getCloudflareConfig();
       if (cfg.d1DatabaseId) {
@@ -4339,6 +4366,12 @@ function getRetiredEmails(): Map<string, RetiredEmailRecord> {
   }
 
   memoryRetiredEmails = map;
+  for (const k of map.keys()) {
+    bloomFilters.retiredEmails.add(k);
+  }
+  if (!isCloudflareConfigured()) {
+    bloomFilters.retiredEmails.setHydrated(true);
+  }
   return memoryRetiredEmails;
 }
 
@@ -4348,7 +4381,11 @@ async function removeRetiredEmail(email: string): Promise<void> {
   const clean = email.trim().toLowerCase();
   const canon = canonicalizeEmail(clean);
   map.delete(clean);
-  if (canon) map.delete(canon);
+  bloomFilters.retiredEmails.remove(clean);
+  if (canon) {
+    map.delete(canon);
+    if (canon !== clean) bloomFilters.retiredEmails.remove(canon);
+  }
   deleteSplitJsonFile(RETIRED_EMAILS_SPLIT_DIR, clean);
   if (canon && canon !== clean) deleteSplitJsonFile(RETIRED_EMAILS_SPLIT_DIR, canon);
 
@@ -4399,6 +4436,9 @@ async function getRetiredEmailInfoAsync(email: string): Promise<RetiredEmailReco
   const clean = email.trim().toLowerCase();
   const canon = canonicalizeEmail(clean);
   const candidates = Array.from(new Set([clean, canon].filter(Boolean)));
+  if (bloomFilters.retiredEmails.isHydrated() && !candidates.some((c) => bloomFilters.retiredEmails.has(c))) {
+    return undefined;
+  }
   let found: RetiredEmailRecord | undefined;
 
   try {
@@ -4438,8 +4478,14 @@ async function getRetiredEmailInfoAsync(email: string): Promise<RetiredEmailReco
     return undefined;
   }
   const map = getRetiredEmails();
+  const hadClean = map.has(clean);
+  const hadCanon = Boolean(canon && canon !== clean && map.has(canon));
   map.set(clean, found);
-  if (canon) map.set(canon, found);
+  if (!hadClean) bloomFilters.retiredEmails.add(clean);
+  if (canon) {
+    map.set(canon, found);
+    if (canon !== clean && !hadCanon) bloomFilters.retiredEmails.add(canon);
+  }
   writeSplitJsonFile(RETIRED_EMAILS_SPLIT_DIR, clean, found);
   return found;
 }
@@ -4560,6 +4606,7 @@ export function addRevokedSessionToken(tokenOrHash: string, explicitExpMs?: numb
   if (!clean) return;
   revokedSessionTokens.add(clean);
   revokedTokenExpiries.set(clean, getRevokedTokenExpiryMs(clean, explicitExpMs));
+  bloomFilters.revokedSessionTokens.add(clean);
 }
 
 export function pruneExpiredRevokedTokens(now = Date.now()): number {
@@ -4598,8 +4645,11 @@ function ensureRevokedDeletionsLoaded() {
         if (parsed && typeof parsed === 'object') {
           if (Array.isArray(parsed.deletedUserIds)) {
             for (const id of parsed.deletedUserIds) {
-              const clean = String(id || '').trim().toLowerCase();
-              if (clean) revokedDeletedUserIds.add(clean);
+              const clean = normalizeFilterId(id);
+              if (clean) {
+                revokedDeletedUserIds.add(clean);
+                bloomFilters.revokedUsers.add(clean);
+              }
             }
           }
           const savedExpiries = parsed.revokedTokenExpiries && typeof parsed.revokedTokenExpiries === 'object'
@@ -4615,12 +4665,17 @@ function ensureRevokedDeletionsLoaded() {
               if (expMs > nowHydrate) {
                 revokedSessionTokens.add(clean);
                 revokedTokenExpiries.set(clean, expMs);
+                bloomFilters.revokedSessionTokens.add(clean);
               }
             }
           }
         }
       }
     } catch {}
+  }
+  if (!isCloudflareConfigured()) {
+    bloomFilters.revokedUsers.setHydrated(true);
+    bloomFilters.revokedSessionTokens.setHydrated(true);
   }
 }
 
@@ -4672,6 +4727,7 @@ async function markUserIdsRevokedInCloud(userIds: string[]): Promise<void> {
   for (const id of cleanIds) {
     revokedDeletedUserIds.add(id);
     purgedUserIds.add(id);
+    bloomFilters.revokedUsers.add(id);
   }
   saveRevokedDeletions();
 
@@ -4706,9 +4762,14 @@ async function isUserIdRevokedInCloud(userId: string): Promise<boolean> {
   const cleanId = String(userId || '').trim().toLowerCase();
   if (!cleanId) return false;
   if (revokedDeletedUserIds.has(cleanId) || purgedUserIds.has(cleanId)) {
+    bloomFilters.revokedUsers.add(cleanId);
     return true;
   }
   if (!isCloudflareConfigured()) return false;
+  // Zero-false-negative guard: only skip D1/KV when filter has been hydrated from cloud
+  if (bloomFilters.revokedUsers.isHydrated() && !bloomFilters.revokedUsers.has(cleanId)) {
+    return false;
+  }
   const kvKey = `fairshare_revoked_user:${encodeURIComponent(cleanId)}`;
   try {
     const cfg = getCloudflareConfig();
@@ -4717,6 +4778,7 @@ async function isUserIdRevokedInCloud(userId: string): Promise<boolean> {
       const rows = await queryCloudflareD1('SELECT value FROM fairshare_kv WHERE key = ? LIMIT 1;', [kvKey]);
       if (Array.isArray(rows) && rows[0]?.value) {
         revokedDeletedUserIds.add(cleanId);
+        bloomFilters.revokedUsers.add(cleanId);
         saveRevokedDeletions();
         return true;
       }
@@ -4725,6 +4787,7 @@ async function isUserIdRevokedInCloud(userId: string): Promise<boolean> {
       const kvVal = await getCloudflareKV<{ revokedAt?: number }>(kvKey);
       if (kvVal && (kvVal.revokedAt || typeof kvVal === 'object')) {
         revokedDeletedUserIds.add(cleanId);
+        bloomFilters.revokedUsers.add(cleanId);
         saveRevokedDeletions();
         return true;
       }
@@ -5449,8 +5512,16 @@ async function requireAuth(
   if (authUser.emailVerified === false && authUser.createdAt) {
     const age = Date.now() - new Date(authUser.createdAt).getTime();
     if (age > UNVERIFIED_ACCOUNT_PURGE_MS) {
-      if (authUser.id) purgedUserIds.add(authUser.id.toLowerCase());
-      if (authUser.email) purgedUserIds.add(authUser.email.toLowerCase());
+      if (authUser.id) {
+        const purgedId = authUser.id.toLowerCase();
+        purgedUserIds.add(purgedId);
+        bloomFilters.revokedUsers.add(purgedId);
+      }
+      if (authUser.email) {
+        const purgedEmail = authUser.email.toLowerCase();
+        purgedUserIds.add(purgedEmail);
+        bloomFilters.revokedUsers.add(purgedEmail);
+      }
       await cleanUpPurgedUser(authUser.id, authUser.email);
       await deleteUserRecord(authUser);
       res.status(401).json({
@@ -5838,13 +5909,19 @@ async function consumeStepUpTokenAtomic(
   const consumedQuotaKey = parseStepUpQuotaKey(cleanToken, true);
   const tokenQuotaKey = parseStepUpQuotaKey(cleanToken, false);
 
-  const alreadyConsumedOnDisk = Boolean(readSingleSplitJsonFile(QUOTAS_SPLIT_DIR, consumedQuotaKey));
+  const mayBeConsumed =
+    !bloomFilters.consumedStepUpTokens.isHydrated() ||
+    bloomFilters.consumedStepUpTokens.has(cleanToken);
+  const alreadyConsumedOnDisk = mayBeConsumed
+    ? Boolean(readSingleSplitJsonFile(QUOTAS_SPLIT_DIR, consumedQuotaKey))
+    : false;
   let alreadyConsumedInCloud = false;
-  if (!alreadyConsumedOnDisk && isCloudflareConfigured() && getCloudflareConfig().kvNamespaceId) {
+  if (mayBeConsumed && !alreadyConsumedOnDisk && isCloudflareConfigured() && getCloudflareConfig().kvNamespaceId) {
     const kvConsumed = await getCloudflareKV(`fairshare_q:${encodeURIComponent(consumedQuotaKey)}`).catch(() => null);
     alreadyConsumedInCloud = Boolean(kvConsumed);
   }
   if (consumedStepUpTokens.has(cleanToken) || alreadyConsumedOnDisk || alreadyConsumedInCloud) {
+    bloomFilters.consumedStepUpTokens.add(cleanToken);
     return {
       ok: false,
       status: 401,
@@ -5867,6 +5944,7 @@ async function consumeStepUpTokenAtomic(
   }
 
   consumedStepUpTokens.add(cleanToken);
+  bloomFilters.consumedStepUpTokens.add(cleanToken);
   stepUpTokens.delete(cleanToken);
   writeSplitJsonFile(QUOTAS_SPLIT_DIR, consumedQuotaKey, { consumedAt: Date.now() });
   deleteSplitJsonFile(QUOTAS_SPLIT_DIR, tokenQuotaKey);
@@ -6680,13 +6758,13 @@ async function getUserRecord(identifier: string, options?: { forceCloud?: boolea
     if (!remoteUser && cfg.kvNamespaceId) {
       const lookupSplitKVUser = async (): Promise<ServerUser | null> => {
         let kvUser = await getCloudflareKV<ServerUser>(`fairshare_user:${encodeURIComponent(clean)}`);
-        if (!kvUser && cleanNoAt) {
+        if (!kvUser && cleanNoAt && (!bloomFilters.registeredUsers.isHydrated() || bloomFilters.registeredUsers.has(cleanNoAt))) {
           const idxByName = await getCloudflareKV<string>(`fairshare_user_idx_name:${encodeURIComponent(cleanNoAt)}`);
           if (idxByName) {
             kvUser = await getCloudflareKV<ServerUser>(`fairshare_user:${encodeURIComponent(idxByName.toLowerCase())}`);
           }
         }
-        if (!kvUser && isEmail) {
+        if (!kvUser && isEmail && (!bloomFilters.registeredUsers.isHydrated() || bloomFilters.registeredUsers.has(canonEmail || clean) || bloomFilters.registeredUsers.has(clean))) {
           const idxByEmail = await getCloudflareKV<string>(`fairshare_user_idx_email:${encodeURIComponent(canonEmail || clean)}`);
           if (idxByEmail) {
             kvUser = await getCloudflareKV<ServerUser>(`fairshare_user:${encodeURIComponent(idxByEmail.toLowerCase())}`);
@@ -6847,7 +6925,7 @@ async function getUsersByKeys(keys: string[]): Promise<ServerUser[]> {
   return Array.from(results.values());
 }
 
-async function saveUserRecord(user: ServerUser, options?: { strict?: boolean }): Promise<void> {
+async function saveUserRecord(user: ServerUser, options?: { strict?: boolean; prevUserOverride?: ServerUser | null }): Promise<void> {
   if (!user || !user.id) return;
   ensureRevokedDeletionsLoaded();
   const cleanId = String(user.id).trim().toLowerCase();
@@ -6859,6 +6937,7 @@ async function saveUserRecord(user: ServerUser, options?: { strict?: boolean }):
   serverPurgedAt = 0;
   purgedUserIds.delete(cleanId);
   const prevUser = findUserInMemory(cleanId, undefined, undefined);
+  const prevFilterUser = options?.prevUserOverride !== undefined ? options.prevUserOverride : prevUser;
   const nowRecordMs = Date.now();
   const prevRecordMs = typeof prevUser?.recordUpdatedAt === 'number' && Number.isFinite(prevUser.recordUpdatedAt) ? prevUser.recordUpdatedAt : 0;
   const stampedIncoming: ServerUser = {
@@ -6872,9 +6951,35 @@ async function saveUserRecord(user: ServerUser, options?: { strict?: boolean }):
   if (typeof persistedUser.walletCashVersion === 'number') user.walletCashVersion = persistedUser.walletCashVersion;
   user.recordUpdatedAt = persistedUser.recordUpdatedAt;
 
-  const cleanUsername = String(persistedUser.username || '').trim().toLowerCase().replace(/^@+/, '');
+  const cleanUsername = normalizeFilterUsername(persistedUser.username);
   const cleanEmail = String(persistedUser.email || '').trim().toLowerCase();
   const canonEmail = cleanEmail ? canonicalizeEmail(cleanEmail) : '';
+
+  // Keep CountingBloomFilter strictly 1:1 with user identity keys via set diff
+  // so repeated saves (wallet updates, logins, syncs) never inflate/saturate counters.
+  const prevFilterKeys = new Set<string>();
+  if (prevFilterUser) {
+    if (cleanId) prevFilterKeys.add(cleanId);
+    const prevU = normalizeFilterUsername(prevFilterUser.username);
+    if (prevU) prevFilterKeys.add(prevU);
+    const prevE = String(prevFilterUser.email || '').trim().toLowerCase();
+    if (prevE) {
+      prevFilterKeys.add(prevE);
+      const prevCanonE = canonicalizeEmail(prevE);
+      if (prevCanonE) prevFilterKeys.add(prevCanonE);
+    }
+  }
+  const nextFilterKeys = new Set<string>();
+  if (cleanId) nextFilterKeys.add(cleanId);
+  if (cleanUsername) nextFilterKeys.add(cleanUsername);
+  if (cleanEmail) nextFilterKeys.add(cleanEmail);
+  if (canonEmail) nextFilterKeys.add(canonEmail);
+  for (const k of prevFilterKeys) {
+    if (!nextFilterKeys.has(k)) bloomFilters.registeredUsers.remove(k);
+  }
+  for (const k of nextFilterKeys) {
+    if (!prevFilterKeys.has(k)) bloomFilters.registeredUsers.add(k);
+  }
 
   if (isCloudflareConfigured()) {
     const cfg = getCloudflareConfig();
@@ -7054,6 +7159,19 @@ async function deleteUserRecord(
     }
     await Promise.all(ops);
   }
+  const keysToRemoveFromFilter = new Set<string>();
+  keysToRemoveFromFilter.add(cleanId);
+  const finalRemovedUsername = normalizeFilterUsername(existing?.username || extraHints?.username);
+  if (finalRemovedUsername) keysToRemoveFromFilter.add(finalRemovedUsername);
+  const finalRemovedEmail = String(existing?.email || extraHints?.email || '').trim().toLowerCase();
+  if (finalRemovedEmail) {
+    keysToRemoveFromFilter.add(finalRemovedEmail);
+    const finalRemovedCanonEmail = canonicalizeEmail(finalRemovedEmail);
+    if (finalRemovedCanonEmail) keysToRemoveFromFilter.add(finalRemovedCanonEmail);
+  }
+  for (const k of keysToRemoveFromFilter) {
+    bloomFilters.registeredUsers.remove(k);
+  }
 }
 
 async function saveUsers(users: ServerUser[]): Promise<void> {
@@ -7088,7 +7206,7 @@ async function saveUsers(users: ServerUser[]): Promise<void> {
   for (const [cleanId, u] of nextById.entries()) {
     const digest = JSON.stringify(u);
     if (persistedUserHashes.get(cleanId) !== digest) {
-      ops.push(saveUserRecord(u));
+      ops.push(saveUserRecord(u, { prevUserOverride: prevById.get(cleanId) ?? null }));
     }
   }
 
@@ -7521,8 +7639,12 @@ async function pruneExpiredPendingRequestsDetailedForLedgers(
   for (const expRef of expiredPrepaidRefunds) {
     const canonId = expRef.canonicalId;
     const quotaKey = `prepaid_exp_refund::${hashSessionToken(canonId).slice(0, 32)}`;
-    const alreadyOnDisk = Boolean(readSingleSplitJsonFile(QUOTAS_SPLIT_DIR, quotaKey));
+    const alreadyOnDisk =
+      !bloomFilters.expiredPrepaidRefunds.isHydrated() || bloomFilters.expiredPrepaidRefunds.has(canonId)
+        ? Boolean(readSingleSplitJsonFile(QUOTAS_SPLIT_DIR, quotaKey))
+        : false;
     if (expiredPrepaidRefundedSet.has(canonId) || alreadyOnDisk) {
+      bloomFilters.expiredPrepaidRefunds.add(canonId);
       continue;
     }
 
@@ -7545,6 +7667,7 @@ async function pruneExpiredPendingRequestsDetailedForLedgers(
           // Already claimed by another worker or D1 temporarily unavailable (fail closed to prevent double-refund)
           if (Array.isArray(checkRes) && checkRes[0]?.holder) {
             expiredPrepaidRefundedSet.add(canonId);
+            bloomFilters.expiredPrepaidRefunds.add(canonId);
             writeSplitJsonFile(QUOTAS_SPLIT_DIR, quotaKey, refundMarker);
           }
           continue;
@@ -7553,6 +7676,7 @@ async function pruneExpiredPendingRequestsDetailedForLedgers(
         const kvRec = await getCloudflareKV(`fairshare_q:${encodeURIComponent(quotaKey)}`).catch(() => null);
         if (kvRec) {
           expiredPrepaidRefundedSet.add(canonId);
+          bloomFilters.expiredPrepaidRefunds.add(canonId);
           writeSplitJsonFile(QUOTAS_SPLIT_DIR, quotaKey, refundMarker);
           continue;
         }
@@ -7561,6 +7685,7 @@ async function pruneExpiredPendingRequestsDetailedForLedgers(
       }
     }
     expiredPrepaidRefundedSet.add(canonId);
+    bloomFilters.expiredPrepaidRefunds.add(canonId);
     writeSplitJsonFile(QUOTAS_SPLIT_DIR, quotaKey, refundMarker);
     if (isCloudflareConfigured() && getCloudflareConfig().kvNamespaceId && getCloudflareConfig().d1DatabaseId) {
       await putCloudflareKV(`fairshare_q:${encodeURIComponent(quotaKey)}`, refundMarker).catch(() => {});
@@ -8487,7 +8612,11 @@ async function getUserLedgers(userKeys: string[], options?: { forceRefresh?: boo
       const cfg = getCloudflareConfig();
       const loadKVUserLedgers = async () => {
         const indexLists = await Promise.all(
-          activeQueryKeys.map((uk) => getCloudflareKV<string[]>(`fairshare_user_ledger_keys:${encodeURIComponent(uk)}`))
+          activeQueryKeys.map((uk) =>
+            bloomFilters.userLedgerKeys.isHydrated() && !bloomFilters.userLedgerKeys.has(uk)
+              ? Promise.resolve<string[] | null>(null)
+              : getCloudflareKV<string[]>(`fairshare_user_ledger_keys:${encodeURIComponent(uk)}`)
+          )
         );
         remoteQuerySucceeded = true;
         const candidateKeys = new Set<string>(Object.keys(result));
@@ -8686,6 +8815,7 @@ async function deleteLedgerKeys(keys: string[]): Promise<void> {
             const remaining = existingIdx.filter((k) => !targetSet.has(k));
             if (remaining.length === 0) {
               await deleteCloudflareKV(idxKey);
+              bloomFilters.userLedgerKeys.remove(ow);
             } else if (remaining.length !== existingIdx.length) {
               await putCloudflareKV(idxKey, remaining);
             }
@@ -8888,8 +9018,12 @@ async function saveLedgerKeys(
             const idxKey = `fairshare_user_ledger_keys:${encodeURIComponent(ow)}`;
             return (async () => {
               const existing = (await getCloudflareKV<string[]>(idxKey)) || [];
+              const wasEmpty = !Array.isArray(existing) || existing.length === 0;
               const combined = Array.from(new Set([...(Array.isArray(existing) ? existing : []), ...newKeys]));
               await putCloudflareKV(idxKey, combined);
+              if (wasEmpty && combined.length > 0) {
+                bloomFilters.userLedgerKeys.add(ow);
+              }
             })().catch(() => {});
           })
         );
@@ -9912,6 +10046,10 @@ async function saveStoredPendingEmailVerification(key: string, data: PendingEmai
   const clean = key.toLowerCase();
   try {
     writeSplitJsonFile(PENDING_VERIF_SPLIT_DIR, clean, data);
+    for (const alias of [clean, data.userId, data.email, data.email ? canonicalizeEmail(data.email) : '']) {
+      const aClean = normalizeFilterId(alias);
+      if (aClean) bloomFilters.pendingEmailVerifications.add(aClean);
+    }
     if (isCloudflareConfigured() && getCloudflareConfig().kvNamespaceId) {
       await putCloudflareKV(`fairshare_pverif:${encodeURIComponent(clean)}`, data).catch(() => {});
     }
@@ -9965,6 +10103,10 @@ async function saveStoredPendingPasswordReset(key: string, data: PendingPassword
   const clean = key.toLowerCase();
   try {
     writeSplitJsonFile(PENDING_RESET_SPLIT_DIR, clean, data);
+    for (const alias of [clean, data.userId, data.email, data.email ? canonicalizeEmail(data.email) : '']) {
+      const aClean = normalizeFilterId(alias);
+      if (aClean) bloomFilters.pendingPasswordResets.add(aClean);
+    }
     if (isCloudflareConfigured() && getCloudflareConfig().kvNamespaceId) {
       await putCloudflareKV(`fairshare_preset:${encodeURIComponent(clean)}`, data).catch(() => {});
     }
@@ -10020,6 +10162,7 @@ async function getStoredPendingEmailChangeByKeys(keys: string[]): Promise<Pendin
     for (const rawKey of keys) {
       const clean = String(rawKey || '').trim().toLowerCase();
       if (!clean) continue;
+      if (bloomFilters.pendingEmailChanges.isHydrated() && !bloomFilters.pendingEmailChanges.has(clean)) continue;
       const kvRec = await getCloudflareKV<PendingEmailChange>(`fairshare_pechg:${encodeURIComponent(clean)}`).catch(() => null);
       if (kvRec && kvRec.otp) return kvRec;
     }
@@ -10032,6 +10175,18 @@ async function saveStoredPendingEmailChange(key: string, data: PendingEmailChang
   const clean = key.toLowerCase();
   try {
     writeSplitJsonFile(PENDING_EMAIL_CHANGE_SPLIT_DIR, clean, data);
+    for (const alias of [
+      clean,
+      data.userId,
+      data.username,
+      data.oldEmail,
+      data.oldEmail ? canonicalizeEmail(data.oldEmail) : '',
+      data.newEmail,
+      data.newEmail ? canonicalizeEmail(data.newEmail) : '',
+    ]) {
+      const aClean = normalizeFilterId(alias);
+      if (aClean) bloomFilters.pendingEmailChanges.add(aClean);
+    }
     if (isCloudflareConfigured() && getCloudflareConfig().kvNamespaceId) {
       await putCloudflareKV(`fairshare_pechg:${encodeURIComponent(clean)}`, data).catch(() => {});
     }
@@ -10072,6 +10227,7 @@ async function getStoredPendingDeletionByKeys(keys: string[]): Promise<PendingAc
     for (const rawKey of keys) {
       const clean = String(rawKey || '').trim().toLowerCase();
       if (!clean) continue;
+      if (bloomFilters.pendingAccountDeletions.isHydrated() && !bloomFilters.pendingAccountDeletions.has(clean)) continue;
       const kvRec = await getCloudflareKV<PendingAccountDeletion>(`fairshare_pdel:${encodeURIComponent(clean)}`).catch(() => null);
       if (kvRec && kvRec.otp) return kvRec;
       const d1OtpRec = await getOtpFromCloudflareCloud(`pdel:${clean}`).catch(() => null);
@@ -10095,6 +10251,16 @@ async function saveStoredPendingDeletion(key: string, data: PendingAccountDeleti
   const clean = key.toLowerCase();
   try {
     writeSplitJsonFile(PENDING_DELETION_SPLIT_DIR, clean, data);
+    for (const alias of [
+      clean,
+      data.userId,
+      normalizeFilterUsername(data.username),
+      data.email,
+      data.email ? canonicalizeEmail(data.email) : '',
+    ]) {
+      const aClean = normalizeFilterId(alias);
+      if (aClean) bloomFilters.pendingAccountDeletions.add(aClean);
+    }
     if (isCloudflareConfigured()) {
       await putCloudflareKV(`fairshare_pdel:${encodeURIComponent(clean)}`, data).catch(() => {});
       await saveOtpToCloudflareCloud(`pdel:${clean}`, {
@@ -10412,7 +10578,9 @@ export function isDisposableEmail(email: string | undefined | null): boolean {
   const parts = asciiToLowerCase(email.trim()).split('@');
   if (parts.length !== 2) return false;
   const domain = parts[1].trim();
-  if (DISPOSABLE_EMAIL_DOMAINS.has(domain)) return true;
+  // Explicit whitelist protects trusted providers from any Bloom filter false positive
+  if (isTrustedEmailDomain(domain) || TRUSTED_EMAIL_DOMAINS.has(domain)) return false;
+  if (DISPOSABLE_EMAIL_DOMAINS.has(domain) || bloomFilters.disposableDomains.has(domain)) return true;
 
   const disposablePatterns = [
     'tempmail', 'temp-mail', 'yopmail', 'mailinator', '10minute', 'guerrilla',
@@ -10454,8 +10622,14 @@ export const purgedUserIds = new Set<string>();
 async function cleanUpPurgedUser(userId: string, email?: string): Promise<void> {
   const cleanId = String(userId || '').trim().toLowerCase();
   const cleanEmail = String(email || '').trim().toLowerCase();
-  if (cleanId) purgedUserIds.add(cleanId);
-  if (cleanEmail) purgedUserIds.add(cleanEmail);
+  if (cleanId) {
+    purgedUserIds.add(cleanId);
+    bloomFilters.revokedUsers.add(cleanId);
+  }
+  if (cleanEmail) {
+    purgedUserIds.add(cleanEmail);
+    bloomFilters.revokedUsers.add(cleanEmail);
+  }
 
   // 1. Remove user's ledgers & filter unverified sub-account from _accounts_list
   const scopedLedgers = cleanId ? await getUserLedgers([cleanId]) : {};
@@ -10891,8 +11065,8 @@ export function validatePasswordStrength(password: string, username?: string, em
     return { valid: false, reason: 'يجب أن لا تقل كلمة المرور عن 8 خانات' };
   }
 
-  const normalizedForCheck = cleanPass.normalize('NFKC').toLowerCase();
-  if (COMMON_PASSWORDS.has(normalizedForCheck)) {
+  const normalizedForCheck = normalizeFilterPassword(cleanPass);
+  if (COMMON_PASSWORDS.has(normalizedForCheck) || bloomFilters.commonPasswords.has(normalizedForCheck)) {
     return { valid: false, reason: 'كلمة المرور ضعيفة، يرجى اختيار كلمة مرور أقوى' };
   }
 
@@ -12323,6 +12497,7 @@ app.post(['/api/test/reset', '/test/reset'], async (req, res) => {
   recentlySettledTransactions.clear();
   recentlySettledCanonicalOrigin.clear();
   activeRegistrationLocks.clear();
+  resetAllBloomFilters();
   checkAvailBotStrikes.clear();
   registrationHandshakeTokens.clear();
   handshakeIpRateLimits.clear();
@@ -14379,8 +14554,18 @@ async function checkCloudUserExists(
   // 1. Reconcile split Cloudflare user storage per queried username/email FIRST so stale local caches are pruned
   if (isCloudflareConfigured()) {
     try {
-      const probeKeys = [cleanUser, cleanEmail].filter(Boolean);
-      const cfUsers = await getUsersByKeys(probeKeys);
+      const rawProbeKeys = [cleanUser, cleanEmail].filter(Boolean);
+      const probeKeys = bloomFilters.registeredUsers.isHydrated()
+        ? rawProbeKeys.filter((k) => {
+            if (bloomFilters.registeredUsers.has(k)) return true;
+            if (k.includes('@')) {
+              const canon = canonicalizeEmail(k);
+              if (canon && bloomFilters.registeredUsers.has(canon)) return true;
+            }
+            return false;
+          })
+        : rawProbeKeys;
+      const cfUsers = probeKeys.length > 0 ? await getUsersByKeys(probeKeys) : [];
       for (const u of cfUsers) {
         if (isUserIgnored(u)) continue;
         const uId = String(u.id || '').trim().toLowerCase();
@@ -15371,7 +15556,9 @@ app.post(['/api/auth/confirm-verify-email-otp', '/auth/confirm-verify-email-otp'
     // 3. Look up from cross-serverless cloud storage (Cloudflare KV / D1 / Firestore)
     if (!pending && isCloudflareConfigured() && getCloudflareConfig().kvNamespaceId) {
       for (const kvKey of Array.from(new Set([cleanEmail, canonEmail, cleanUserId].filter(Boolean)))) {
-        const kvRec = await getCloudflareKV<PendingEmailVerification>(`fairshare_pverif:${encodeURIComponent(kvKey.toLowerCase())}`).catch(() => null);
+        const cleanKvKey = kvKey.toLowerCase();
+        if (bloomFilters.pendingEmailVerifications.isHydrated() && !bloomFilters.pendingEmailVerifications.has(cleanKvKey)) continue;
+        const kvRec = await getCloudflareKV<PendingEmailVerification>(`fairshare_pverif:${encodeURIComponent(cleanKvKey)}`).catch(() => null);
         if (kvRec && kvRec.otp) {
           pending = kvRec;
           break;
@@ -17108,7 +17295,9 @@ app.post(['/api/auth/reset-password-with-otp', '/auth/reset-password-with-otp'],
 
     if (!pending && isCloudflareConfigured() && getCloudflareConfig().kvNamespaceId) {
       for (const kvKey of Array.from(new Set([cleanEmail, canonRstEmail, userId].filter(Boolean)))) {
-        const kvRec = await getCloudflareKV<PendingPasswordReset>(`fairshare_preset:${encodeURIComponent(String(kvKey).toLowerCase())}`).catch(() => null);
+        const cleanKvKey = String(kvKey).toLowerCase();
+        if (bloomFilters.pendingPasswordResets.isHydrated() && !bloomFilters.pendingPasswordResets.has(cleanKvKey)) continue;
+        const kvRec = await getCloudflareKV<PendingPasswordReset>(`fairshare_preset:${encodeURIComponent(cleanKvKey)}`).catch(() => null);
         if (kvRec && kvRec.otp) {
           pending = kvRec;
           break;
@@ -19012,7 +19201,10 @@ app.post(['/api/auth/delete-account', '/auth/delete-account'], async (req, res) 
         (targetUemail && areEmailsEqual(uEmail, targetUemail));
       if (!isOwned) continue;
 
-      if (uId) revokedDeletedUserIds.add(uId);
+      if (uId) {
+        revokedDeletedUserIds.add(uId);
+        bloomFilters.revokedUsers.add(uId);
+      }
       if (Array.isArray(u.activeSessions)) {
         for (const s of u.activeSessions) {
           if (s?.tokenHash) addRevokedSessionToken(s.tokenHash);
@@ -19304,6 +19496,7 @@ app.post(['/api/auth/delete-account', '/auth/delete-account'], async (req, res) 
       if (cfg.kvNamespaceId) {
         for (const ow of [...allDeletedOwnerIds, ...ownerInfo.ownerUsernames]) {
           cloudPurgeOps.push(deleteCloudflareKV(`fairshare_user_ledger_keys:${encodeURIComponent(ow)}`).catch(() => {}));
+          bloomFilters.userLedgerKeys.remove(ow);
         }
         for (const lk of allDeletedLedgerKeys) {
           cloudPurgeOps.push(deleteCloudflareKV(`fairshare_ledger:${encodeURIComponent(lk)}`).catch(() => {}));
@@ -19755,6 +19948,7 @@ app.post(['/api/auth/delete-all-accounts', '/auth/delete-all-accounts', '/api/ad
     registrationHandshakeTokens.clear();
     otpRateLimits.clear();
     globalRateLimitStore.clear();
+    resetAllBloomFilters();
 
     // Clear split disk directories & auxiliary stores
     clearSplitDir(USERS_SPLIT_DIR);
@@ -42011,8 +42205,16 @@ app.post('/api/auth/validate-session', async (req, res) => {
     if (user.emailVerified === false && user.createdAt) {
       const age = Date.now() - new Date(user.createdAt).getTime();
       if (age > UNVERIFIED_ACCOUNT_PURGE_MS) {
-        if (user.id) purgedUserIds.add(user.id.toLowerCase());
-        if (user.email) purgedUserIds.add(user.email.toLowerCase());
+        if (user.id) {
+          const purgedId = user.id.toLowerCase();
+          purgedUserIds.add(purgedId);
+          bloomFilters.revokedUsers.add(purgedId);
+        }
+        if (user.email) {
+          const purgedEmail = user.email.toLowerCase();
+          purgedUserIds.add(purgedEmail);
+          bloomFilters.revokedUsers.add(purgedEmail);
+        }
         await cleanUpPurgedUser(user.id, user.email);
         await deleteUserRecord(user);
         return res.status(401).json({
