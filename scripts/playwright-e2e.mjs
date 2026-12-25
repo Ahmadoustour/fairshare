@@ -2469,8 +2469,10 @@ async function main() {
     );
 
     await charliePage.getByTitle('الإشعارات والتنبيهات').first().click();
-    await charliePage.waitForTimeout(400);
-    assert(Boolean((await charliePage.locator('div.fixed.inset-0').last().textContent())?.includes('حساب محذوف')), 'Spec 5: Notification Center renders "حساب محذوف" safely');
+    const charlieNotifModal = charliePage.locator('div.fixed.inset-0').last();
+    await charlieNotifModal.getByRole('heading', { name: 'الإشعارات' }).waitFor({ state: 'visible', timeout: 8000 }).catch(() => {});
+    await charlieNotifModal.getByText('حساب محذوف').first().waitFor({ state: 'visible', timeout: 8000 }).catch(() => {});
+    assert(Boolean((await charlieNotifModal.textContent())?.includes('حساب محذوف')), 'Spec 5: Notification Center renders "حساب محذوف" safely');
 
     const aliceRecycled = await registerVerifyAndLogin(alice.user.username, alice.user.email, 'RecycledPass123!', 'Alice Recycled', 'dev_alice_rereg');
     assert(aliceRecycled.user.id !== alice.user.id, 'Spec 5: Re-registered account with recycled username has new userId');
@@ -9539,7 +9541,9 @@ async function runPlaywrightBilateralFriendsSuite() {
         await npage.getByRole('button', { name: 'الإشعارات والتنبيهات' }).click();
         const notifModal = npage.locator('div.fixed.inset-0').last();
         await notifModal.waitFor({ state: 'visible', timeout: 8000 });
+        await notifModal.getByRole('heading', { name: 'الإشعارات' }).waitFor({ state: 'visible', timeout: 8000 }).catch(() => {});
         const delBtns = notifModal.locator('button[title="حذف هذا الإشعار"]');
+        await delBtns.first().waitFor({ state: 'visible', timeout: 8000 }).catch(() => {});
         assert((await delBtns.count()) >= 1, 'NotificationCenterModal displays real notifications');
         const markReadBtn = notifModal.locator('button[title="تحديد الكل كمقروء"]');
         if ((await markReadBtn.count()) > 0) {
@@ -19966,6 +19970,7 @@ async function main() {
             await aliceObj.page.getByRole('button', { name: 'الإشعارات والتنبيهات' }).click();
             nModal = aliceObj.page.locator('div.fixed.inset-0').last();
             await nModal.waitFor({ state: 'visible', timeout: 8000 });
+            await nModal.getByRole('heading', { name: 'الإشعارات' }).waitFor({ state: 'visible', timeout: 8000 });
             const markBtn = nModal.locator('button[title="تحديد الكل كمقروء"]');
             if ((await markBtn.count()) > 0) {
               await triggerAndWaitApi(aliceObj.page, '/api/notifications/read', () => markBtn.click());
