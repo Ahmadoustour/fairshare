@@ -590,7 +590,7 @@ export const Header: React.FC<HeaderProps> = ({
             </div>
 
             <div className="flex items-baseline justify-between pt-0.5 gap-2">
-              <span className="text-base sm:text-lg font-bold font-mono text-slate-900 dark:text-zinc-200 truncate tabular-nums">
+              <span className={`text-base sm:text-lg font-bold font-mono text-slate-900 dark:text-zinc-200 tabular-nums ${isLoadingBalance ? 'shrink-0' : 'truncate min-w-0'}`}>
                 {isLoadingBalance ? (
                   <HeaderBalanceSkeleton className="h-5 w-24" />
                 ) : hideBalances ? (
@@ -617,10 +617,10 @@ export const Header: React.FC<HeaderProps> = ({
 
           {/* Cash flow indicators (Expenses & Returns) */}
           <div className="grid grid-cols-2 gap-2 pt-2.5 mt-2 border-t border-slate-100 dark:border-zinc-800 text-[11px]">
-            <div className="flex items-center gap-1 text-slate-700 dark:text-zinc-300 truncate">
+            <div className="flex items-center gap-1 min-w-0 text-slate-700 dark:text-zinc-300">
               <ArrowDownLeft className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 flex-shrink-0" />
-              <span className="text-slate-500 dark:text-zinc-400">{isArabic ? 'العوائد (دخل المحفظة):' : 'Income (Wallet Inflow):'}</span>
-              <span className="font-semibold text-emerald-600 dark:text-emerald-400 font-mono tabular-nums">
+              <span className="text-slate-500 dark:text-zinc-400 truncate min-w-0">{isArabic ? 'العوائد (دخل المحفظة):' : 'Income (Wallet Inflow):'}</span>
+              <span className="font-semibold text-emerald-600 dark:text-emerald-400 font-mono tabular-nums shrink-0">
                 {isLoadingBalance ? (
                   <HeaderBalanceSkeleton className="h-3.5 w-12" />
                 ) : hideBalances ? (
@@ -630,10 +630,10 @@ export const Header: React.FC<HeaderProps> = ({
                 )}
               </span>
             </div>
-            <div className="flex items-center gap-1 text-slate-700 dark:text-zinc-300 truncate">
+            <div className="flex items-center gap-1 min-w-0 text-slate-700 dark:text-zinc-300">
               <ArrowUpRight className="w-3.5 h-3.5 text-rose-600 dark:text-rose-400 flex-shrink-0" />
-              <span className="text-slate-500 dark:text-zinc-400">{isArabic ? 'المصاريف (خرج منها):' : 'Expenses (Wallet Outflow):'}</span>
-              <span className="font-semibold text-rose-600 dark:text-rose-400 font-mono tabular-nums">
+              <span className="text-slate-500 dark:text-zinc-400 truncate min-w-0">{isArabic ? 'المصاريف (خرج منها):' : 'Expenses (Wallet Outflow):'}</span>
+              <span className="font-semibold text-rose-600 dark:text-rose-400 font-mono tabular-nums shrink-0">
                 {isLoadingBalance ? (
                   <HeaderBalanceSkeleton className="h-3.5 w-12" />
                 ) : hideBalances ? (
@@ -683,10 +683,10 @@ export const Header: React.FC<HeaderProps> = ({
 
             {/* 2 Debt Indicators (Zeroed upon settlement) */}
             <div className="grid grid-cols-2 gap-2 mt-2 pt-2 border-t border-slate-100 dark:border-zinc-800 text-[11px]">
-              <div className="flex items-center gap-1 text-slate-700 dark:text-zinc-300 truncate">
+              <div className="flex items-center gap-1 min-w-0 text-slate-700 dark:text-zinc-300">
                 <ArrowDownLeft className="w-3.5 h-3.5 text-rose-600 dark:text-rose-400 flex-shrink-0" />
-                <span className="text-slate-500 dark:text-zinc-400">{isArabic ? 'عليك (أخذت منهم):' : 'You owe (Took from them):'}</span>
-                <span className="font-semibold text-rose-600 dark:text-rose-400 font-mono tabular-nums">
+                <span className="text-slate-500 dark:text-zinc-400 truncate min-w-0">{isArabic ? 'عليك (أخذت منهم):' : 'You owe (Took from them):'}</span>
+                <span className="font-semibold text-rose-600 dark:text-rose-400 font-mono tabular-nums shrink-0">
                   {isLoadingBalance ? (
                     <HeaderBalanceSkeleton className="h-3.5 w-12" />
                   ) : hideBalances ? (
@@ -696,10 +696,10 @@ export const Header: React.FC<HeaderProps> = ({
                   )}
                 </span>
               </div>
-              <div className="flex items-center gap-1 text-slate-700 dark:text-zinc-300 truncate">
+              <div className="flex items-center gap-1 min-w-0 text-slate-700 dark:text-zinc-300">
                 <ArrowUpRight className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 flex-shrink-0" />
-                <span className="text-slate-500 dark:text-zinc-400">{isArabic ? 'لك (أعطيتهم):' : 'Owed to you (Gave them):'}</span>
-                <span className="font-semibold text-emerald-600 dark:text-emerald-400 font-mono tabular-nums">
+                <span className="text-slate-500 dark:text-zinc-400 truncate min-w-0">{isArabic ? 'لك (أعطيتهم):' : 'Owed to you (Gave them):'}</span>
+                <span className="font-semibold text-emerald-600 dark:text-emerald-400 font-mono tabular-nums shrink-0">
                   {isLoadingBalance ? (
                     <HeaderBalanceSkeleton className="h-3.5 w-12" />
                   ) : hideBalances ? (

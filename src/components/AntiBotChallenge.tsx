@@ -117,11 +117,21 @@ export const AntiBotChallenge: React.FC<AntiBotChallengeProps> = ({
     setTurnstileScriptError(false);
     let cancelled = false;
     let pollTimer: ReturnType<typeof setInterval> | undefined;
+    let readyFallbackTimer: ReturnType<typeof setTimeout> | undefined;
+    let mountObserver: MutationObserver | null = null;
 
     const cleanupWidget = () => {
       if (pollTimer !== undefined) {
         clearInterval(pollTimer);
         pollTimer = undefined;
+      }
+      if (readyFallbackTimer !== undefined) {
+        clearTimeout(readyFallbackTimer);
+        readyFallbackTimer = undefined;
+      }
+      if (mountObserver) {
+        mountObserver.disconnect();
+        mountObserver = null;
       }
       try {
         const ts = (window as any)?.turnstile;
@@ -130,6 +140,18 @@ export const AntiBotChallenge: React.FC<AntiBotChallengeProps> = ({
           turnstileWidgetIdRef.current = null;
         }
       } catch {}
+    };
+
+    const markWidgetReady = () => {
+      if (readyFallbackTimer !== undefined) {
+        clearTimeout(readyFallbackTimer);
+        readyFallbackTimer = undefined;
+      }
+      if (mountObserver) {
+        mountObserver.disconnect();
+        mountObserver = null;
+      }
+      if (!cancelled) setTurnstileReady(true);
     };
 
     const mountWidget = (): boolean => {
@@ -151,6 +173,7 @@ export const AntiBotChallenge: React.FC<AntiBotChallengeProps> = ({
             interactionCountRef.current += 1;
             setTurnstileToken(String(token || '').trim());
             setErrorMsg(null);
+            markWidgetReady();
           },
           'expired-callback': () => {
             if (!cancelled) setTurnstileToken('');
@@ -167,7 +190,24 @@ export const AntiBotChallenge: React.FC<AntiBotChallengeProps> = ({
           return false;
         }
         turnstileWidgetIdRef.current = String(wid);
-        setTurnstileReady(true);
+        const container = turnstileContainerRef.current;
+        if (container && container.querySelector('iframe')) {
+          markWidgetReady();
+        } else {
+          if (typeof MutationObserver !== 'undefined' && container) {
+            mountObserver?.disconnect();
+            mountObserver = new MutationObserver(() => {
+              if (container.querySelector('iframe')) {
+                markWidgetReady();
+              }
+            });
+            mountObserver.observe(container, { childList: true, subtree: true });
+          }
+          if (readyFallbackTimer !== undefined) clearTimeout(readyFallbackTimer);
+          readyFallbackTimer = setTimeout(() => {
+            markWidgetReady();
+          }, 800);
+        }
         return true;
       } catch {
         if (!cancelled) setTurnstileScriptError(true);
