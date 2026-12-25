@@ -8,6 +8,7 @@ import {
   runBotChallengeFetch,
   runBotChallengeVerification,
 } from '../utils/botChallengeController';
+import { ShimmerBlock } from './Skeletons';
 
 interface AntiBotChallengeProps {
   onVerified: (isVerified: boolean, token?: string) => void;
@@ -35,6 +36,7 @@ export const AntiBotChallenge: React.FC<AntiBotChallengeProps> = ({
   const [turnstileSiteKey, setTurnstileSiteKey] = useState<string>('');
   const [turnstileToken, setTurnstileToken] = useState<string>('');
   const [turnstileScriptError, setTurnstileScriptError] = useState<boolean>(false);
+  const [turnstileReady, setTurnstileReady] = useState<boolean>(false);
 
   // Telemetry trackers for genuine human behavior vs bot scripts
   const openedAtRef = React.useRef<number>(0);
@@ -92,6 +94,7 @@ export const AntiBotChallenge: React.FC<AntiBotChallengeProps> = ({
   });
 
   const fetchNewChallenge = async (options?: { preserveError?: boolean }) => {
+    setTurnstileScriptError(false);
     await runBotChallengeFetch(buildControllerDeps(), options);
   };
 
@@ -103,16 +106,36 @@ export const AntiBotChallenge: React.FC<AntiBotChallengeProps> = ({
     }
   }, [isOpen, isAr]);
 
+  const hasChallengeVisual = Boolean(challengeSvg || question);
+
   useEffect(() => {
-    if (!isOpen || isVerified || !turnstileSiteKey || typeof document === 'undefined') {
+    if (!isOpen || isVerified || !turnstileSiteKey || !hasChallengeVisual || typeof document === 'undefined') {
+      setTurnstileReady(false);
       return;
     }
+    setTurnstileReady(false);
+    setTurnstileScriptError(false);
     let cancelled = false;
+    let pollTimer: ReturnType<typeof setInterval> | undefined;
 
-    const mountWidget = () => {
-      if (cancelled || !turnstileContainerRef.current) return;
+    const cleanupWidget = () => {
+      if (pollTimer !== undefined) {
+        clearInterval(pollTimer);
+        pollTimer = undefined;
+      }
+      try {
+        const ts = (window as any)?.turnstile;
+        if (ts && turnstileWidgetIdRef.current !== null && typeof ts.remove === 'function') {
+          ts.remove(turnstileWidgetIdRef.current);
+          turnstileWidgetIdRef.current = null;
+        }
+      } catch {}
+    };
+
+    const mountWidget = (): boolean => {
+      if (cancelled || !turnstileContainerRef.current) return false;
       const ts = (window as any)?.turnstile;
-      if (!ts || typeof ts.render !== 'function') return;
+      if (!ts || typeof ts.render !== 'function') return false;
       try {
         if (turnstileWidgetIdRef.current !== null && typeof ts.remove === 'function') {
           ts.remove(turnstileWidgetIdRef.current);
@@ -139,55 +162,90 @@ export const AntiBotChallenge: React.FC<AntiBotChallengeProps> = ({
             }
           },
         });
-        turnstileWidgetIdRef.current = wid !== undefined && wid !== null ? String(wid) : null;
+        if (wid === undefined || wid === null) {
+          if (!cancelled) setTurnstileScriptError(true);
+          return false;
+        }
+        turnstileWidgetIdRef.current = String(wid);
+        setTurnstileReady(true);
+        return true;
       } catch {
         if (!cancelled) setTurnstileScriptError(true);
+        return false;
       }
+    };
+
+    const startReadyPolling = () => {
+      if (mountWidget()) return;
+      let attempts = 0;
+      pollTimer = setInterval(() => {
+        if (cancelled) {
+          cleanupWidget();
+          return;
+        }
+        attempts += 1;
+        if (mountWidget()) {
+          if (pollTimer !== undefined) {
+            clearInterval(pollTimer);
+            pollTimer = undefined;
+          }
+          return;
+        }
+        if (attempts >= 30) {
+          if (pollTimer !== undefined) {
+            clearInterval(pollTimer);
+            pollTimer = undefined;
+          }
+          setTurnstileScriptError(true);
+        }
+      }, 100);
     };
 
     if ((window as any)?.turnstile && typeof (window as any).turnstile.render === 'function') {
       mountWidget();
-    } else {
-      let script = document.querySelector('script[data-fairshare-turnstile="true"]') as HTMLScriptElement | null;
-      if (!script) {
-        script = document.createElement('script');
-        script.src = 'https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit';
-        script.async = true;
-        script.defer = true;
-        script.setAttribute('data-fairshare-turnstile', 'true');
-        document.head.appendChild(script);
-      }
-      const onLoad = () => mountWidget();
-      const onError = () => {
-        if (!cancelled) setTurnstileScriptError(true);
-      };
-      script.addEventListener('load', onLoad);
-      script.addEventListener('error', onError);
       return () => {
         cancelled = true;
-        script?.removeEventListener('load', onLoad);
-        script?.removeEventListener('error', onError);
-        try {
-          const ts = (window as any)?.turnstile;
-          if (ts && turnstileWidgetIdRef.current !== null && typeof ts.remove === 'function') {
-            ts.remove(turnstileWidgetIdRef.current);
-            turnstileWidgetIdRef.current = null;
-          }
-        } catch {}
+        cleanupWidget();
       };
     }
 
+    let script = document.querySelector('script[data-fairshare-turnstile="true"]') as HTMLScriptElement | null;
+    if (script && script.dataset.turnstileStatus === 'error') {
+      script.remove();
+      script = null;
+    }
+    if (!script) {
+      script = document.createElement('script');
+      script.src = 'https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit';
+      script.async = true;
+      script.defer = true;
+      script.setAttribute('data-fairshare-turnstile', 'true');
+      script.dataset.turnstileStatus = 'loading';
+      document.head.appendChild(script);
+    }
+
+    if (script.dataset.turnstileStatus === 'loaded') {
+      startReadyPolling();
+    }
+
+    const onLoad = () => {
+      if (script) script.dataset.turnstileStatus = 'loaded';
+      startReadyPolling();
+    };
+    const onError = () => {
+      if (script) script.dataset.turnstileStatus = 'error';
+      if (!cancelled) setTurnstileScriptError(true);
+    };
+    script.addEventListener('load', onLoad);
+    script.addEventListener('error', onError);
+
     return () => {
       cancelled = true;
-      try {
-        const ts = (window as any)?.turnstile;
-        if (ts && turnstileWidgetIdRef.current !== null && typeof ts.remove === 'function') {
-          ts.remove(turnstileWidgetIdRef.current);
-          turnstileWidgetIdRef.current = null;
-        }
-      } catch {}
+      script?.removeEventListener('load', onLoad);
+      script?.removeEventListener('error', onError);
+      cleanupWidget();
     };
-  }, [isOpen, isVerified, turnstileSiteKey, isAr]);
+  }, [isOpen, isVerified, turnstileSiteKey, isAr, hasChallengeVisual]);
 
   const recordHumanInteraction = () => {
     interactionCountRef.current += 1;
@@ -296,7 +354,11 @@ export const AntiBotChallenge: React.FC<AntiBotChallengeProps> = ({
                 <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
               </button>
             </div>
-            {!loading && challengeSvg && (
+            {loading ? (
+              <div className="mb-2 flex justify-center" aria-hidden="true">
+                <ShimmerBlock className="h-11 w-40 border border-slate-200 dark:border-slate-700" />
+              </div>
+            ) : challengeSvg && (
               <div className="mb-2 flex justify-center">
                 <img
                   src={`data:image/svg+xml;charset=utf-8,${encodeURIComponent(challengeSvg)}`}
@@ -308,7 +370,12 @@ export const AntiBotChallenge: React.FC<AntiBotChallengeProps> = ({
 
             {turnstileSiteKey && hasChallengeVisual && (
               <div className="mb-2.5 flex flex-col items-center">
-                <div ref={turnstileContainerRef} className="min-h-[65px] flex items-center justify-center" />
+                <div className="relative w-full max-w-[300px] min-h-[65px] flex items-center justify-center">
+                  {!turnstileReady && !turnstileScriptError && (
+                    <ShimmerBlock className="absolute inset-0 h-[65px] w-full border border-slate-200/80 dark:border-zinc-700/70" />
+                  )}
+                  <div ref={turnstileContainerRef} className="min-h-[65px] flex items-center justify-center" />
+                </div>
                 {turnstileScriptError && (
                   <p className="mt-1 text-[11px] text-amber-600 dark:text-amber-400">
                     {isAr ? 'تعذر تحميل اختبار التحقق، حاول تحديث الاختبار.' : 'Unable to load verification challenge; please refresh.'}

@@ -27,6 +27,7 @@ import {
 } from '../utils/currencyRates';
 import { Language, TRANSLATIONS } from '../utils/translations';
 import { apiService } from '../services/apiService';
+import { InlineListSkeleton } from './Skeletons';
 import { CooldownStorage } from '../utils/cooldown';
 import {
   isFriendContact,
@@ -118,24 +119,37 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
   };
 
   const [onlineFriends, setOnlineFriends] = useState<string[]>(() => sanitizeFriendsList(acceptedFriends));
+  const [isLoadingOnlineFriends, setIsLoadingOnlineFriends] = useState(false);
 
   useEffect(() => {
     setOnlineFriends(sanitizeFriendsList(acceptedFriends));
   }, [acceptedFriends, unfriendedPeers, currentUsername]);
 
   useEffect(() => {
-    if (isOpen) {
-      setAntiSpamVersion((v) => v + 1);
-      const sessionUser = apiService.getCurrentSession()?.user;
-      const curUser = currentUsername || sessionUser?.username;
-      if (curUser) {
-        apiService.getFriendRequests(curUser, sessionUser?.id).then((res: any) => {
-          if (res && Array.isArray(res.friends)) {
-            setOnlineFriends(sanitizeFriendsList(res.friends));
-          }
-        }).catch(() => {});
-      }
+    if (!isOpen) {
+      setIsLoadingOnlineFriends(false);
+      return;
     }
+    setAntiSpamVersion((v) => v + 1);
+    const sessionUser = apiService.getCurrentSession()?.user;
+    const curUser = currentUsername || sessionUser?.username;
+    if (!curUser) {
+      setIsLoadingOnlineFriends(false);
+      return;
+    }
+    let cancelled = false;
+    setIsLoadingOnlineFriends(true);
+    apiService.getFriendRequests(curUser, sessionUser?.id).then((res: any) => {
+      if (!cancelled && res && Array.isArray(res.friends)) {
+        setOnlineFriends(sanitizeFriendsList(res.friends));
+      }
+    }).catch(() => {}).finally(() => {
+      if (!cancelled) setIsLoadingOnlineFriends(false);
+    });
+    return () => {
+      cancelled = true;
+      setIsLoadingOnlineFriends(false);
+    };
   }, [isOpen, activeSyncMode, currentUsername]);
 
   // Entry Mode: 'DEBT' (person debt) vs 'DIRECT' (direct expenses & income without debt!)
@@ -1428,6 +1442,9 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
                       filteredFriends.length === 0 ? (
                         <div className="p-3 text-xs text-slate-500 dark:text-zinc-400 text-center">
                           {onlineFriends.length === 0 ? (
+                            isLoadingOnlineFriends ? (
+                              <InlineListSkeleton />
+                            ) : (
                             <div className="space-y-2">
                               <p>
                                 {isArabic
@@ -1447,6 +1464,7 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
                                 </button>
                               )}
                             </div>
+                            )
                           ) : (
                             <div>
                               <p className="text-amber-600 dark:text-amber-400 font-semibold mb-1">

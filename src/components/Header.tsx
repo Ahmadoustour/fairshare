@@ -40,6 +40,7 @@ import {
   isDebtTransaction,
   isTransactionSettled,
 } from '../utils/debtMatching';
+import { HeaderBalanceSkeleton } from './Skeletons';
 
 interface HeaderProps {
   currentCurrency: CurrencyCode;
@@ -69,6 +70,7 @@ interface HeaderProps {
   desktopSubtitle?: string;
   hideBrandOnDesktop?: boolean;
   tabletNav?: React.ReactNode;
+  isLoadingBalance?: boolean;
 }
 
 export const Header: React.FC<HeaderProps> = ({
@@ -98,6 +100,7 @@ export const Header: React.FC<HeaderProps> = ({
   desktopSubtitle,
   hideBrandOnDesktop = false,
   tabletNav,
+  isLoadingBalance = false,
 }) => {
   const isArabic = lang === 'ar';
   const t = TRANSLATIONS[lang];
@@ -536,7 +539,13 @@ export const Header: React.FC<HeaderProps> = ({
                 <span className={`text-2xl sm:text-3xl font-extrabold font-mono tracking-tight tabular-nums ${
                   activeWalletCash < -0.00001 ? 'text-rose-600 dark:text-rose-400' : 'text-slate-950 dark:text-white'
                 }`}>
-                  {hideBalances ? '••••••' : formatRawInCurrency(activeWalletCash, walletCurrency, isArabic)}
+                  {isLoadingBalance ? (
+                    <HeaderBalanceSkeleton className="h-8 sm:h-9 w-32" />
+                  ) : hideBalances ? (
+                    '••••••'
+                  ) : (
+                    formatRawInCurrency(activeWalletCash, walletCurrency, isArabic)
+                  )}
                 </span>
               </div>
               <p className="text-[11px] text-slate-500 dark:text-zinc-400 mt-1 leading-relaxed">
@@ -582,7 +591,13 @@ export const Header: React.FC<HeaderProps> = ({
 
             <div className="flex items-baseline justify-between pt-0.5 gap-2">
               <span className="text-base sm:text-lg font-bold font-mono text-slate-900 dark:text-zinc-200 truncate tabular-nums">
-                {hideBalances ? '••••••' : `≈ ${formatCurrencyValue(walletCashInBaseUSD, secondaryCurrency, isArabic)}`}
+                {isLoadingBalance ? (
+                  <HeaderBalanceSkeleton className="h-5 w-24" />
+                ) : hideBalances ? (
+                  '••••••'
+                ) : (
+                  `≈ ${formatCurrencyValue(walletCashInBaseUSD, secondaryCurrency, isArabic)}`
+                )}
               </span>
               <div className="flex items-center gap-1.5 flex-shrink-0">
                 <span className="text-[10px] text-slate-500 dark:text-zinc-400 font-mono whitespace-nowrap">
@@ -606,14 +621,26 @@ export const Header: React.FC<HeaderProps> = ({
               <ArrowDownLeft className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 flex-shrink-0" />
               <span className="text-slate-500 dark:text-zinc-400">{isArabic ? 'العوائد (دخل المحفظة):' : 'Income (Wallet Inflow):'}</span>
               <span className="font-semibold text-emerald-600 dark:text-emerald-400 font-mono tabular-nums">
-                {hideBalances ? '••••' : `+${formatCurrencyValue(totalCashInflowUSD, currentCurrency, isArabic)}`}
+                {isLoadingBalance ? (
+                  <HeaderBalanceSkeleton className="h-3.5 w-12" />
+                ) : hideBalances ? (
+                  '••••'
+                ) : (
+                  `+${formatCurrencyValue(totalCashInflowUSD, currentCurrency, isArabic)}`
+                )}
               </span>
             </div>
             <div className="flex items-center gap-1 text-slate-700 dark:text-zinc-300 truncate">
               <ArrowUpRight className="w-3.5 h-3.5 text-rose-600 dark:text-rose-400 flex-shrink-0" />
               <span className="text-slate-500 dark:text-zinc-400">{isArabic ? 'المصاريف (خرج منها):' : 'Expenses (Wallet Outflow):'}</span>
               <span className="font-semibold text-rose-600 dark:text-rose-400 font-mono tabular-nums">
-                {hideBalances ? '••••' : `-${formatCurrencyValue(totalCashOutflowUSD, currentCurrency, isArabic)}`}
+                {isLoadingBalance ? (
+                  <HeaderBalanceSkeleton className="h-3.5 w-12" />
+                ) : hideBalances ? (
+                  '••••'
+                ) : (
+                  `-${formatCurrencyValue(totalCashOutflowUSD, currentCurrency, isArabic)}`
+                )}
               </span>
             </div>
           </div>
@@ -635,15 +662,23 @@ export const Header: React.FC<HeaderProps> = ({
                   isNetOwe ? 'text-amber-600 dark:text-amber-400' : isNetOwed ? 'text-emerald-600 dark:text-emerald-400' : 'text-slate-900 dark:text-white'
                 }`}
               >
-                {hideBalances ? '••••••' : formatCurrencyValue(netDebtPositionUSD, currentCurrency, isArabic)}
+                {isLoadingBalance ? (
+                  <HeaderBalanceSkeleton className="h-8 sm:h-9 w-28" />
+                ) : hideBalances ? (
+                  '••••••'
+                ) : (
+                  formatCurrencyValue(netDebtPositionUSD, currentCurrency, isArabic)
+                )}
               </span>
-              <span className="text-xs font-semibold text-slate-700 dark:text-zinc-300">
-                {isNetOwe
-                  ? t.youOweInTotal
-                  : isNetOwed
-                  ? t.youAreOwedInTotal
-                  : t.allSettled}
-              </span>
+              {!isLoadingBalance && (
+                <span className="text-xs font-semibold text-slate-700 dark:text-zinc-300">
+                  {isNetOwe
+                    ? t.youOweInTotal
+                    : isNetOwed
+                    ? t.youAreOwedInTotal
+                    : t.allSettled}
+                </span>
+              )}
             </div>
 
             {/* 2 Debt Indicators (Zeroed upon settlement) */}
@@ -652,20 +687,32 @@ export const Header: React.FC<HeaderProps> = ({
                 <ArrowDownLeft className="w-3.5 h-3.5 text-rose-600 dark:text-rose-400 flex-shrink-0" />
                 <span className="text-slate-500 dark:text-zinc-400">{isArabic ? 'عليك (أخذت منهم):' : 'You owe (Took from them):'}</span>
                 <span className="font-semibold text-rose-600 dark:text-rose-400 font-mono tabular-nums">
-                  {hideBalances ? '••••' : `+${formatCurrencyValue(totalDebtYouOweUSD, currentCurrency, isArabic)}`}
+                  {isLoadingBalance ? (
+                    <HeaderBalanceSkeleton className="h-3.5 w-12" />
+                  ) : hideBalances ? (
+                    '••••'
+                  ) : (
+                    `+${formatCurrencyValue(totalDebtYouOweUSD, currentCurrency, isArabic)}`
+                  )}
                 </span>
               </div>
               <div className="flex items-center gap-1 text-slate-700 dark:text-zinc-300 truncate">
                 <ArrowUpRight className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 flex-shrink-0" />
                 <span className="text-slate-500 dark:text-zinc-400">{isArabic ? 'لك (أعطيتهم):' : 'Owed to you (Gave them):'}</span>
                 <span className="font-semibold text-emerald-600 dark:text-emerald-400 font-mono tabular-nums">
-                  {hideBalances ? '••••' : `-${formatCurrencyValue(totalDebtOwedToYouUSD, currentCurrency, isArabic)}`}
+                  {isLoadingBalance ? (
+                    <HeaderBalanceSkeleton className="h-3.5 w-12" />
+                  ) : hideBalances ? (
+                    '••••'
+                  ) : (
+                    `-${formatCurrencyValue(totalDebtOwedToYouUSD, currentCurrency, isArabic)}`
+                  )}
                 </span>
               </div>
             </div>
 
             {/* Pending Net Debts (Waiting for counterparty approval) */}
-            {Math.abs(pendingNetDebtUSD) > 0.01 && (
+            {!isLoadingBalance && Math.abs(pendingNetDebtUSD) > 0.01 && (
               <div className="flex items-center gap-1.5 mt-2 py-1 px-2.5 rounded-lg bg-amber-500/10 border border-amber-500/25 text-[11px] text-amber-800 dark:text-amber-300">
                 <Clock className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400 animate-pulse flex-shrink-0" />
                 <span className="font-medium">
@@ -682,7 +729,13 @@ export const Header: React.FC<HeaderProps> = ({
           <div className="pt-2.5 mt-2 border-t border-slate-100 dark:border-zinc-800 text-[11px] flex items-center justify-between text-slate-700 dark:text-zinc-300">
             <span className="text-slate-500 dark:text-zinc-400">{t.netWorthTitle}:</span>
             <span className="font-bold text-slate-900 dark:text-zinc-100 font-mono tabular-nums">
-              {hideBalances ? '••••••' : formatCurrencyValue(trueNetWorthUSD, currentCurrency, isArabic)}
+              {isLoadingBalance ? (
+                <HeaderBalanceSkeleton className="h-4 w-20" />
+              ) : hideBalances ? (
+                '••••••'
+              ) : (
+                formatCurrencyValue(trueNetWorthUSD, currentCurrency, isArabic)
+              )}
             </span>
           </div>
         </div>

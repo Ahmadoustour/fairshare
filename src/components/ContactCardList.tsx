@@ -59,6 +59,7 @@ import {
 import { matchesContact } from '../utils/searchUtils';
 import { storageService } from '../services/storageService';
 import { DEFAULT_AVATAR_COLOR, getAvatarBgClass, resolveContactAvatar } from '../utils/avatarColors';
+import { ContactCardsSkeleton } from './Skeletons';
 
 interface ContactCardListProps {
   contacts: Contact[];
@@ -88,6 +89,7 @@ interface ContactCardListProps {
   onViewCategoryChange?: (category: ContactsViewCategory) => void;
   initialExpandedContactId?: string | null;
   unfriendedPeers?: string[];
+  isLoading?: boolean;
 }
 
 export const ContactCardList: React.FC<ContactCardListProps> = ({
@@ -118,6 +120,7 @@ export const ContactCardList: React.FC<ContactCardListProps> = ({
   onViewCategoryChange,
   initialExpandedContactId = null,
   unfriendedPeers = [],
+  isLoading = false,
 }) => {
   const isArabic = lang === 'ar';
   const t = TRANSLATIONS[lang];
@@ -413,7 +416,9 @@ export const ContactCardList: React.FC<ContactCardListProps> = ({
 
       {/* Grid of Contact Cards (1 column on Mobile, 2 balanced columns on Tablet & Desktop) */}
       <div className={contactsWithBalances.length === 0 ? '' : 'grid grid-cols-1 md:grid-cols-2 gap-2.5 md:gap-3.5 items-start'}>
-        {contactsWithBalances.length === 0 ? (
+        {isLoading && contacts.length === 0 && contactsWithBalances.length === 0 && !contactSearchQuery.trim() ? (
+          <ContactCardsSkeleton count={4} />
+        ) : contactsWithBalances.length === 0 ? (
           <div className="py-10 px-4 text-center rounded-2xl bg-white/60 dark:bg-[#121721]/40 border border-slate-200/90 dark:border-zinc-800 shadow-xs">
             {contactSearchQuery.trim() ? (
               <>

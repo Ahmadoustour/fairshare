@@ -37,6 +37,7 @@ import {
 } from '../utils/debtMatching';
 import { DEFAULT_AVATAR_COLOR, getAvatarBgClass, resolveContactAvatar } from '../utils/avatarColors';
 import { storageService } from '../services/storageService';
+import { ArchiveViewSkeleton } from './Skeletons';
 
 interface ArchiveViewProps {
   archivedContacts: Contact[];
@@ -50,6 +51,7 @@ interface ArchiveViewProps {
   currentUserId?: string;
   initialExpandedGroupKey?: string | null;
   initialExpandedTxId?: string | null;
+  isLoading?: boolean;
 }
 
 interface DeletedPeerArchiveGroup {
@@ -79,6 +81,7 @@ export const ArchiveView: React.FC<ArchiveViewProps> = ({
   currentUserId,
   initialExpandedGroupKey = null,
   initialExpandedTxId = null,
+  isLoading = false,
 }) => {
   const myUidClean = String(currentUserId || '').trim().toLowerCase();
   const isArabic = lang === 'ar';
@@ -961,7 +964,14 @@ export const ArchiveView: React.FC<ArchiveViewProps> = ({
 
       {/* Archived Contacts & Snapshot Groups List */}
       <div className={!hasAnyRenderedCards ? '' : 'grid grid-cols-1 md:grid-cols-2 gap-2.5 md:gap-3.5 items-start'}>
-        {!hasAnyRenderedCards ? (
+        {isLoading &&
+        archivedContacts.length === 0 &&
+        activeFriends.length === 0 &&
+        transactions.length === 0 &&
+        !hasAnyRenderedCards &&
+        !searchQuery.trim() ? (
+          <ArchiveViewSkeleton count={4} />
+        ) : !hasAnyRenderedCards ? (
           <div className="p-8 sm:p-12 text-center rounded-3xl bg-white dark:bg-[#121622] border border-slate-200/90 dark:border-slate-800 space-y-3 shadow-xs">
             <div
               className={`w-16 h-16 rounded-3xl flex items-center justify-center mx-auto border ${

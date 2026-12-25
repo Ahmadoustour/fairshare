@@ -91,6 +91,7 @@ import { DEFAULT_AVATAR_COLOR, getAvatarBgClass, resolveTransactionAvatar } from
 import { matchesTransaction } from '../utils/searchUtils';
 import { DeleteConfirmModal } from './DeleteConfirmModal';
 import { CancelTransactionModal } from './CancelTransactionModal';
+import { FeedViewSkeleton } from './Skeletons';
 
 const STANDARD_CATEGORIES: { key: string; nameAr: string; nameEn: string; icon: string }[] = [
   { key: 'General', nameAr: 'عام', nameEn: 'General', icon: '⚡' },
@@ -149,6 +150,7 @@ interface UnifiedExpensesAndGroupsProps {
   onRequestCancelPendingTransaction?: (tx: Transaction) => void;
   inFlightTxIds?: ReadonlySet<string> | string[];
   inFlightActions?: Record<string, string>;
+  isLoading?: boolean;
 }
 
 export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> = ({
@@ -181,6 +183,7 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
   onRequestCancelPendingTransaction,
   inFlightTxIds,
   inFlightActions,
+  isLoading = false,
 }) => {
   const isArabic = lang === 'ar';
   const t = TRANSLATIONS[lang];
@@ -1289,7 +1292,19 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
 
       {/* TRANSACTION FEED LIST */}
       <div className="space-y-4">
-        {Object.keys(groupedTransactions).length === 0 ? (
+        {isLoading &&
+        transactions.length === 0 &&
+        Object.keys(groupedTransactions).length === 0 &&
+        !searchQuery.trim() &&
+        filterType === 'ALL' &&
+        (!isTxStatusFilterVisible || txStatusFilter === 'ALL') &&
+        (activeSyncMode !== 'ONLINE' || sourceFilter === 'ALL') &&
+        timingFilter === 'ALL' &&
+        (!isSettlementFilterVisible || debtSettlementFilter === 'ALL') &&
+        !isOverdueOnly &&
+        selectedCurrencyFilter === 'ALL' ? (
+          <FeedViewSkeleton count={4} />
+        ) : Object.keys(groupedTransactions).length === 0 ? (
           <div className="py-12 px-4 text-center rounded-2xl bg-white/60 dark:bg-[#121721]/40 border border-slate-200/90 dark:border-zinc-800/80 shadow-xs">
             <Calendar className="w-8 h-8 text-slate-400 dark:text-zinc-600 mx-auto mb-2 stroke-[1.5]" />
             <h3 className="text-sm font-semibold text-slate-800 dark:text-zinc-200">{t.noTransactions}</h3>

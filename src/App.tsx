@@ -40,6 +40,15 @@ import { ContactCardList } from './components/ContactCardList';
 import { PWAInstallBanner } from './components/PWAInstallButton';
 import { SettleConfirmModal, type RepaymentPaymentMeta } from './components/SettleConfirmModal';
 import { AddContactModal } from './components/AddContactModal';
+import {
+  AuthScreenSkeleton,
+  SecurityLockSkeleton,
+  FeedViewSkeleton,
+  ArchiveViewSkeleton,
+  AccountSecuritySkeleton,
+  FriendRequestsModalSkeleton,
+  ModalDialogSkeleton,
+} from './components/Skeletons';
 
 const loadAuthScreen = () => import('./components/AuthScreen').then((m) => ({ default: m.AuthScreen }));
 const loadSecurityLockScreen = () => import('./components/SecurityLockScreen').then((m) => ({ default: m.SecurityLockScreen }));
@@ -462,6 +471,28 @@ export default function App() {
   };
   const settingsRef = useRef<AppSettings>(settings);
   const initialRestoreCompletedRef = useRef<boolean>(!authUser);
+  const [isInitialRestoring, setIsInitialRestoring] = useState<boolean>(Boolean(authUser));
+  const [isSwitchingAccount, setIsSwitchingAccount] = useState<boolean>(false);
+  const [isLoadingAccounts, setIsLoadingAccounts] = useState<boolean>(false);
+  const [vaultHydrationTick, setVaultHydrationTick] = useState<number>(0);
+
+  // Safety watchdog: never leave loading skeletons stuck indefinitely on hung networks/captive portals
+  useEffect(() => {
+    if (!isInitialRestoring) return;
+    const timer = setTimeout(() => {
+      initialRestoreCompletedRef.current = true;
+      setIsInitialRestoring(false);
+    }, 12000);
+    return () => clearTimeout(timer);
+  }, [isInitialRestoring]);
+
+  useEffect(() => {
+    if (!isSwitchingAccount) return;
+    const timer = setTimeout(() => {
+      setIsSwitchingAccount(false);
+    }, 12000);
+    return () => clearTimeout(timer);
+  }, [isSwitchingAccount]);
   const pendingPostRestoreSyncRef = useRef<boolean>(false);
   const pendingCancelTxIdsRef = useRef<Set<string>>(new Set());
   const inFlightVerifyTxIdsRef = useRef<Set<string>>(new Set());
@@ -1956,6 +1987,7 @@ export default function App() {
       loadDebtReductionModal(),
       loadNegotiateDebtModal(),
       loadNotificationCenterModal(),
+      loadFriendRequestsModal(),
       loadVerificationConfirmModal(),
       loadCancelTransactionModal(),
       loadStepUpBatchSyncModal(),
@@ -2122,6 +2154,7 @@ export default function App() {
       const hydratedKey = (e as CustomEvent<{ key?: string }>)?.detail?.key;
       if (!hydratedKey || hydratedKey.startsWith('fairshare_')) {
         syncFromLocalVault();
+        setVaultHydrationTick((t) => t + 1);
       }
     };
 
@@ -2264,6 +2297,9 @@ export default function App() {
     deletedTxIdsRef.current = new Set();
     setAccounts([freshDefault]);
     setActiveAccount(freshDefault);
+    setIsInitialRestoring(false);
+    setIsSwitchingAccount(false);
+    setIsLoadingAccounts(false);
     setContacts([]);
     setTransactions([]);
     setAcceptedFriends([]);
@@ -2787,6 +2823,7 @@ export default function App() {
 
     if (authUser) {
       initialRestoreCompletedRef.current = false;
+      setIsInitialRestoring(true);
       pendingPostRestoreSyncRef.current = false;
       apiService.restoreLedger({
         userId: authUser.id,
@@ -3163,6 +3200,7 @@ export default function App() {
             pendingPostRestoreSyncRef.current = false;
           }
           initialRestoreCompletedRef.current = true;
+          setIsInitialRestoring(false);
           if (pendingOutboxMount.length > 0 && (typeof navigator === 'undefined' || navigator.onLine !== false)) {
             void flushOfflineDirectOutboxRef.current();
           }
@@ -3177,7 +3215,9 @@ export default function App() {
           }
         }
       }).catch(() => {}).finally(() => {
+        if (activeAccountIdRef.current !== currentAcc.id) return;
         initialRestoreCompletedRef.current = true;
+        setIsInitialRestoring(false);
         if (
           pendingPostRestoreSyncRef.current &&
           activeAccountIdRef.current === currentAcc.id &&
@@ -3205,6 +3245,7 @@ export default function App() {
       }).catch(() => {});
     } else {
       initialRestoreCompletedRef.current = true;
+      setIsInitialRestoring(false);
     }
   }, []);
 
@@ -3407,6 +3448,7 @@ export default function App() {
 
     if (effectiveUserId) {
       initialRestoreCompletedRef.current = false;
+      setIsInitialRestoring(true);
       pendingPostRestoreSyncRef.current = false;
       apiService.restoreLedger({
         userId: effectiveUserId,
@@ -3616,6 +3658,7 @@ export default function App() {
             hadPendingPostRestore
           );
           initialRestoreCompletedRef.current = true;
+          setIsInitialRestoring(false);
           if (hasPendingOutboxAfterMerge && (typeof navigator === 'undefined' || navigator.onLine !== false)) {
             void flushOfflineDirectOutboxRef.current();
           }
@@ -3633,6 +3676,7 @@ export default function App() {
       }).catch(() => {}).finally(() => {
         if (activeAccountIdRef.current !== acc.id || loadEpoch !== activeAccountEpochRef.current) return;
         initialRestoreCompletedRef.current = true;
+        setIsInitialRestoring(false);
         if (
           pendingPostRestoreSyncRef.current &&
           activeAccountIdRef.current === acc.id &&
@@ -3647,6 +3691,9 @@ export default function App() {
           );
         }
       });
+    } else {
+      initialRestoreCompletedRef.current = true;
+      setIsInitialRestoring(false);
     }
   };
 
@@ -14731,12 +14778,40 @@ export default function App() {
     );
   };
 
-  const handleSwitchAccount = async (id: string) => {
-    let target = storageService.getAccounts().find((a) => a.id === id);
-    if (!target) return;
+  const handleSwitchAccount = async (
+    id: string,
+    options?: { requireModalSeq?: number }
+  ): Promise<boolean> => {
+    const target = storageService.getAccounts().find((a) => a.id === id);
+    if (!target) return false;
 
-    activeAccountEpochRef.current += 1;
-    await apiService.switchActiveSession(id, lang);
+    const switchEpoch = ++activeAccountEpochRef.current;
+    setIsSwitchingAccount(true);
+    try {
+      await apiService.switchActiveSession(id, lang);
+    } catch (err: any) {
+      if (activeAccountEpochRef.current === switchEpoch) {
+        setIsSwitchingAccount(false);
+        showToast(
+          err?.message ||
+            (isArabic
+              ? 'تعذر تبديل الحساب، يرجى المحاولة مجدداً'
+              : 'Failed to switch account. Please try again.')
+        );
+      }
+      return false;
+    }
+
+    if (activeAccountEpochRef.current !== switchEpoch) {
+      return false;
+    }
+    if (
+      options?.requireModalSeq !== undefined &&
+      authModalOpenSeqRef.current !== options.requireModalSeq
+    ) {
+      setIsSwitchingAccount(false);
+      return false;
+    }
 
     const hasEmail = Boolean(target.email && target.email.trim());
     const matchedUser = findLocalRegisteredUser(target.id) || (target.username ? findLocalRegisteredUser(target.username) : null) || (target.email ? findLocalRegisteredUser(target.email) : null);
@@ -14774,10 +14849,11 @@ export default function App() {
     setActiveAccount(finalSwitched);
     setAccounts(storageService.getAccounts());
     loadAccountLedger(finalSwitched);
+    setIsSwitchingAccount(false);
 
     // Reconcile switched account's authoritative email & verification status directly from the Server
     apiService.fetchServerUser(finalSwitched.id, finalSwitched.username).then((serverUser) => {
-      if (!serverUser) return;
+      if (!serverUser || activeAccountEpochRef.current !== switchEpoch) return;
       const srvVerified = Boolean(serverUser.emailVerified && serverUser.email?.trim());
       const reconciledAcc = storageService.updateAccount(finalSwitched.id, {
         email: serverUser.email,
@@ -14813,6 +14889,7 @@ export default function App() {
         ? `تم التبديل إلى: ${finalSwitched.name}`
         : `Switched to: ${finalSwitched.name}`
     );
+    return true;
   };
 
   const handleUnfriendPeer = async (
@@ -15154,12 +15231,16 @@ export default function App() {
   const handleAuthSuccess = async (user: AuthUser, isNewRegistration: boolean = false) => {
     const authModalSeqAtStart = authModalOpenSeqRef.current;
     interactiveAuthSessionRef.current = true;
-    activeAccountEpochRef.current += 1;
+    const authEpoch = ++activeAccountEpochRef.current;
     deletedAccountIdsRef.current.delete(user.id);
     clearBackupCancellationForAccount(user.id, user.id);
     initialRestoreCompletedRef.current = false;
+    setIsSwitchingAccount(false);
+    setIsInitialRestoring(true);
+    setIsLoadingAccounts(true);
     authUserRef.current = user;
     setAuthUser(user);
+    try {
 
     contactsRef.current = [];
     transactionsRef.current = [];
@@ -15225,7 +15306,11 @@ export default function App() {
           (a) => a && a.id !== 'acc_main' && a.id !== 'acc_current' && !(a.name === 'حسابي' && !a.username && !a.email)
         );
       }
-    } catch {}
+    } catch {} finally {
+      if (activeAccountEpochRef.current === authEpoch) {
+        setIsLoadingAccounts(false);
+      }
+    }
 
     const rawLocalAccounts = storageService.getAccounts().filter(
       (a) => a && a.id !== 'acc_main' && a.id !== 'acc_current' && !(a.name === 'حسابي' && !a.username && !a.email)
@@ -15531,6 +15616,7 @@ export default function App() {
       storageService.saveSettings(nextAuthSettings, targetAcc.id, targetAcc.mode);
 
       initialRestoreCompletedRef.current = true;
+      setIsInitialRestoring(false);
       pendingPostRestoreSyncRef.current = false;
       if (authNeedsSync) {
         syncCurrentLedger(authMergedContacts, transactionsRef.current, resolvedAuthCash, nextAuthSettings);
@@ -15597,6 +15683,7 @@ export default function App() {
       storageService.saveSettings(nextElseSettings, targetAcc.id, targetAcc.mode);
 
       initialRestoreCompletedRef.current = true;
+      setIsInitialRestoring(false);
       pendingPostRestoreSyncRef.current = false;
       if (authHasPendingUnload) {
         syncCurrentLedger(nextElseContacts, nextElseTxs, nextElseCash, nextElseSettings);
@@ -15659,6 +15746,13 @@ export default function App() {
     if (storageService.getOfflineDirectOutbox(user.id).length > 0 && (typeof navigator === 'undefined' || navigator.onLine !== false)) {
       void flushOfflineDirectOutboxRef.current();
     }
+    } finally {
+      if (activeAccountEpochRef.current === authEpoch) {
+        initialRestoreCompletedRef.current = true;
+        setIsInitialRestoring(false);
+        setIsLoadingAccounts(false);
+      }
+    }
   };
 
   // Point 2: Comprehensive Online Vault Purge on Logout
@@ -15718,6 +15812,9 @@ export default function App() {
     transactionsRef.current = [];
     deletedTxIdsRef.current = new Set();
     setAccounts([guestAccount]);
+    setIsInitialRestoring(false);
+    setIsSwitchingAccount(false);
+    setIsLoadingAccounts(false);
     setActiveAccount(guestAccount);
     setContacts([]);
     setTransactions([]);
@@ -15812,13 +15909,16 @@ export default function App() {
           </div>
         )}
 
-        <Suspense fallback={<div className="flex-1 flex items-center justify-center p-8 text-xs text-slate-400">...</div>}>
+        <Suspense fallback={<AuthScreenSkeleton />}>
           <AuthScreen
             initialMode={authInitialMode}
             onSuccess={handleAuthSuccess}
             lang={lang}
             savedAccounts={accounts}
-            onSwitchToSavedAccount={(id) => handleSwitchAccount(id)}
+            isSwitchingAccount={isSwitchingAccount}
+            onSwitchToSavedAccount={async (id) => {
+              await handleSwitchAccount(id);
+            }}
             onLanguageChange={(newLang) => {
               const updated = { ...settingsRef.current, language: newLang };
               settingsRef.current = updated;
@@ -15843,7 +15943,7 @@ export default function App() {
           </div>
         )}
 
-        <Suspense fallback={<div className="flex-1 flex items-center justify-center p-8 text-xs text-slate-400">...</div>}>
+        <Suspense fallback={<SecurityLockSkeleton />}>
           <SecurityLockScreen
             security={settings.security}
             lang={lang}
@@ -15867,6 +15967,31 @@ export default function App() {
     }
     setIsFriendRequestsOpen(true);
   };
+
+  const isContactsSliceLoading =
+    vaultHydrationTick >= 0 &&
+    (isInitialRestoring ||
+      isSwitchingAccount ||
+      storageService.isSliceHydrating('fairshare_contacts', activeAccount?.id));
+  const isTxsSliceLoading =
+    isInitialRestoring ||
+    isSwitchingAccount ||
+    storageService.isSliceHydrating('fairshare_txs', activeAccount?.id);
+  const hasCachedWalletCash = Math.abs(
+    typeof currentWalletCashRef.current === 'number'
+      ? currentWalletCashRef.current
+      : (settings.currentWalletCash ?? 0)
+  ) > 0.0001;
+  const isBalanceSliceLoading =
+    (isInitialRestoring ||
+      isSwitchingAccount ||
+      storageService.isSliceHydrating('fairshare_wallet_cash', activeAccount?.id) ||
+      storageService.isSliceHydrating('fairshare_settings', activeAccount?.id)) &&
+    contacts.length === 0 &&
+    transactions.length === 0 &&
+    !hasCachedWalletCash;
+  const isAccountsSliceLoading =
+    isLoadingAccounts || isVaultKeyHydrating('fairshare_user_accounts_v1');
 
   return (
     <div dir={isArabic ? 'rtl' : 'ltr'} className="min-h-screen bg-slate-50 text-slate-900 dark:bg-[#0B0E14] dark:text-slate-100 flex flex-col justify-between selection:bg-emerald-500/20 selection:text-emerald-800 dark:selection:text-emerald-300 overflow-x-hidden transition-colors duration-200">
@@ -15919,6 +16044,7 @@ export default function App() {
             hideBalances={!!settings.security?.hideBalances}
             onToggleHideBalances={handleToggleHideBalances}
             showBalanceCards={activeTab === 'CONTACTS'}
+            isLoadingBalance={isBalanceSliceLoading}
             unreadNotificationsCount={notifications.filter((n) => !n.read).length}
             onOpenNotifications={() => setIsNotificationCenterOpen(true)}
             activeAccount={activeAccount}
@@ -15957,7 +16083,7 @@ export default function App() {
           />
 
         {/* Unverified Account Warning Banner */}
-        {authUser && !authUser.emailVerified && (
+        {authUser && !authUser.emailVerified && !isSwitchingAccount && (
           <div className="p-3 sm:p-3.5 rounded-2xl bg-amber-500/10 border-2 border-amber-500/30 dark:bg-amber-500/15 text-amber-800 dark:text-amber-200 flex items-center justify-between gap-3 shadow-xs animate-in fade-in">
             <div className="flex items-center gap-2.5 min-w-0">
               <span className="p-2 rounded-xl bg-amber-500/20 text-amber-600 dark:text-amber-400 flex-shrink-0">
@@ -16084,15 +16210,17 @@ export default function App() {
               viewCategory={contactsViewCategory}
               onViewCategoryChange={handleContactsViewCategoryChange}
               unfriendedPeers={unfriendedPeers}
+              isLoading={isContactsSliceLoading}
             />
           )}
 
           {/* TAB 2: Activity Feed */}
           {activeTab === 'FEED' && (
-            <Suspense fallback={<div className="p-6 text-center text-xs text-slate-400">...</div>}>
+            <Suspense fallback={<FeedViewSkeleton count={4} />}>
               <UnifiedExpensesAndGroups
                 transactions={transactions}
                 contacts={contacts}
+                isLoading={isTxsSliceLoading}
                 currencyCode={currencyCode}
                 lang={lang}
                 onDeleteTransaction={handleDeleteTransaction}
@@ -16125,7 +16253,7 @@ export default function App() {
 
           {/* TAB 3: Financial Archive Page */}
           {activeTab === 'ARCHIVE' && (
-            <Suspense fallback={<div className="p-6 text-center text-xs text-slate-400">...</div>}>
+            <Suspense fallback={<ArchiveViewSkeleton count={4} />}>
               <ArchiveView
                 archivedContacts={archivedContacts}
                 activeFriends={contacts.filter((c) => !c.isArchived && isFriendContact(c))}
@@ -16136,15 +16264,18 @@ export default function App() {
                 onRestoreFormerFriend={handleRestoreFormerFriend}
                 currentUsername={authUser?.username}
                 currentUserId={authUser?.id || activeAccount?.id}
+                isLoading={isContactsSliceLoading || isTxsSliceLoading}
               />
             </Suspense>
           )}
 
           {/* TAB 4: Dedicated Account & Security Screen */}
           {activeTab === 'ACCOUNT_SECURITY' && (
-            <Suspense fallback={<div className="p-6 text-center text-xs text-slate-400">...</div>}>
+            <Suspense fallback={<AccountSecuritySkeleton />}>
               <AccountSecurityView
                 authUser={authUser}
+                isLoadingAccounts={isAccountsSliceLoading}
+                isSwitchingAccount={isSwitchingAccount}
                 onUpdateAuthUser={(u) => {
                   const isVerified = Boolean(u.emailVerified && u.email?.trim());
                   const cleanU: AuthUser = {
@@ -16244,7 +16375,7 @@ export default function App() {
 
       {/* Quick Input Bottom Sheet */}
       {isQuickInputOpen && (
-        <Suspense fallback={null}>
+        <Suspense fallback={<ModalDialogSkeleton />}>
           <QuickInputModal
             isOpen={isQuickInputOpen}
             onClose={() => setIsQuickInputOpen(false)}
@@ -16288,7 +16419,7 @@ export default function App() {
       )}
 
       {pendingDirectStepUpModal?.isOpen && (
-        <Suspense fallback={null}>
+        <Suspense fallback={<ModalDialogSkeleton />}>
           <StepUpBatchSyncModal
             isOpen={pendingDirectStepUpModal.isOpen}
             userId={pendingDirectStepUpModal.userId}
@@ -16348,7 +16479,7 @@ export default function App() {
 
       {/* Friend Requests & Verified Connections Modal (Strictly Online Mode only) */}
       {activeAccount.mode === 'ONLINE' && authUser?.username && isFriendRequestsOpen && (
-        <Suspense fallback={null}>
+        <Suspense fallback={<FriendRequestsModalSkeleton />}>
           <FriendRequestsModal
             isOpen={isFriendRequestsOpen}
             onClose={() => setIsFriendRequestsOpen(false)}
@@ -16477,7 +16608,7 @@ export default function App() {
 
       {/* Online Verification Double-Confirmation Modal */}
       {verificationModalState.isOpen && (
-        <Suspense fallback={null}>
+        <Suspense fallback={<ModalDialogSkeleton />}>
           <VerificationConfirmModal
             isOpen={verificationModalState.isOpen}
             onClose={() =>
@@ -16496,7 +16627,7 @@ export default function App() {
 
       {/* Unified Cancel Pending Transaction Confirmation Modal */}
       {cancelModalState.isOpen && (
-        <Suspense fallback={null}>
+        <Suspense fallback={<ModalDialogSkeleton />}>
           <CancelTransactionModal
             isOpen={cancelModalState.isOpen}
             onClose={handleCloseCancelTransactionModal}
@@ -16534,11 +16665,12 @@ export default function App() {
 
       {/* In-App Notification Center Modal */}
       {isNotificationCenterOpen && (
-        <Suspense fallback={null}>
+        <Suspense fallback={<ModalDialogSkeleton />}>
           <NotificationCenterModal
             isOpen={isNotificationCenterOpen}
             onClose={() => setIsNotificationCenterOpen(false)}
             notifications={notifications}
+            isLoading={isSwitchingAccount && notifications.length === 0}
             onRefreshNotifications={() => {
               setNotifications(notificationService.getNotifications(activeAccount.id));
             }}
@@ -16570,7 +16702,7 @@ export default function App() {
 
       {/* Debt Extension Modal (Creditor direct vs Debtor request) */}
       {!!debtExtensionModalTx && (
-        <Suspense fallback={null}>
+        <Suspense fallback={<ModalDialogSkeleton />}>
           <DebtExtensionModal
             isOpen={!!debtExtensionModalTx}
             onClose={() => setDebtExtensionModalTx(null)}
@@ -16585,7 +16717,7 @@ export default function App() {
 
       {/* Debt Reduction / Forgiveness Modal (Point 10: Unilateral Creditor Action) */}
       {!!debtReductionModalTx && (
-        <Suspense fallback={null}>
+        <Suspense fallback={<ModalDialogSkeleton />}>
           <DebtReductionModal
             isOpen={!!debtReductionModalTx}
             onClose={() => setDebtReductionModalTx(null)}
@@ -16599,7 +16731,7 @@ export default function App() {
 
       {/* Debt Negotiation Modal (Strict Bilateral Max 3 Rounds Cap) */}
       {negotiateModalTx && (
-        <Suspense fallback={null}>
+        <Suspense fallback={<ModalDialogSkeleton />}>
           <NegotiateDebtModal
             isOpen={!!negotiateModalTx}
             onClose={() => setNegotiateModalTx(null)}
@@ -16616,20 +16748,26 @@ export default function App() {
 
       {/* Unified Auth Modal (Register / Login / Add Account from same Auth system) */}
       {isAuthModalOpen && (
-        <Suspense fallback={null}>
+        <Suspense fallback={<AuthScreenSkeleton isModal={true} />}>
           <AuthScreen
             isModal={true}
             initialMode={authModalMode}
-            onClose={() => setIsAuthModalOpen(false)}
+            onClose={() => {
+              authModalOpenSeqRef.current += 1;
+              setIsAuthModalOpen(false);
+            }}
             onSuccess={(user, isNewReg) => {
               handleAuthSuccess(user, isNewReg);
               setIsAuthModalOpen(false);
             }}
             lang={lang}
             savedAccounts={accounts}
-            onSwitchToSavedAccount={(id) => {
-              handleSwitchAccount(id);
-              setIsAuthModalOpen(false);
+            isSwitchingAccount={isSwitchingAccount}
+            onSwitchToSavedAccount={async (id) => {
+              const ok = await handleSwitchAccount(id, {
+                requireModalSeq: authModalOpenSeqRef.current,
+              });
+              if (ok) setIsAuthModalOpen(false);
             }}
             onLanguageChange={(newLang) => {
               const updated = { ...settingsRef.current, language: newLang };

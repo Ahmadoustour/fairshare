@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { X, User, Phone, FileText, Check, Palette } from 'lucide-react';
+import { X, User, Phone, FileText, Check, Palette, Loader2 } from 'lucide-react';
 import { Contact } from '../types';
 import { Language, TRANSLATIONS } from '../utils/translations';
 import { isFriendContact, isSelfAccountName, cleanUsername } from '../utils/debtMatching';
@@ -47,10 +47,14 @@ export const EditContactModal: React.FC<EditContactModalProps> = ({
   const [notes, setNotes] = useState(contact?.notes || '');
   const [selectedColor, setSelectedColor] = useState(contact?.avatarColor || DEFAULT_AVATAR_COLOR);
   const [avatarImage, setAvatarImage] = useState<string | undefined>(contact?.avatarImage);
+  const [isCompressingPhoto, setIsCompressingPhoto] = useState(false);
+  const photoCompressSeqRef = React.useRef(0);
   const [error, setError] = useState<string | null>(null);
   const isOnline = activeSyncMode === 'ONLINE';
 
   useEffect(() => {
+    photoCompressSeqRef.current += 1;
+    setIsCompressingPhoto(false);
     if (isOpen && contact) {
       setName(contact.name);
       setPhone(contact.phone || '');
@@ -218,18 +222,37 @@ export const EditContactModal: React.FC<EditContactModalProps> = ({
                 <span>{t.chooseColor}</span>
               </label>
               {!isOnlineContact && (
-                <label className="text-[11px] font-semibold text-emerald-600 dark:text-emerald-400 hover:underline cursor-pointer flex items-center gap-1">
-                  <span>{avatarImage ? (isArabic ? 'تغيير الصورة' : 'Change Photo') : (isArabic ? 'إضافة صورة' : 'Add Photo')}</span>
+                <label className={`text-[11px] font-semibold text-emerald-600 dark:text-emerald-400 flex items-center gap-1 ${isCompressingPhoto ? 'opacity-60 pointer-events-none' : 'hover:underline cursor-pointer'}`}>
+                  {isCompressingPhoto && <Loader2 className="w-3 h-3 animate-spin" />}
+                  <span>
+                    {isCompressingPhoto
+                      ? (isArabic ? 'جارٍ المعالجة...' : 'Processing...')
+                      : avatarImage
+                      ? (isArabic ? 'تغيير الصورة' : 'Change Photo')
+                      : (isArabic ? 'إضافة صورة' : 'Add Photo')}
+                  </span>
                   <input
                     type="file"
                     accept="image/*"
+                    disabled={isCompressingPhoto}
                     className="hidden"
                     onChange={(e) => {
                       const file = e.target.files?.[0];
                       if (!file) return;
+                      const seq = ++photoCompressSeqRef.current;
+                      setIsCompressingPhoto(true);
                       compressImageFileToBase64(file, 200, 0.8)
-                        .then((compressed) => setAvatarImage(compressed))
-                        .catch(() => {});
+                        .then((compressed) => {
+                          if (photoCompressSeqRef.current === seq) {
+                            setAvatarImage(compressed);
+                          }
+                        })
+                        .catch(() => {})
+                        .finally(() => {
+                          if (photoCompressSeqRef.current === seq) {
+                            setIsCompressingPhoto(false);
+                          }
+                        });
                       e.target.value = '';
                     }}
                   />
@@ -296,7 +319,8 @@ export const EditContactModal: React.FC<EditContactModalProps> = ({
             </button>
             <button
               type="submit"
-              className="py-2.5 px-4 rounded-xl bg-slate-900 hover:bg-slate-800 text-white dark:bg-zinc-100 dark:hover:bg-white dark:text-zinc-950 font-bold text-xs border border-slate-900 dark:border-zinc-200 transition-all flex items-center justify-center gap-1.5 shadow-xs"
+              disabled={isCompressingPhoto}
+              className="py-2.5 px-4 rounded-xl bg-slate-900 hover:bg-slate-800 text-white dark:bg-zinc-100 dark:hover:bg-white dark:text-zinc-950 font-bold text-xs border border-slate-900 dark:border-zinc-200 transition-all flex items-center justify-center gap-1.5 shadow-xs disabled:opacity-60 disabled:cursor-not-allowed"
             >
               <Check className="w-4 h-4 stroke-[2.2]" />
               <span>{t.saveContactChanges}</span>

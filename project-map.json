@@ -88,6 +88,16 @@
     "login-log out-sign up-change email and password-delete account.txt": "ملف تكوين ومصدر برمجي للمشروع (login-log out-sign up-change email and password-delete account.txt).",
     "tests/bloom-filters.test.ts": "حزمة اختبارات وتحقق مؤتمتة (bloom-filters.test.ts) لضمان استقرار العمليات البرمجية والأمنية.",
     "tests/tx-id-security.test.ts": "حزمة اختبارات وتحقق مؤتمتة (tx-id-security.test.ts) لضمان استقرار العمليات البرمجية والأمنية.",
-    "tests/unicode-case-mapping.test.ts": "حزمة اختبارات وتحقق مؤتمتة (unicode-case-mapping.test.ts) لضمان استقرار العمليات البرمجية والأمنية."
+    "tests/unicode-case-mapping.test.ts": "حزمة اختبارات وتحقق مؤتمتة (unicode-case-mapping.test.ts) لضمان استقرار العمليات البرمجية والأمنية.",
+    "api/server-data/pending_email_verifications.json": "ملف قاعدة بيانات ومستودع JSON لتخزين بيانات (pending_email_verifications) على الخادم.",
+    "api/server-data/pending_password_resets.json": "ملف قاعدة بيانات ومستودع JSON لتخزين بيانات (pending_password_resets) على الخادم.",
+    "api/server-data/pending_registrations.json": "مستودع مؤقت لتخزين طلبات التسجيل المعلقة ورموز التحقق OTP قبل التفعيل.",
+    "api/server-data/retired_emails.json": "سجل تتبع عناوين البريد الإلكتروني القديمة المستبدلة وفك ارتباطها لإتاحتها للجميع.",
+    "server-data/pending_email_verifications.json": "مستودع مؤقت لطلبات تغيير وتوثيق البريد الإلكتروني المعلقة ورموز OTP الخاصة بها.",
+    "server-data/pending_password_resets.json": "مستودع مؤقت لطلبات استعادة كلمة المرور عبر رمز OTP ومعدلات التقييد.",
+    "server-data/pending_registrations.json": "نسخة مطابقة لمخزن التسجيلات المعلقة لبيئة الخادم الأساسية المحلية.",
+    "server-data/retired_emails.json": "نسخة مطابقة لسجل الإيميلات المحذوفة والمستبدلة لبيئة الخادم الأساسية المحلية.",
+    "src/components/Skeletons.tsx": "مكون واجهة مستخدم React (Skeletons) لعرض وإدارة عناصر الشاشة.",
+    "tests/vault-hydration.test.ts": "حزمة اختبارات وتحقق مؤتمتة (vault-hydration.test.ts) لضمان استقرار العمليات البرمجية والأمنية."
   }
 }

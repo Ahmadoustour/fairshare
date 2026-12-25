@@ -124,6 +124,7 @@ const knownProtectedKeys = new Set<string>();
 const pendingVaultUpgradePromises = new Set<Promise<void>>();
 const pendingAesKeys = new Set<string>();
 const hydratingVaultEntries = new Map<string, { raw: string; promise: Promise<void> }>();
+const failedVaultHydrationCiphers = new Map<string, string>();
 const derivedAesKeyCache = new Map<string, Promise<CryptoKey | null>>();
 const pendingOutboxAdditions: OfflineDirectQueueItem[] = [];
 const pendingOutboxRemovalIds = new Set<string>();
@@ -139,6 +140,7 @@ export function clearVaultCacheForTest(): void {
   vaultSyncCipherCache.clear();
   vaultWriteVersion.clear();
   hydratingVaultEntries.clear();
+  failedVaultHydrationCiphers.clear();
   derivedAesKeyCache.clear();
   pendingOutboxAdditions.length = 0;
   pendingOutboxRemovalIds.clear();
@@ -168,6 +170,7 @@ export function resetQuotaExceededState(): void {
   knownProtectedKeys.clear();
   pendingAesKeys.clear();
   hydratingVaultEntries.clear();
+  failedVaultHydrationCiphers.clear();
   derivedAesKeyCache.clear();
   pendingOutboxAdditions.length = 0;
   pendingOutboxRemovalIds.clear();
@@ -660,6 +663,7 @@ function evictVaultKeyCache(key: string): void {
   vaultPlaintextCache.delete(key);
   vaultAesCipherCache.delete(key);
   vaultSyncCipherCache.delete(key);
+  failedVaultHydrationCiphers.delete(key);
   pendingAesKeys.delete(key);
   vaultWriteVersion.set(key, (vaultWriteVersion.get(key) || 0) + 1);
 }
@@ -714,13 +718,15 @@ function applyPendingOutboxMutationsToPlain(plain: string): { nextList: OfflineD
 async function hydrateSingleVaultKeyAsync(key: string, rawAesCipher: string): Promise<string | null> {
   if (!rawAesCipher || !rawAesCipher.startsWith('fs_aes_v1:')) return null;
   const plain = await unprotectVaultAesGcmAsync(key, rawAesCipher);
-  if (plain !== null && safeLocalStorageGet(key) === rawAesCipher) {
+  const currentRaw = safeLocalStorageGet(key);
+  const activeHydration = hydratingVaultEntries.get(key);
+  if (activeHydration && activeHydration.raw === rawAesCipher) {
+    hydratingVaultEntries.delete(key);
+  }
+  if (plain !== null && currentRaw === rawAesCipher) {
+    failedVaultHydrationCiphers.delete(key);
     vaultPlaintextCache.set(key, plain);
     vaultAesCipherCache.set(key, rawAesCipher);
-    const activeHydration = hydratingVaultEntries.get(key);
-    if (activeHydration && activeHydration.raw === rawAesCipher) {
-      hydratingVaultEntries.delete(key);
-    }
     if (key === 'fairshare_offline_direct_outbox_v1') {
       const merged = applyPendingOutboxMutationsToPlain(plain);
       if (merged.changed) {
@@ -735,6 +741,13 @@ async function hydrateSingleVaultKeyAsync(key: string, rawAesCipher: string): Pr
     if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function' && typeof CustomEvent === 'function') {
       try {
         window.dispatchEvent(new CustomEvent('fairshare:vault-hydrated', { detail: { key } }));
+      } catch {}
+    }
+  } else if (plain === null && currentRaw === rawAesCipher) {
+    failedVaultHydrationCiphers.set(key, rawAesCipher);
+    if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function' && typeof CustomEvent === 'function') {
+      try {
+        window.dispatchEvent(new CustomEvent('fairshare:vault-hydrated', { detail: { key, failed: true } }));
       } catch {}
     }
   }
@@ -851,6 +864,9 @@ export function safeProtectedGet(key: string): string | null {
     if (vaultAesCipherCache.get(key) === raw && vaultPlaintextCache.has(key)) {
       return vaultPlaintextCache.get(key) ?? null;
     }
+    if (failedVaultHydrationCiphers.get(key) === raw) {
+      return null;
+    }
     const existingHydration = hydratingVaultEntries.get(key);
     if (!existingHydration || existingHydration.raw !== raw) {
       let p!: Promise<void>;
@@ -901,6 +917,7 @@ export function safeProtectedSet(key: string, plaintext: string): boolean {
   knownProtectedKeys.add(key);
   vaultPlaintextCache.set(key, plaintext);
   vaultAesCipherCache.delete(key);
+  failedVaultHydrationCiphers.delete(key);
 
   const syncCipher = protectLocalStorageValue(key, plaintext);
   vaultSyncCipherCache.set(key, syncCipher);
@@ -984,8 +1001,7 @@ export const storageService = {
     const rawActive = accountId || safeLocalStorageGet(STORAGE_KEYS.ACTIVE_ACCOUNT_ID);
     const activeId = (!rawActive || rawActive === 'acc_main') ? 'acc_current' : rawActive;
     if (isVaultKeyHydrating(`${prefix}_${activeId}_ONLINE`)) return true;
-    const isAlias = !accountId || accountId === 'acc_main' || accountId === 'acc_current';
-    if (isAlias) {
+    if (!accountId && (activeId === 'acc_current' || rawActive === 'acc_main')) {
       if (isVaultKeyHydrating(`${prefix}_acc_current_ONLINE`) || isVaultKeyHydrating(`${prefix}_acc_main_ONLINE`)) {
         return true;
       }

@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { X, User, Phone, FileText, Check, Palette, Plus } from 'lucide-react';
+import { X, User, Phone, FileText, Check, Palette, Plus, Loader2 } from 'lucide-react';
 import { Language, TRANSLATIONS } from '../utils/translations';
 import { isSelfAccountName, cleanUsername } from '../utils/debtMatching';
 import {
@@ -49,16 +49,23 @@ export const AddContactModal: React.FC<AddContactModalProps> = ({
   const [notes, setNotes] = useState('');
   const [selectedColor, setSelectedColor] = useState(DEFAULT_AVATAR_COLOR);
   const [avatarImage, setAvatarImage] = useState<string | undefined>(undefined);
+  const [isCompressingPhoto, setIsCompressingPhoto] = useState(false);
+  const photoCompressSeqRef = React.useRef(0);
   const [error, setError] = useState<string | null>(null);
 
   React.useEffect(() => {
     if (isOpen) {
+      photoCompressSeqRef.current += 1;
+      setIsCompressingPhoto(false);
       setName(initialName || '');
       setPhone('');
       setNotes('');
       setAvatarImage(undefined);
       setSelectedColor(DEFAULT_AVATAR_COLOR);
       setError(null);
+    } else {
+      photoCompressSeqRef.current += 1;
+      setIsCompressingPhoto(false);
     }
   }, [isOpen, initialName]);
 
@@ -118,6 +125,8 @@ export const AddContactModal: React.FC<AddContactModalProps> = ({
   };
 
   const handleClose = () => {
+    photoCompressSeqRef.current += 1;
+    setIsCompressingPhoto(false);
     setName('');
     setPhone('');
     setNotes('');
@@ -216,18 +225,37 @@ export const AddContactModal: React.FC<AddContactModalProps> = ({
                     {isArabic ? 'إزالة الصورة' : 'Remove Photo'}
                   </button>
                 )}
-                <label className="text-[11px] font-semibold text-emerald-600 dark:text-emerald-400 hover:underline cursor-pointer flex items-center gap-1">
-                  <span>{avatarImage ? (isArabic ? 'تغيير الصورة' : 'Change Photo') : (isArabic ? 'إضافة صورة' : 'Add Photo')}</span>
+                <label className={`text-[11px] font-semibold text-emerald-600 dark:text-emerald-400 flex items-center gap-1 ${isCompressingPhoto ? 'opacity-60 pointer-events-none' : 'hover:underline cursor-pointer'}`}>
+                  {isCompressingPhoto && <Loader2 className="w-3 h-3 animate-spin" />}
+                  <span>
+                    {isCompressingPhoto
+                      ? (isArabic ? 'جارٍ المعالجة...' : 'Processing...')
+                      : avatarImage
+                      ? (isArabic ? 'تغيير الصورة' : 'Change Photo')
+                      : (isArabic ? 'إضافة صورة' : 'Add Photo')}
+                  </span>
                   <input
                     type="file"
                     accept="image/*"
+                    disabled={isCompressingPhoto}
                     className="hidden"
                     onChange={(e) => {
                       const file = e.target.files?.[0];
                       if (!file) return;
+                      const seq = ++photoCompressSeqRef.current;
+                      setIsCompressingPhoto(true);
                       compressImageFileToBase64(file, 200, 0.8)
-                        .then((compressed) => setAvatarImage(compressed))
-                        .catch(() => {});
+                        .then((compressed) => {
+                          if (photoCompressSeqRef.current === seq) {
+                            setAvatarImage(compressed);
+                          }
+                        })
+                        .catch(() => {})
+                        .finally(() => {
+                          if (photoCompressSeqRef.current === seq) {
+                            setIsCompressingPhoto(false);
+                          }
+                        });
                       e.target.value = '';
                     }}
                   />
@@ -294,7 +322,8 @@ export const AddContactModal: React.FC<AddContactModalProps> = ({
             </button>
             <button
               type="submit"
-              className="py-2.5 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs border border-emerald-600 transition-all flex items-center justify-center gap-1.5 shadow-xs cursor-pointer active:scale-95"
+              disabled={isCompressingPhoto}
+              className="py-2.5 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs border border-emerald-600 transition-all flex items-center justify-center gap-1.5 shadow-xs cursor-pointer active:scale-95 disabled:opacity-60 disabled:cursor-not-allowed"
             >
               <Plus className="w-4 h-4 stroke-[2.5]" />
               <span>{isArabic ? 'إضافة جهة الاتصال' : 'Add Contact'}</span>

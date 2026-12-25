@@ -29,6 +29,7 @@ import {
   DeadlineStage,
 } from '../services/notificationService';
 import { Language } from '../utils/translations';
+import { NotificationsListSkeleton } from './Skeletons';
 
 interface NotificationCenterModalProps {
   isOpen: boolean;
@@ -40,6 +41,7 @@ interface NotificationCenterModalProps {
   onOpenReminderModal?: (txId: string) => void | Promise<void>;
   onOpenTransactionDetails?: (txId: string) => void;
   onOpenFriendRequests?: () => void;
+  isLoading?: boolean;
 }
 
 export const NotificationCenterModal: React.FC<NotificationCenterModalProps> = ({
@@ -52,6 +54,7 @@ export const NotificationCenterModal: React.FC<NotificationCenterModalProps> = (
   onOpenReminderModal,
   onOpenTransactionDetails,
   onOpenFriendRequests,
+  isLoading = false,
 }) => {
   const isArabic = lang === 'ar';
   type FilterCategory = 'ALL' | 'DEBT' | 'SECURITY' | 'TRANSACTIONS';
@@ -851,7 +854,9 @@ export const NotificationCenterModal: React.FC<NotificationCenterModalProps> = (
 
         {/* List */}
         <div className="flex-1 overflow-y-auto p-4 space-y-2.5">
-          {sortedFiltered.length === 0 ? (
+          {isLoading && notifications.length === 0 && sortedFiltered.length === 0 ? (
+            <NotificationsListSkeleton count={4} />
+          ) : sortedFiltered.length === 0 ? (
             <div className="h-full flex flex-col items-center justify-center text-center p-8 space-y-3">
               <div className="w-14 h-14 rounded-3xl bg-slate-100 dark:bg-slate-800 flex items-center justify-center text-slate-400 dark:text-slate-500">
                 <Bell className="w-6 h-6 stroke-[1.6]" />

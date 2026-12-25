@@ -56,6 +56,7 @@ import {
   normalizeOtpDigits,
   formatOtpCountdown,
 } from '../utils/authValidation';
+import { SavedAccountsListSkeleton } from './Skeletons';
 
 interface AccountSecurityViewProps {
   authUser: AuthUser | null;
@@ -82,6 +83,8 @@ interface AccountSecurityViewProps {
   onSectionChange?: (section: 'PROFILE' | 'ACCOUNTS' | 'SECURITY') => void;
   initialEditingPassword?: boolean;
   initialEditingProfile?: boolean;
+  isLoadingAccounts?: boolean;
+  isSwitchingAccount?: boolean;
 }
 
 export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
@@ -106,6 +109,8 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
   onSectionChange,
   initialEditingPassword = false,
   initialEditingProfile = false,
+  isLoadingAccounts = false,
+  isSwitchingAccount = false,
 }) => {
   const isArabic = lang === 'ar';
 
@@ -2925,6 +2930,9 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
           </div>
 
           {/* Accounts List */}
+          {isLoadingAccounts && (accounts || []).filter((acc): acc is UserAccount => Boolean(acc && acc.id)).length === 0 ? (
+            <SavedAccountsListSkeleton count={2} />
+          ) : (
           <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5 md:gap-3">
             {(accounts || [])
               .filter((acc): acc is UserAccount => Boolean(acc && acc.id))
@@ -2935,23 +2943,26 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
                   <div
                     key={acc.id}
                     onClick={() => {
-                      if (!isCurrent) onSwitchAccount(acc.id);
+                      if (!isCurrent && !isSwitchingAccount) onSwitchAccount(acc.id);
                     }}
                     className={`p-3.5 rounded-2xl border flex items-center justify-between transition-all ${
                       isCurrent
                         ? 'border-emerald-500 bg-emerald-500/10 dark:bg-emerald-500/15'
+                        : isSwitchingAccount
+                        ? 'border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#161B28] opacity-60 cursor-not-allowed'
                         : 'border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#161B28] hover:border-emerald-500/50 cursor-pointer'
                     }`}
                   >
                     <button
                       type="button"
+                      disabled={isSwitchingAccount}
                       onClick={(e) => {
                         e.stopPropagation();
-                        onSwitchAccount(acc.id);
+                        if (!isSwitchingAccount) onSwitchAccount(acc.id);
                       }}
                       aria-label={!isCurrent ? (isArabic ? 'تبديل' : 'Switch') : undefined}
                       title={!isCurrent ? (isArabic ? 'اضغط للتبديل إلى هذا الحساب' : 'Click to switch to this account') : undefined}
-                      className="flex items-center gap-3 cursor-pointer flex-1 min-w-0 text-start"
+                      className="flex items-center gap-3 cursor-pointer flex-1 min-w-0 text-start disabled:cursor-not-allowed"
                     >
                       <div
                         className="w-9 h-9 rounded-xl flex items-center justify-center text-white font-bold text-xs shadow-xs flex-shrink-0 overflow-hidden"
@@ -3002,6 +3013,7 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
                 );
               })}
           </div>
+          )}
 
           {/* Account Deletion Confirmation Modal (Preflight + Backup Export + 2FA Password & Email OTP) */}
           {accountToDelete && (

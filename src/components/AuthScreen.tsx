@@ -36,7 +36,8 @@ interface AuthScreenProps {
   onClose?: () => void;
   isModal?: boolean;
   savedAccounts?: UserAccount[];
-  onSwitchToSavedAccount?: (id: string) => void;
+  onSwitchToSavedAccount?: (id: string) => void | Promise<void>;
+  isSwitchingAccount?: boolean;
 }
 
 export const AuthScreen: React.FC<AuthScreenProps> = ({
@@ -48,11 +49,13 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
   isModal = false,
   savedAccounts = [],
   onSwitchToSavedAccount,
+  isSwitchingAccount = false,
 }) => {
   const isArabic = lang === 'ar';
   const containerRef = useRef<HTMLDivElement>(null);
   const [authMode, setAuthMode] = useState<'LOGIN' | 'REGISTER' | 'VERIFY_OTP' | 'FORGOT_PASSWORD'>(initialMode || 'LOGIN');
   const [faxNumber, setFaxNumber] = useState('');
+  const [switchingSavedAccountId, setSwitchingSavedAccountId] = useState<string | null>(null);
 
   useEffect(() => {
     if (initialMode) {
@@ -1002,14 +1005,20 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                         <button
                           key={acc.id}
                           type="button"
-                          onClick={() => {
+                          disabled={isSwitchingAccount || switchingSavedAccountId !== null}
+                          onClick={async () => {
                             if (onSwitchToSavedAccount) {
-                              onSwitchToSavedAccount(acc.id);
+                              setSwitchingSavedAccountId(acc.id);
+                              try {
+                                await onSwitchToSavedAccount(acc.id);
+                              } finally {
+                                setSwitchingSavedAccountId(null);
+                              }
                             } else {
                               setIdentifier(acc.username || acc.email || '');
                             }
                           }}
-                          className="w-full p-2 rounded-xl flex items-center justify-between text-left rtl:text-right bg-white dark:bg-[#1C2333] hover:border-emerald-500 border border-slate-200/70 dark:border-slate-800 transition-all cursor-pointer group shadow-2xs"
+                          className="w-full p-2 rounded-xl flex items-center justify-between text-left rtl:text-right bg-white dark:bg-[#1C2333] hover:border-emerald-500 border border-slate-200/70 dark:border-slate-800 transition-all cursor-pointer group shadow-2xs disabled:opacity-60 disabled:cursor-not-allowed"
                         >
                           <div className="flex items-center gap-2.5 min-w-0">
                             <div className={`w-7 h-7 rounded-lg ${getAvatarBgClass(acc.avatarColor)} flex items-center justify-center text-white text-[11px] font-bold shadow-xs shrink-0 overflow-hidden`}>
@@ -1029,7 +1038,11 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                             </div>
                           </div>
                           <span className="text-[10px] font-bold text-emerald-600 dark:text-emerald-400 group-hover:underline flex items-center gap-1">
-                            {isArabic ? 'دخول / تبديل' : 'Sign in / Switch'}
+                            {switchingSavedAccountId === acc.id || (isSwitchingAccount && switchingSavedAccountId === acc.id) ? (
+                              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                            ) : (
+                              isArabic ? 'دخول / تبديل' : 'Sign in / Switch'
+                            )}
                           </span>
                         </button>
                       ))}
