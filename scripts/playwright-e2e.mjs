@@ -8413,13 +8413,14 @@ async function triggerAndWaitApi(page, urlPart, triggerFn, opts = {}) {
 }
 
 async function confirmVerificationModal(page, actionType = 'CONFIRM') {
-  const modal = page.locator('div.fixed.inset-0').last();
+  const modal = page.locator('div[role="dialog"]').last();
   await modal.waitFor({ state: 'visible', timeout: 8000 });
+  const btnName = actionType === 'REJECT' ? 'رفض الطلب' : 'الموافقة على الطلب';
   const checkbox = modal.locator('input[type="checkbox"]').first();
-  if ((await checkbox.count()) > 0 && !(await checkbox.isChecked())) {
+  await checkbox.waitFor({ state: 'visible', timeout: 8000 });
+  if (!(await checkbox.isChecked())) {
     await checkbox.check();
   }
-  const btnName = actionType === 'REJECT' ? 'رفض الطلب' : 'الموافقة على الطلب';
   await triggerAndWaitApi(page, '/api/transactions/respond-online', () => modal.getByRole('button', { name: btnName }).click());
 }
 
@@ -13449,13 +13450,14 @@ async function triggerAndWaitApi(page, urlPart, triggerFn, opts = {}) {
 }
 
 async function confirmVerificationModal(page, actionType = 'CONFIRM') {
-  const modal = page.locator('div.fixed.inset-0').last();
+  const modal = page.locator('div[role="dialog"]').last();
   await modal.waitFor({ state: 'visible', timeout: 8000 });
+  const btnName = actionType === 'REJECT' ? 'رفض الطلب' : 'الموافقة على الطلب';
   const checkbox = modal.locator('input[type="checkbox"]').first();
-  if ((await checkbox.count()) > 0 && !(await checkbox.isChecked())) {
+  await checkbox.waitFor({ state: 'visible', timeout: 8000 });
+  if (!(await checkbox.isChecked())) {
     await checkbox.check();
   }
-  const btnName = actionType === 'REJECT' ? 'رفض الطلب' : 'الموافقة على الطلب';
   await triggerAndWaitApi(page, '/api/transactions/respond-online', () => modal.getByRole('button', { name: btnName }).click());
 }
 
@@ -15120,13 +15122,14 @@ async function selectQuickInputType(form, optionLabel) {
 }
 
 async function confirmVerificationModal(page, actionType = 'CONFIRM') {
-  const modal = page.locator('div.fixed.inset-0').last();
+  const modal = page.locator('div[role="dialog"]').last();
   await modal.waitFor({ state: 'visible', timeout: 8000 });
+  const btnName = actionType === 'CONFIRM' ? 'الموافقة على الطلب' : 'رفض الطلب';
   const cb = modal.locator('input[type="checkbox"]').first();
-  if ((await cb.count()) > 0 && !(await cb.isChecked())) {
+  await cb.waitFor({ state: 'visible', timeout: 8000 });
+  if (!(await cb.isChecked())) {
     await cb.check();
   }
-  const btnName = actionType === 'CONFIRM' ? 'الموافقة على الطلب' : 'رفض الطلب';
   await triggerAndWaitApi(page, '/api/transactions/respond-online', () =>
     modal.getByRole('button', { name: btnName }).click()
   );
