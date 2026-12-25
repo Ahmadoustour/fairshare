@@ -63,10 +63,10 @@ export function compressImageFileToBase64(
           }
           if (width > maxDim || height > maxDim) {
             if (width > height) {
-              height = Math.round((height * maxDim) / width);
+              height = Math.max(1, Math.round((height * maxDim) / width));
               width = maxDim;
             } else {
-              width = Math.round((width * maxDim) / height);
+              width = Math.max(1, Math.round((width * maxDim) / height));
               height = maxDim;
             }
           }

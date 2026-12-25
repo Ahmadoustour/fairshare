@@ -247,7 +247,7 @@ export const AddContactModal: React.FC<AddContactModalProps> = ({
                       const file = e.target.files?.[0];
                       if (!file) return;
                       if (!isAllowedImageUploadFile(file)) {
-                        setError(isArabic ? 'يرجى اختيار ملف صورة صالح (JPEG, PNG, WebP, AVIF)' : 'Please select a valid image file (JPEG, PNG, WebP, AVIF)');
+                        setError(isArabic ? 'يرجى اختيار صورة صالحة (JPEG, PNG, WebP, AVIF)' : 'Please select a valid image file (JPEG, PNG, WebP, AVIF)');
                         e.target.value = '';
                         return;
                       }

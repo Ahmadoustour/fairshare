@@ -630,7 +630,7 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
     }
 
     if (!isAllowedImageUploadFile(file)) {
-      onShowToast(isArabic ? 'يرجى اختيار ملف صورة صالح (JPEG, PNG, WebP, AVIF)' : 'Please select a valid image file (JPEG, PNG, WebP, AVIF)');
+      onShowToast(isArabic ? 'يرجى اختيار صورة صالحة (JPEG, PNG, WebP, AVIF)' : 'Please select a valid image file (JPEG, PNG, WebP, AVIF)');
       if (fileInputRef.current) fileInputRef.current.value = '';
       return;
     }
@@ -680,11 +680,12 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
         }
 
         // 2. Only upon server confirmation, update active state and session
-        setAvatarImage(compressed);
+        const savedAvatar = res.user?.avatarImage ?? compressed;
+        setAvatarImage(savedAvatar);
         onUpdateAccount(
           activeAccount.id,
           {
-            avatarImage: compressed,
+            avatarImage: savedAvatar,
           },
           { skipServerProfileSync: true }
         );
@@ -700,7 +701,7 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
         );
       } catch (err: any) {
         const msg = String(err?.message || '');
-        if (msg === 'IMAGE_DECODE_ERROR') {
+        if (msg === 'IMAGE_DECODE_ERROR' || msg === 'CANVAS_UNAVAILABLE') {
           onShowToast(isArabic ? 'تعذر قراءة ملف الصورة' : 'Could not read image file');
         } else if (msg === 'FILE_READ_ERROR') {
           onShowToast(isArabic ? 'تعذر تحميل الصورة' : 'Could not load image');
