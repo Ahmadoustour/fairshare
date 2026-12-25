@@ -40,9 +40,9 @@ import { ContactCardList } from './components/ContactCardList';
 import { PWAInstallBanner } from './components/PWAInstallButton';
 import { SettleConfirmModal, type RepaymentPaymentMeta } from './components/SettleConfirmModal';
 import { AddContactModal } from './components/AddContactModal';
+import { SecurityLockScreen } from './components/SecurityLockScreen';
 import {
   AuthScreenSkeleton,
-  SecurityLockSkeleton,
   FeedViewSkeleton,
   ArchiveViewSkeleton,
   AccountSecuritySkeleton,
@@ -51,7 +51,6 @@ import {
 } from './components/Skeletons';
 
 const loadAuthScreen = () => import('./components/AuthScreen').then((m) => ({ default: m.AuthScreen }));
-const loadSecurityLockScreen = () => import('./components/SecurityLockScreen').then((m) => ({ default: m.SecurityLockScreen }));
 const loadUnifiedExpensesAndGroups = () => import('./components/UnifiedExpensesAndGroups').then((m) => ({ default: m.UnifiedExpensesAndGroups }));
 const loadArchiveView = () => import('./components/ArchiveView').then((m) => ({ default: m.ArchiveView }));
 const loadAccountSecurityView = () => import('./components/AccountSecurityView').then((m) => ({ default: m.AccountSecurityView }));
@@ -66,7 +65,6 @@ const loadFriendRequestsModal = () => import('./components/FriendRequestsModal')
 const loadStepUpBatchSyncModal = () => import('./components/StepUpBatchSyncModal').then((m) => ({ default: m.StepUpBatchSyncModal }));
 
 const AuthScreen = lazy(loadAuthScreen);
-const SecurityLockScreen = lazy(loadSecurityLockScreen);
 const UnifiedExpensesAndGroups = lazy(loadUnifiedExpensesAndGroups);
 const ArchiveView = lazy(loadArchiveView);
 const AccountSecurityView = lazy(loadAccountSecurityView);
@@ -15943,15 +15941,13 @@ export default function App() {
           </div>
         )}
 
-        <Suspense fallback={<SecurityLockSkeleton />}>
-          <SecurityLockScreen
-            security={settings.security}
-            lang={lang}
-            userId={authUser?.id || activeAccount.id}
-            onUnlock={() => setIsLocked(false)}
-            onResetSecurity={handleResetSecurity}
-          />
-        </Suspense>
+        <SecurityLockScreen
+          security={settings.security}
+          lang={lang}
+          userId={authUser?.id || activeAccount.id}
+          onUnlock={() => setIsLocked(false)}
+          onResetSecurity={handleResetSecurity}
+        />
       </div>
     );
   }
