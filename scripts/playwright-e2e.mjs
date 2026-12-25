@@ -2851,6 +2851,7 @@ async function triggerAndWaitApi(page, urlPart, triggerFn, opts = {}) {
     (r) => r.url().includes(urlPart) && (opts.anyStatus || expectedStatuses.includes(r.status())),
     { timeout: opts.timeout || 15000 }
   );
+  respPromise.catch(() => {});
   await triggerFn();
   return respPromise;
 }
@@ -5396,10 +5397,11 @@ async function main() {
             const card = bobPage.locator('main div.rounded-2xl', { hasText: sp.note }).first();
             await card.waitFor({ state: 'visible', timeout: 10000 });
             await card.getByRole('button', { name: 'قبول', exact: true }).click();
-            const modal = bobPage.locator('div.fixed.inset-0').last();
+            const modal = bobPage.locator('div[role="dialog"]').last();
             await modal.waitFor({ state: 'visible', timeout: 8000 });
             const cb = modal.locator('input[type="checkbox"]').first();
-            if ((await cb.count()) > 0 && !(await cb.isChecked())) await cb.check();
+            await cb.waitFor({ state: 'visible', timeout: 8000 });
+            if (!(await cb.isChecked())) await cb.check();
             await triggerAndWaitApi(bobPage, '/api/transactions/respond-online', () =>
               modal.getByRole('button', { name: 'الموافقة على الطلب' }).click()
             );
@@ -16469,10 +16471,11 @@ async function main() {
             const injU3TwoShot = await injectMultiShotHtmlTransientError(bobObj.page, bobObj.controller, '/api/transactions/respond-online', { status: 503, maxHits: 2 });
             try {
               await lockBanner.getByRole('button', { name: 'قبول', exact: true }).click();
-              const modalU3 = bobObj.page.locator('div.fixed.inset-0').last();
+              const modalU3 = bobObj.page.locator('div[role="dialog"]').last();
               await modalU3.waitFor({ state: 'visible', timeout: 8000 });
               const cbU3 = modalU3.locator('input[type="checkbox"]').first();
-              if ((await cbU3.count()) > 0 && !(await cbU3.isChecked())) await cbU3.check();
+              await cbU3.waitFor({ state: 'visible', timeout: 8000 });
+              if (!(await cbU3.isChecked())) await cbU3.check();
               await triggerAndWaitApi(bobObj.page, '/api/transactions/respond-online', () => modalU3.getByRole('button', { name: 'الموافقة على الطلب' }).click(), { anyStatus: true });
               await assertPoliteToast(bobObj.page, 'U3 respond-online 2-shot 503 rollback', { injector: injU3TwoShot, expectedHits: 2 });
             } finally {
@@ -16643,10 +16646,11 @@ async function main() {
               const injU4RejFail = await injectMultiShotHtmlTransientError(bobObj.page, bobObj.controller, '/api/transactions/respond-online', { status: 503, maxHits: 2 });
               try {
                 await cardFail.getByRole('button', { name: 'رفض', exact: true }).click();
-                const rejModal = bobObj.page.locator('div.fixed.inset-0').last();
+                const rejModal = bobObj.page.locator('div[role="dialog"]').last();
                 await rejModal.waitFor({ state: 'visible', timeout: 8000 });
                 const cbRej = rejModal.locator('input[type="checkbox"]').first();
-                if ((await cbRej.count()) > 0 && !(await cbRej.isChecked())) await cbRej.check();
+                await cbRej.waitFor({ state: 'visible', timeout: 8000 });
+                if (!(await cbRej.isChecked())) await cbRej.check();
                 await triggerAndWaitApi(bobObj.page, '/api/transactions/respond-online', () => rejModal.getByRole('button', { name: /رفض الطلب|تأكيد الرفض/ }).first().click(), { anyStatus: true });
                 await assertPoliteToast(bobObj.page, 'U4 respond-online REJECT 2-shot 503 rollback', { injector: injU4RejFail, expectedHits: 2 });
               } finally {
@@ -18627,10 +18631,11 @@ async function main() {
                   const injRoll = await injectMultiShotHtmlTransientError(aliceObj.page, aliceObj.controller, '/api/transactions/respond-online', { status: 503, maxHits: 2 });
                   try {
                     await sBanFail.getByRole('button', { name: 'قبول', exact: true }).click();
-                    const rollMod = aliceObj.page.locator('div.fixed.inset-0').last();
+                    const rollMod = aliceObj.page.locator('div[role="dialog"]').last();
                     await rollMod.waitFor({ state: 'visible', timeout: 8000 });
                     const cbRoll = rollMod.locator('input[type="checkbox"]').first();
-                    if ((await cbRoll.count()) > 0 && !(await cbRoll.isChecked())) await cbRoll.check();
+                    await cbRoll.waitFor({ state: 'visible', timeout: 8000 });
+                    if (!(await cbRoll.isChecked())) await cbRoll.check();
                     await triggerAndWaitApi(aliceObj.page, '/api/transactions/respond-online', () => rollMod.getByRole('button', { name: 'الموافقة على الطلب' }).click(), { anyStatus: true });
                     await assertPoliteToast(aliceObj.page, 'U11 settlement CONFIRM 2-shot 503 rollback', { injector: injRoll, expectedHits: 2 });
                   } finally {
