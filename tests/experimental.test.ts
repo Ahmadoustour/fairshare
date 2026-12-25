@@ -85192,7 +85192,7 @@ describe('FairShare 7-Vulnerability Audit Remediation Regression Suite', () => {
         if (prevGlobalReact === undefined) delete (globalThis as any).React;
         else (globalThis as any).React = prevGlobalReact;
       }
-      expect(gatedAppHtml).toContain('text-slate-400">...</div>');
+      expect(gatedAppHtml).toMatch(/role="status"\s+aria-busy="true"\s+aria-label="Loading (?:authentication|security lock)"/);
       expect(gatedAppHtml).not.toContain('lg:max-w-7xl');
       expect(gatedAppHtml).not.toContain('1,234.50');
       expect(gatedAppHtml).not.toContain('Quick Input');

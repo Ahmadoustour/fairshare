@@ -29265,20 +29265,29 @@ async function __pw_exhaustiveUiGaps() {
     // -------------------------------------------------------------------------
     // 8. sw.js offline reload check (Item 2)
     // -------------------------------------------------------------------------
-    await authPage.waitForFunction(async () => {
+    const swStateBeforeOffline = await authPage.waitForFunction(async () => {
       if (!('serviceWorker' in navigator)) return false;
       const reg = await navigator.serviceWorker.ready;
       return Boolean(reg && reg.active && navigator.serviceWorker.controller);
-    }, { timeout: 15000 }).catch(() => {});
-    const offlineErrors = [];
-    const onOfflinePageErr = (err) => offlineErrors.push(`pageerror:${err.message || err}`);
+    }, { timeout: 15000 }).then(() => true).catch(() => false);
+    const offlinePageErrors = [];
+    const offlineReqFailures = [];
+    const offlineUnexpectedConsole = [];
+    let offlineExpectedNoiseCount = 0;
+    const onOfflinePageErr = (err) => offlinePageErrors.push(`pageerror:${err.message || err}`);
     const onOfflineConsole = (msg) => {
-      if (msg.type() === 'error') offlineErrors.push(`console:${msg.text()}`);
+      if (msg.type() !== 'error') return;
+      const txt = msg.text();
+      if (/net::ERR_INTERNET_DISCONNECTED|net::ERR_FAILED/.test(txt) && offlineExpectedNoiseCount < 50) {
+        offlineExpectedNoiseCount += 1;
+      } else {
+        offlineUnexpectedConsole.push(`console:${txt}`);
+      }
     };
     const onOfflineReqFail = (req) => {
       const u = req.url();
-      if (!u.includes('/api/') && !u.includes('fonts.g')) {
-        offlineErrors.push(`reqfail:${req.failure()?.errorText || 'err'}:${u}`);
+      if (!u.includes('/api/') && !u.includes('fonts.g') && !u.includes('open.er-api.com')) {
+        offlineReqFailures.push(`reqfail:${req.failure()?.errorText || 'err'}:${u}`);
       }
     };
     authPage.on('pageerror', onOfflinePageErr);
@@ -29291,14 +29300,44 @@ async function __pw_exhaustiveUiGaps() {
         const root = document.getElementById('root');
         return Boolean(root && root.children.length > 0 && (document.body?.innerText || '').trim().length > 0);
       }, { timeout: 10000 }).catch(() => {});
-      const offCheck = await authPage.evaluate(() => ({
-        href: window.location.href,
-        rootChildren: document.getElementById('root')?.children.length || 0,
-        bodyLen: (document.body?.innerText || '').trim().length,
-      })).catch(() => ({ href: 'chrome-error://', rootChildren: 0, bodyLen: 0 }));
+      const offCheck = await authPage.evaluate(() => {
+        const root = document.getElementById('root');
+        const ariaLabels = Array.from(document.querySelectorAll('[aria-label]'))
+          .map((el) => el.getAttribute('aria-label'))
+          .filter(Boolean)
+          .slice(0, 8);
+        return {
+          href: window.location.href,
+          readyState: document.readyState,
+          rootChildren: root?.children.length || 0,
+          bodyLen: (document.body?.innerText || '').trim().length,
+          hasController: Boolean(navigator.serviceWorker && navigator.serviceWorker.controller),
+          ariaLabels,
+          rootHtmlPreview: (root?.innerHTML || '').slice(0, 320),
+        };
+      }).catch(() => ({
+        href: 'chrome-error://',
+        readyState: 'error',
+        rootChildren: 0,
+        bodyLen: 0,
+        hasController: false,
+        ariaLabels: [],
+        rootHtmlPreview: '',
+      }));
+      const offOk = !offCheck.href.startsWith('chrome-error://') && offCheck.rootChildren > 0 && offCheck.bodyLen > 0;
+      const diagParts = [];
+      if (offOk) {
+        diagParts.push(JSON.stringify({ href: offCheck.href, rootChildren: offCheck.rootChildren, bodyLen: offCheck.bodyLen }));
+        if (offlinePageErrors.length) diagParts.push(`pageErrs=${offlinePageErrors.slice(0, 4).join(' | ')}`);
+      } else {
+        diagParts.push(JSON.stringify({ ...offCheck, swBeforeOffline: swStateBeforeOffline, expectedOfflineNetErrs: offlineExpectedNoiseCount }));
+        if (offlinePageErrors.length) diagParts.push(`pageErrs=${offlinePageErrors.slice(0, 6).join(' | ')}`);
+        if (offlineReqFailures.length) diagParts.push(`nonApiReqFails=${offlineReqFailures.slice(0, 6).join(' | ')}`);
+        if (offlineUnexpectedConsole.length) diagParts.push(`consoleErrs=${offlineUnexpectedConsole.slice(0, 6).join(' | ')}`);
+      }
       assert(
-        !offCheck.href.startsWith('chrome-error://') && offCheck.rootChildren > 0 && offCheck.bodyLen > 0,
-        `Offline reload renders cached app shell instead of browser error page (${JSON.stringify(offCheck)}${offlineErrors.length ? `; errs=${offlineErrors.slice(0, 6).join(' | ')}` : ''})`
+        offOk,
+        `Offline reload renders cached app shell instead of browser error page (${diagParts.join('; ')})`
       );
     } finally {
       authPage.off('pageerror', onOfflinePageErr);
