@@ -1023,7 +1023,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                           <div className="flex items-center gap-2.5 min-w-0">
                             <div className={`w-7 h-7 rounded-lg ${getAvatarBgClass(acc.avatarColor)} flex items-center justify-center text-white text-[11px] font-bold shadow-xs shrink-0 overflow-hidden`}>
                               {acc.avatarImage ? (
-                                <img src={acc.avatarImage} alt={acc.name} className="w-full h-full object-cover" />
+                                <img src={acc.avatarImage} alt={acc.name} decoding="async" className="w-full h-full object-cover" />
                               ) : (
                                 acc.name.charAt(0).toUpperCase()
                               )}

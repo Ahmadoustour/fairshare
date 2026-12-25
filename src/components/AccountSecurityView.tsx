@@ -39,7 +39,11 @@ import { PinKeypad } from './PinKeypad';
 import { LogoutConfirmModal } from './LogoutConfirmModal';
 import { safeString } from '../utils/safeString';
 import { CooldownStorage } from '../utils/cooldown';
-import { compressImageFileToBase64 } from '../utils/imageUtils';
+import {
+  compressImageFileToBase64,
+  isAllowedImageUploadFile,
+  MAX_AVATAR_FILE_BYTES,
+} from '../utils/imageUtils';
 import { AntiBotChallenge } from './AntiBotChallenge';
 import { hashLockSecret, registerBiometricCredential } from '../utils/biometrics';
 import {
@@ -625,13 +629,13 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
       return;
     }
 
-    if (!file.type.startsWith('image/')) {
-      onShowToast(isArabic ? 'يرجى اختيار ملف صورة صالح (JPEG, PNG, WebP)' : 'Please select a valid image file (JPEG, PNG, WebP)');
+    if (!isAllowedImageUploadFile(file)) {
+      onShowToast(isArabic ? 'يرجى اختيار ملف صورة صالح (JPEG, PNG, WebP, AVIF)' : 'Please select a valid image file (JPEG, PNG, WebP, AVIF)');
       if (fileInputRef.current) fileInputRef.current.value = '';
       return;
     }
 
-    if (file.size > 10 * 1024 * 1024) {
+    if (file.size > MAX_AVATAR_FILE_BYTES) {
       onShowToast(isArabic ? 'حجم الصورة كبير جداً (الحد الأقصى 10 ميجابايت)' : 'Image too large (max 10MB)');
       if (fileInputRef.current) fileInputRef.current.value = '';
       return;
@@ -1739,6 +1743,7 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
                   <img
                     src={activeAccount.avatarImage}
                     alt={activeAccount.name}
+                    decoding="async"
                     className="w-full h-full object-cover rounded-[14px]"
                   />
                 ) : (
@@ -1901,6 +1906,7 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
                         <img
                           src={avatarImage}
                           alt="Avatar preview"
+                          decoding="async"
                           className="w-full h-full object-cover rounded-[14px]"
                         />
                       ) : (
@@ -2968,7 +2974,7 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
                         className="w-9 h-9 rounded-xl flex items-center justify-center text-white font-bold text-xs shadow-xs flex-shrink-0 overflow-hidden"
                       >
                         {acc.avatarImage ? (
-                          <img src={acc.avatarImage} alt={acc.name} className="w-full h-full object-cover rounded-xl" />
+                          <img src={acc.avatarImage} alt={acc.name} loading="lazy" decoding="async" className="w-full h-full object-cover rounded-xl" />
                         ) : (
                           <div
                             className={`w-full h-full rounded-xl ${getAvatarBgClass(

@@ -23685,11 +23685,23 @@ async function __runSuite_exhaustiveGaps(explicitBaseUrl) {
       ['>2048 HTTPS URL', `https://example.com/${'a'.repeat(2050)}.png`],
       ['http:// non-TLS URL', 'http://example.com/a.png'],
       ['data:text/html', `data:text/html;base64,${Buffer.from('<h1>x</h1>').toString('base64')}`],
+      ['forged webp magic bytes', `data:image/webp;base64,${Buffer.from('not-a-real-webp').toString('base64')}`],
+      ['forged avif magic bytes', `data:image/avif;base64,${Buffer.from('not-a-real-avif').toString('base64')}`],
+      ['forged png magic bytes', `data:image/png;base64,${Buffer.from('not-a-real-png').toString('base64')}`],
     ]) {
       const ar = await req('/api/auth/update-profile', 'POST', { userId: uA.userId, avatarImage: val }, { botAuth: true, token: uA.token, bypassCooldown: true });
       assert(ar.status === 400, `update-profile rejects avatar ${label} with 400 (${ar.status})`);
     }
-    const bigPng = `data:image/png;base64,${Buffer.alloc(2 * 1024 * 1024 + 64, 1).toString('base64')}`;
+    const validWebp = `data:image/webp;base64,${Buffer.concat([Buffer.from('RIFF'), Buffer.from([0x10, 0x00, 0x00, 0x00]), Buffer.from('WEBP'), Buffer.from('VP8 '), Buffer.alloc(8)]).toString('base64')}`;
+    const validAvif = `data:image/avif;base64,${Buffer.concat([Buffer.from([0x00, 0x00, 0x00, 0x18]), Buffer.from('ftypmif1'), Buffer.from([0x00, 0x00, 0x00, 0x00]), Buffer.from('mif1avif')]).toString('base64')}`;
+    for (const [label, val] of [
+      ['valid WebP', validWebp],
+      ['valid AVIF (mif1)', validAvif],
+    ]) {
+      const vr = await req('/api/auth/update-profile', 'POST', { userId: uA.userId, avatarImage: val }, { botAuth: true, token: uA.token, bypassCooldown: true });
+      assert(vr.status === 200, `update-profile accepts ${label} with 200 (${vr.status})`);
+    }
+    const bigPng = `data:image/png;base64,${Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.alloc(2 * 1024 * 1024 + 64, 1)]).toString('base64')}`;
     const bigAv = await req('/api/auth/update-profile', 'POST', { userId: uA.userId, avatarImage: bigPng }, { botAuth: true, token: uA.token, bypassCooldown: true });
     assert(bigAv.status === 400 || bigAv.status === 413, `update-profile rejects >2MB base64 PNG (${bigAv.status})`);
 

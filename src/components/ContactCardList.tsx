@@ -544,7 +544,7 @@ export const ContactCardList: React.FC<ContactCardListProps> = ({
                           }`}
                         >
                           {effImg ? (
-                            <img src={effImg} alt={contact.name} className="w-full h-full object-cover" />
+                            <img src={effImg} alt={contact.name} loading="lazy" decoding="async" className="w-full h-full object-cover" />
                           ) : (
                             resolvedAvatar.initial
                           )}

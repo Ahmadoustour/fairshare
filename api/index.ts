@@ -175,6 +175,8 @@ const LARGE_BODY_ROUTE_PATHS = new Set([
   '/transactions/sync-direct-batch',
   '/api/auth/update-profile',
   '/auth/update-profile',
+  '/api/auth/register-init',
+  '/auth/register-init',
 ]);
 
 function normalizeProxyUrl(req: any): void {
@@ -3222,6 +3224,51 @@ function timingSafeEqualStrings(a: string, b: string): boolean {
   return crypto.timingSafeEqual(ha, hb);
 }
 
+function matchesImageMagicBytes(mime: string, buf: Buffer): boolean {
+  if (mime === 'png') {
+    return (
+      buf.length >= 8 &&
+      buf[0] === 0x89 &&
+      buf[1] === 0x50 &&
+      buf[2] === 0x4e &&
+      buf[3] === 0x47 &&
+      buf[4] === 0x0d &&
+      buf[5] === 0x0a &&
+      buf[6] === 0x1a &&
+      buf[7] === 0x0a
+    );
+  }
+  if (mime === 'jpeg') {
+    return buf.length >= 3 && buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff;
+  }
+  if (mime === 'gif') {
+    if (buf.length < 6) return false;
+    const sig = buf.toString('ascii', 0, 6);
+    return sig === 'GIF87a' || sig === 'GIF89a';
+  }
+  if (mime === 'webp') {
+    return (
+      buf.length >= 12 &&
+      buf.toString('ascii', 0, 4) === 'RIFF' &&
+      buf.toString('ascii', 8, 12) === 'WEBP'
+    );
+  }
+  if (mime === 'avif') {
+    if (buf.length < 12 || buf.toString('ascii', 4, 8) !== 'ftyp') return false;
+    const boxSize = buf.readUInt32BE(0);
+    if (boxSize !== 0 && boxSize < 12) return false;
+    const boxEnd = boxSize === 0 ? buf.length : Math.min(buf.length, boxSize);
+    const majorBrand = buf.toString('ascii', 8, 12);
+    if (majorBrand === 'avif' || majorBrand === 'avis') return true;
+    for (let off = 16; off + 4 <= boxEnd; off += 4) {
+      const brand = buf.toString('ascii', off, off + 4);
+      if (brand === 'avif' || brand === 'avis') return true;
+    }
+    return false;
+  }
+  return false;
+}
+
 function validateAvatarImageDataUri(
   val: unknown,
   isAr = true
@@ -3248,20 +3295,30 @@ function validateAvatarImageDataUri(
       return { valid: false, error: isAr ? 'رابط الصورة غير صالح' : 'Invalid avatar URL' };
     }
   }
-  const dataUriMatch = s.match(/^data:image\/(png|jpeg|jpg|webp|gif);base64,([A-Za-z0-9+/=\s]+)$/i);
+  const dataUriMatch = s.match(/^data:image\/(png|jpeg|jpg|webp|avif|gif);base64,([A-Za-z0-9+/=\s]+)$/i);
+  const invalidImageMsg = isAr
+    ? 'يرجى اختيار صورة صالحة (JPEG, PNG, WebP, AVIF)'
+    : 'Please select a valid image file (JPEG, PNG, WebP, AVIF)';
   if (!dataUriMatch) {
     return {
       valid: false,
-      error: isAr
-        ? 'يرجى اختيار صورة صالحة (JPEG, PNG, WebP)'
-        : 'Please select a valid image file (JPEG, PNG, WebP)',
+      error: invalidImageMsg,
     };
   }
+  const rawMime = dataUriMatch[1].toLowerCase();
+  const normalizedMime = rawMime === 'jpg' ? 'jpeg' : rawMime;
   const cleanB64 = dataUriMatch[2].replace(/\s+/g, '');
   if (Buffer.byteLength(cleanB64, 'base64') > 2 * 1024 * 1024) {
     return { valid: false, error: isAr ? 'حجم الصورة كبير جداً (الحد الأقصى 2 ميجابايت)' : 'Image too large (max 2MB)' };
   }
-  return { valid: true, value: `data:image/${dataUriMatch[1].toLowerCase()};base64,${cleanB64}` };
+  const decodedBuf = Buffer.from(cleanB64, 'base64');
+  if (decodedBuf.length === 0 || !matchesImageMagicBytes(normalizedMime, decodedBuf)) {
+    return {
+      valid: false,
+      error: invalidImageMsg,
+    };
+  }
+  return { valid: true, value: `data:image/${normalizedMime};base64,${cleanB64}` };
 }
 
 function sanitizeBackupContactPayload(c: any): any {
@@ -15197,13 +15254,14 @@ app.post(['/api/auth/register-init', '/auth/register-init'], async (req, res) =>
       });
     }
 
+    let cleanRegAvatar: string | undefined;
     if (avatarImage !== undefined) {
       const regAvatarVal = validateAvatarImageDataUri(avatarImage, isAr);
       if (!regAvatarVal.valid) {
         return res.status(400).json({ success: false, error: regAvatarVal.error });
       }
+      cleanRegAvatar = regAvatarVal.value;
     }
-    const cleanRegAvatar = avatarImage !== undefined ? validateAvatarImageDataUri(avatarImage, isAr).value : undefined;
 
     // Direct User Creation & Instant Access (never accept client-supplied id/userId)
     const hashedRegPassword = hashSecret(String(password));
@@ -18464,11 +18522,13 @@ app.post(['/api/auth/update-profile', '/auth/update-profile'], async (req, res) 
         }
       }
 
+      let validatedProfileAvatar: string | undefined;
       if (avatarImage !== undefined) {
         const avatarVal = validateAvatarImageDataUri(avatarImage, isAr);
         if (!avatarVal.valid) {
           return res.status(400).json({ success: false, error: avatarVal.error });
         }
+        validatedProfileAvatar = avatarVal.value ? avatarVal.value : undefined;
       }
 
       if (biometricsEnabled === true) {
@@ -18505,15 +18565,12 @@ app.post(['/api/auth/update-profile', '/auth/update-profile'], async (req, res) 
       const numericAge = age !== undefined && age !== null && age !== '' ? Number(age) : undefined;
       const safeProfileAge = numericAge !== undefined && Number.isFinite(numericAge) && numericAge >= 0 && numericAge <= 150 ? Math.floor(numericAge) : undefined;
       const safeProfileColor = avatarColor ? sanitizeSafeText(String(avatarColor)) : '';
-      let validatedProfileAvatar: string | undefined;
 
       if (safeProfileName) users[userIdx].name = safeProfileName;
       if (phone !== undefined) users[userIdx].phone = safeProfilePhone;
       if (age !== undefined) users[userIdx].age = safeProfileAge;
       if (safeProfileColor) users[userIdx].avatarColor = safeProfileColor;
       if (avatarImage !== undefined) {
-        const avatarVal = validateAvatarImageDataUri(avatarImage, isAr);
-        validatedProfileAvatar = avatarVal.value ? avatarVal.value : undefined;
         users[userIdx].avatarImage = validatedProfileAvatar;
       }
       if (pinCode !== undefined) {

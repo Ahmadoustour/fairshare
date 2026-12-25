@@ -576,7 +576,7 @@ export const FriendRequestsModal: React.FC<FriendRequestsModalProps> = ({
                           )}`}
                         >
                           {req.senderAvatarImage ? (
-                            <img src={req.senderAvatarImage} alt={req.senderUsername} className="w-full h-full object-cover" />
+                            <img src={req.senderAvatarImage} alt={req.senderUsername} loading="lazy" decoding="async" className="w-full h-full object-cover" />
                           ) : (
                             req.senderUsername.replace(/^@+/, '').charAt(0).toUpperCase()
                           )}

@@ -10,7 +10,11 @@ import {
   getAvatarBgClass,
   isAvatarColorSelected,
 } from '../utils/avatarColors';
-import { compressImageFileToBase64 } from '../utils/imageUtils';
+import {
+  compressImageFileToBase64,
+  isAllowedImageUploadFile,
+  MAX_AVATAR_FILE_BYTES,
+} from '../utils/imageUtils';
 
 interface EditContactModalProps {
   isOpen: boolean;
@@ -132,7 +136,7 @@ export const EditContactModal: React.FC<EditContactModalProps> = ({
           <div className="flex items-center gap-2.5">
             <div className={`w-9 h-9 rounded-xl flex items-center justify-center text-white font-bold text-sm shadow-xs overflow-hidden ${getAvatarBgClass(selectedColor)}`}>
               {avatarImage ? (
-                <img src={avatarImage} alt={name} className="w-full h-full object-cover rounded-xl" />
+                <img src={avatarImage} alt={name} decoding="async" className="w-full h-full object-cover rounded-xl" />
               ) : (
                 name.trim() ? name.trim().charAt(0).toUpperCase() : '?'
               )}
@@ -239,6 +243,17 @@ export const EditContactModal: React.FC<EditContactModalProps> = ({
                     onChange={(e) => {
                       const file = e.target.files?.[0];
                       if (!file) return;
+                      if (!isAllowedImageUploadFile(file)) {
+                        setError(isArabic ? 'يرجى اختيار ملف صورة صالح (JPEG, PNG, WebP, AVIF)' : 'Please select a valid image file (JPEG, PNG, WebP, AVIF)');
+                        e.target.value = '';
+                        return;
+                      }
+                      if (file.size > MAX_AVATAR_FILE_BYTES) {
+                        setError(isArabic ? 'حجم الصورة كبير جداً (الحد الأقصى 10 ميجابايت)' : 'Image too large (max 10MB)');
+                        e.target.value = '';
+                        return;
+                      }
+                      setError(null);
                       const seq = ++photoCompressSeqRef.current;
                       setIsCompressingPhoto(true);
                       compressImageFileToBase64(file, 200, 0.8)
@@ -247,7 +262,15 @@ export const EditContactModal: React.FC<EditContactModalProps> = ({
                             setAvatarImage(compressed);
                           }
                         })
-                        .catch(() => {})
+                        .catch((err: unknown) => {
+                          if (photoCompressSeqRef.current !== seq) return;
+                          const msg = String((err as Error)?.message || '');
+                          if (msg === 'FILE_READ_ERROR') {
+                            setError(isArabic ? 'تعذر تحميل الصورة' : 'Could not load image');
+                          } else {
+                            setError(isArabic ? 'تعذر قراءة ملف الصورة' : 'Could not read image file');
+                          }
+                        })
                         .finally(() => {
                           if (photoCompressSeqRef.current === seq) {
                             setIsCompressingPhoto(false);

@@ -1224,7 +1224,7 @@ export const ArchiveView: React.FC<ArchiveViewProps> = ({
                         )}`}
                       >
                         {resolvedAvatar.avatarImage ? (
-                          <img src={resolvedAvatar.avatarImage} alt={contact.name} className="w-full h-full object-cover rounded-2xl" />
+                          <img src={resolvedAvatar.avatarImage} alt={contact.name} loading="lazy" decoding="async" className="w-full h-full object-cover rounded-2xl" />
                         ) : (
                           resolvedAvatar.initial
                         )}

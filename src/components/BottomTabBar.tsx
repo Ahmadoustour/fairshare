@@ -425,7 +425,7 @@ export const DesktopSidebar: React.FC<DesktopSidebarProps> = ({
           <div className="flex items-center gap-2.5 min-w-0">
             <div className="w-9 h-9 rounded-xl overflow-hidden flex-shrink-0 border border-slate-200/80 dark:border-slate-700 shadow-2xs bg-slate-100 dark:bg-slate-800">
               {accountAvatarImage ? (
-                <img src={accountAvatarImage} alt={displayName} className="w-full h-full object-cover" />
+                <img src={accountAvatarImage} alt={displayName} decoding="async" className="w-full h-full object-cover" />
               ) : (
                 <div
                   className={`w-full h-full ${getAvatarBgClass(

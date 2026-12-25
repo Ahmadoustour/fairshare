@@ -169,7 +169,7 @@ export const PendingOnlineBanner: React.FC<PendingOnlineBannerProps> = ({
         )} text-white`}
       >
         {effImg ? (
-          <img src={effImg} alt={cleanFallback || tx.contactName} className="w-full h-full object-cover" />
+          <img src={effImg} alt={cleanFallback || tx.contactName} loading="lazy" decoding="async" className="w-full h-full object-cover" />
         ) : (
           initial
         )}

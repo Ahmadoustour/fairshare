@@ -26929,7 +26929,7 @@ async function __pw_coverageGaps() {
       assert(smallUnload.preserveExistingAvatars === false, `Small backup did NOT set preserveExistingAvatars`);
 
       // Case B: Oversized avatar (> 60KB) => compact fallback strips avatarImage & sets preserveExistingAvatars: true
-      const bigAvatar = `data:image/png;base64,${'A'.repeat(72 * 1024)}`;
+      const bigAvatar = `data:image/png;base64,iVBORw0KGgoA${'A'.repeat(72 * 1024)}`;
       const bigAvatarCalls = await runUnloadCase(
         [{ id: `c-bigav-${uidRun}`, name: 'BigAvatarContact', mode: 'ONLINE', isLocal: true, avatarColor: 'from-emerald-500 to-teal-600', avatarImage: bigAvatar }],
         'av'
@@ -27689,9 +27689,11 @@ async function __pw_auditGaps() {
       await fileInput.setInputFiles({ name: 'avatar.png', mimeType: 'image/png', buffer: tinyPng });
       await page.waitForTimeout(500);
       const hasCompressedImg = await page.evaluate(() =>
-        Array.from(document.querySelectorAll('img')).some((img) => String(img.src || '').startsWith('data:image/'))
+        Array.from(document.querySelectorAll('img')).some((img) =>
+          /^data:image\/(webp|avif|jpeg);base64,/.test(String(img.src || ''))
+        )
       );
-      assert(hasCompressedImg, 'Real PNG upload produced compressed data:image/ preview');
+      assert(hasCompressedImg, 'Real PNG upload produced compressed WebP/AVIF/JPEG data URI preview');
       await ctx.close();
     }
 

@@ -1562,7 +1562,7 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
                                   return (
                                     <div className={`w-5 h-5 rounded-full flex items-center justify-center text-[10px] text-white font-bold overflow-hidden ${getAvatarBgClass(resAvatar.avatarColor, DEFAULT_AVATAR_COLOR)}`}>
                                       {resAvatar.avatarImage ? (
-                                        <img src={resAvatar.avatarImage} alt={contact.name} className="w-full h-full object-cover" />
+                                        <img src={resAvatar.avatarImage} alt={contact.name} loading="lazy" decoding="async" className="w-full h-full object-cover" />
                                       ) : (
                                         resAvatar.initial
                                       )}

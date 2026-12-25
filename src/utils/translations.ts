@@ -782,7 +782,7 @@ export function translateServerMessage(msg: any, lang: Language): string {
     'تم تجاوز الحد المسموح من الطلبات، يرجى المحاولة بعد قليل (Too Many Requests)': 'Too many requests, please try again shortly.',
     'الخادم مشغول حالياً بمعالجة عمليات متزامنة، يرجى المحاولة بعد لحظات': 'Server is busy processing concurrent transactions, please try again shortly.',
     'تعذر تأكيد الرد في السيرفر حالياً، يرجى المحاولة مجدداً': 'Could not verify response with server right now, please try again.',
-    'يرجى اختيار صورة صالحة (JPEG, PNG, WebP)': 'Please select a valid image file (JPEG, PNG, WebP)',
+    'يرجى اختيار صورة صالحة (JPEG, PNG, WebP, AVIF)': 'Please select a valid image file (JPEG, PNG, WebP, AVIF)',
     'حجم الصورة كبير جداً (الحد الأقصى 2 ميجابايت)': 'Image too large (max 2MB)',
     'تم تسجيل الخروج أو إبطال هذه الجلسة.': 'Signed out or session revoked.',
     'كلمة المرور ضعيفة، يرجى اختيار كلمة مرور أقوى': 'Password is too weak. Please choose a stronger password.',

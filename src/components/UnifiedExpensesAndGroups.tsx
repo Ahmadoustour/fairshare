@@ -1409,6 +1409,8 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                                     <img
                                       src={resolvedAvatar.avatarImage}
                                       alt={getTransactionCounterpartyDisplayName(tx, isArabic)}
+                                      loading="lazy"
+                                      decoding="async"
                                       className="w-full h-full object-cover"
                                     />
                                   ) : (

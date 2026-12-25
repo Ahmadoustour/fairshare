@@ -10147,6 +10147,23 @@ describe('Audit Remediation & Parity Fixes Verification', () => {
       `https://example.com/${'a'.repeat(2029)}`, // length = 2049 (> 2048)
       'data:image/svg+xml;base64,PHN2Zz48L3N2Zz4=',
       'data:image/png,not-base64',
+      `data:image/webp;base64,${Buffer.from('not-a-real-webp-file').toString('base64')}`,
+      `data:image/avif;base64,${Buffer.from('not-a-real-avif-file').toString('base64')}`,
+      `data:image/avif;base64,${Buffer.concat([
+        Buffer.from([0x00, 0x00, 0x00, 0x14]),
+        Buffer.from('ftypmp42'),
+        Buffer.from([0x00, 0x00, 0x00, 0x00]),
+        Buffer.from('isom'),
+      ]).toString('base64')}`,
+      `data:image/avif;base64,${Buffer.concat([
+        Buffer.from([0x00, 0x00, 0x00, 0x10]),
+        Buffer.from('ftypmif1'),
+        Buffer.from([0x00, 0x00, 0x00, 0x00]),
+        Buffer.from('avif'),
+      ]).toString('base64')}`,
+      `data:image/png;base64,${Buffer.from('not-a-real-png-file').toString('base64')}`,
+      `data:image/jpeg;base64,${Buffer.from('not-a-real-jpeg-file').toString('base64')}`,
+      `data:image/gif;base64,${Buffer.from('not-a-real-gif-file').toString('base64')}`,
     ];
 
     for (const badAvatar of badUrls) {
@@ -10157,12 +10174,38 @@ describe('Audit Remediation & Parity Fixes Verification', () => {
       expect(badRes.status).toBe(400);
     }
 
+    const validWebpUri = `data:image/webp;base64,${Buffer.concat([
+      Buffer.from('RIFF'),
+      Buffer.from([0x10, 0x00, 0x00, 0x00]),
+      Buffer.from('WEBP'),
+      Buffer.from('VP8 '),
+      Buffer.alloc(8),
+    ]).toString('base64')}`;
+    const validAvifMajorUri = `data:image/avif;base64,${Buffer.concat([
+      Buffer.from([0x00, 0x00, 0x00, 0x14]),
+      Buffer.from('ftypavif'),
+      Buffer.from([0x00, 0x00, 0x00, 0x00]),
+      Buffer.from('avif'),
+    ]).toString('base64')}`;
+    const validAvifCompatUri = `data:image/avif;base64,${Buffer.concat([
+      Buffer.from([0x00, 0x00, 0x00, 0x18]),
+      Buffer.from('ftypmif1'),
+      Buffer.from([0x00, 0x00, 0x00, 0x00]),
+      Buffer.from('mif1avif'),
+    ]).toString('base64')}`;
+    const validJpgUri = `data:image/jpg;base64,${Buffer.from([
+      0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46,
+    ]).toString('base64')}`;
+
     const exact2048 = `https://example.com/${'a'.repeat(2028)}`;
     expect(exact2048.length).toBe(2048);
     for (const goodAvatar of [
       exact2048,
       'https://cdn.example.com:8443/u/1?v=1#top',
       'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
+      validWebpUri,
+      validAvifMajorUri,
+      validAvifCompatUri,
       '',
     ]) {
       const goodRes = await request(app)
@@ -10170,6 +10213,109 @@ describe('Audit Remediation & Parity Fixes Verification', () => {
         .set('Authorization', `Bearer ${u.token}`)
         .send({ userId: u.user.id, avatarImage: goodAvatar });
       expect(goodRes.status).toBe(200);
+    }
+
+    const jpgNormRes = await request(app)
+      .post('/api/auth/update-profile')
+      .set('Authorization', `Bearer ${u.token}`)
+      .send({ userId: u.user.id, avatarImage: validJpgUri });
+    expect(jpgNormRes.status).toBe(200);
+    expect(jpgNormRes.body.user.avatarImage).toMatch(/^data:image\/jpeg;base64,/);
+  });
+
+  it('validates image upload allowlist and compresses via AVIF/WebP/JPEG without silent PNG fallback', async () => {
+    const { isAllowedImageUploadFile, compressImageFileToBase64 } = await import('../src/utils/imageUtils');
+
+    expect(isAllowedImageUploadFile({ type: 'image/webp', name: 'a.webp' })).toBe(true);
+    expect(isAllowedImageUploadFile({ type: 'image/avif', name: 'a.avif' })).toBe(true);
+    expect(isAllowedImageUploadFile({ type: 'image/jpeg', name: 'a.jpg' })).toBe(true);
+    expect(isAllowedImageUploadFile({ type: 'image/png', name: 'a.png' })).toBe(true);
+    expect(isAllowedImageUploadFile({ type: '', name: 'photo.avif' })).toBe(true);
+    expect(isAllowedImageUploadFile({ type: '', name: 'photo.webp' })).toBe(true);
+    expect(isAllowedImageUploadFile({ type: 'image/svg+xml', name: 'evil.svg' })).toBe(false);
+    expect(isAllowedImageUploadFile({ type: '', name: 'evil.svg' })).toBe(false);
+    expect(isAllowedImageUploadFile({ type: 'text/plain', name: 'fake.png' })).toBe(false);
+
+    const origWin = (globalThis as any).window;
+    const origDoc = (globalThis as any).document;
+    const origFileReader = (globalThis as any).FileReader;
+
+    const runMockCompression = async (
+      responses: Partial<Record<'image/avif' | 'image/webp' | 'image/jpeg', string>>
+    ) => {
+      const createdCanvases: Array<{ fillRects: string[] }> = [];
+
+      class MockFileReader {
+        result: string | null = null;
+        onload: ((ev: any) => void) | null = null;
+        onerror: (() => void) | null = null;
+        readAsDataURL() {
+          this.result = 'data:image/png;base64,iVBORw0KGgo=';
+          this.onload?.({ target: { result: this.result } });
+        }
+      }
+
+      class MockImage {
+        width = 400;
+        height = 200;
+        onload: (() => void) | null = null;
+        onerror: (() => void) | null = null;
+        set src(_v: string) {
+          queueMicrotask(() => this.onload?.());
+        }
+      }
+
+      (globalThis as any).FileReader = MockFileReader;
+      (globalThis as any).window = { ...(origWin || {}), Image: MockImage };
+      (globalThis as any).document = {
+        ...(origDoc || {}),
+        createElement: (tag: string) => {
+          if (tag !== 'canvas') return {};
+          const tracker = { fillRects: [] as string[] };
+          createdCanvases.push(tracker);
+          const ctx = {
+            fillStyle: '',
+            fillRect: () => {
+              tracker.fillRects.push(String(ctx.fillStyle));
+            },
+            drawImage: () => {},
+          };
+          return {
+            width: 0,
+            height: 0,
+            getContext: () => ctx,
+            toDataURL: (mime: string) =>
+              (responses as Record<string, string>)[mime] ?? 'data:image/png;base64,SILENT_PNG_FALLBACK',
+          };
+        },
+      };
+
+      const result = await compressImageFileToBase64({ type: 'image/png', name: 'x.png' } as File);
+      return { result, createdCanvases };
+    };
+
+    try {
+      // Silent PNG fallback for AVIF/WebP must be ignored in favor of real JPEG + white background fill
+      const fallbackRun = await runMockCompression({
+        'image/avif': 'data:image/png;base64,AAAAAA',
+        'image/webp': 'data:image/png;base64,BBBBBB',
+        'image/jpeg': 'data:image/jpeg;base64,REAL_JPEG_DATA',
+      });
+      expect(fallbackRun.result).toBe('data:image/jpeg;base64,REAL_JPEG_DATA');
+      expect(fallbackRun.createdCanvases[0].fillRects).toEqual([]);
+      expect(fallbackRun.createdCanvases[1].fillRects).toEqual(['#FFFFFF']);
+
+      // Must pick the strictly smallest valid encoding (AVIF vs WebP vs JPEG)
+      const smallestRun = await runMockCompression({
+        'image/avif': 'data:image/avif;base64,SMALL',
+        'image/webp': 'data:image/webp;base64,MUCH_LARGER_WEBP_PAYLOAD',
+        'image/jpeg': 'data:image/jpeg;base64,VERY_LARGE_JPEG_PAYLOAD_DATA',
+      });
+      expect(smallestRun.result).toBe('data:image/avif;base64,SMALL');
+    } finally {
+      (globalThis as any).window = origWin;
+      (globalThis as any).document = origDoc;
+      (globalThis as any).FileReader = origFileReader;
     }
   });
 
@@ -80266,6 +80412,46 @@ describe('FairShare 10-Point Deep Security Audit Fixes', () => {
         avatarImage: 'data:image/svg+xml;base64,PHN2Zz48c2NyaXB0PmFsZXJ0KDEpPC9zY3JpcHQ+PC9zdmc+',
       });
     expect(badImgProf.status).toBe(400);
+
+    const forgedWebpProf = await request(app)
+      .post('/api/auth/update-profile')
+      .set('Authorization', `Bearer ${creditor.token}`)
+      .send({
+        userId: creditor.user.id,
+        avatarImage: `data:image/webp;base64,${Buffer.from('not-a-real-webp').toString('base64')}`,
+      });
+    expect(forgedWebpProf.status).toBe(400);
+
+    const validWebpProf = await request(app)
+      .post('/api/auth/update-profile')
+      .set('Authorization', `Bearer ${creditor.token}`)
+      .send({
+        userId: creditor.user.id,
+        avatarImage: `data:image/webp;base64,${Buffer.concat([
+          Buffer.from('RIFF'),
+          Buffer.from([0x10, 0x00, 0x00, 0x00]),
+          Buffer.from('WEBP'),
+          Buffer.from('VP8 '),
+          Buffer.alloc(8),
+        ]).toString('base64')}`,
+      });
+    expect(validWebpProf.status).toBe(200);
+    expect(validWebpProf.body.user.avatarImage).toMatch(/^data:image\/webp;base64,/);
+
+    const validAvifProf = await request(app)
+      .post('/api/auth/update-profile')
+      .set('Authorization', `Bearer ${creditor.token}`)
+      .send({
+        userId: creditor.user.id,
+        avatarImage: `data:image/avif;base64,${Buffer.concat([
+          Buffer.from([0x00, 0x00, 0x00, 0x18]),
+          Buffer.from('ftypmif1'),
+          Buffer.from([0x00, 0x00, 0x00, 0x00]),
+          Buffer.from('mif1avif'),
+        ]).toString('base64')}`,
+      });
+    expect(validAvifProf.status).toBe(200);
+    expect(validAvifProf.body.user.avatarImage).toMatch(/^data:image\/avif;base64,/);
   });
 });
 
@@ -93885,7 +94071,7 @@ describe('Sync Lifecycle, Keepalive, Flush Queue, Field Clearing & Account Isola
 
       // Now test > 60KB payload omits keepalive
       capturedCalls.length = 0;
-      const hugeAvatar = `data:image/png;base64,${'A'.repeat(70 * 1024)}`;
+      const hugeAvatar = `data:image/png;base64,iVBORw0KGgoA${'A'.repeat(70 * 1024)}`;
       await apiService.updateProfile({
         userId: uid,
         name: 'Alice Huge Avatar',
@@ -93935,7 +94121,7 @@ describe('Sync Lifecycle, Keepalive, Flush Queue, Field Clearing & Account Isola
     };
 
     try {
-      const makeLargeAvatar = (tag: string) => `data:image/png;base64,${tag}${'Z'.repeat(70 * 1024)}`;
+      const makeLargeAvatar = (tag: string) => `data:image/png;base64,iVBORw0KGgoA${tag}${'Z'.repeat(70 * 1024)}`;
       const c1: Contact = {
         id: `c-online-local-1-${Date.now()}`,
         name: 'Big Avatar Peer',
@@ -94168,7 +94354,7 @@ describe('Sync Lifecycle, Keepalive, Flush Queue, Field Clearing & Account Isola
     const tNew = new Date().toISOString();
     const cid = `c-online-local-clr-${Date.now()}`;
 
-    const initialAvatar = `data:image/png;base64,${'X'.repeat(512)}`;
+    const initialAvatar = `data:image/png;base64,iVBORw0KGgoA${'X'.repeat(512)}`;
     const serverInitial: Contact = {
       id: cid,
       name: 'Cleared Fields Contact',
@@ -94883,7 +95069,7 @@ describe('Comprehensive Sync, Reload, Cancellation & Concurrency Fixes', () => {
     const tArch = new Date(Date.now() - 30000).toISOString();
     const tUnarch = new Date().toISOString();
 
-    const makeHugeAvatar = (tag: string) => `data:image/png;base64,${tag}${'A'.repeat(28 * 1024)}`;
+    const makeHugeAvatar = (tag: string) => `data:image/png;base64,iVBORw0KGgoA${tag}${'A'.repeat(28 * 1024)}`;
 
     const mkArchivedContact = (idx: number): Contact => ({
       id: `c-online-local-av-${idx}-${Date.now()}`,
