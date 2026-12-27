@@ -30550,8 +30550,13 @@ export async function runAllPlaywrightSuites() {
         { label: 'Deep Audit Delta E2E', run: __pw_deepAuditDelta, env: { E2E_FORCE_SPAWN_SERVER: 'true' } },
         { label: 'Audit Hardening Delta E2E', run: __pw_auditHardeningDelta, env: { E2E_FORCE_SPAWN_SERVER: 'true' } },
       ];
+    } else if (partArg === '7') {
+      jobs = [
+        { label: 'Audit Gaps & Remaining UI Flows E2E', run: __pw_auditGaps, env: { E2E_FORCE_SPAWN_SERVER: 'true' } },
+        { label: 'Deep UI & Browser Vault Gaps E2E', run: __pw_deepUiGaps, env: { E2E_FORCE_SPAWN_SERVER: 'true' } },
+      ];
     } else {
-      throw new Error(`Unknown --part=${partArg}. Valid: 1..6`);
+      throw new Error(`Unknown --part=${partArg}. Valid: 1..7`);
     }
   } else if (suiteArg && suiteArg !== 'all') {
     const matched = PLAYWRIGHT_SUITES.filter((s) => s.id === suiteArg || s.label.toLowerCase().includes(suiteArg.toLowerCase()));
