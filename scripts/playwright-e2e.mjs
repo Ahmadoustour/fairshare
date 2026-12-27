@@ -21638,14 +21638,11 @@ async function main() {
             );
 
             // Round 3: Charlie counter-negotiates from INCOMING_MODIFICATION -> 23
-            const chReloadRestore = charlieObj.page.waitForResponse((r) => r.url().includes('/api/sync/restore') && r.status() === 200, { timeout: 10000 }).catch(() => null);
-            await charlieObj.page.reload({ waitUntil: 'domcontentloaded' });
-            await chReloadRestore;
-            await waitForAuthenticatedShell(charlieObj.page);
+            await reloadAndWaitRestore(charlieObj.page);
             await clickDesktopTab(charlieObj.page, /سجل المعاملات/);
             const cModBan = charlieObj.page
               .locator('main div.rounded-2xl', { hasText: '25 USD' })
-              .filter({ hasText: alice.user.username })
+              .filter({ hasText: new RegExp(`${alice.user.name}|${alice.user.username}`) })
               .filter({ has: charlieObj.page.getByRole('button', { name: 'قبول', exact: true }) })
               .first();
             await cModBan.waitFor({ state: 'visible', timeout: 8000 });
