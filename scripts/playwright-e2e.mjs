@@ -27392,26 +27392,35 @@ async function __pw_auditGaps() {
       await langRestore.waitFor({ state: 'visible', timeout: 8000 });
       await langRestore.click();
 
-      // Duplicate Gmail dot-variant warning, invalid email/username & weak password validation
+      // Duplicate Gmail dot-variant warning & weak password validation
       await page.goto(BASE_URL, { waitUntil: 'networkidle' });
-      const regTab = page.getByText(/إنشاء حساب|Sign Up|Create Account/).first();
+      const regTab = page.getByRole('button', { name: /حساب جديد|New Account/i }).first();
       await regTab.waitFor({ state: 'visible', timeout: 8000 });
       await regTab.click();
       await page.waitForTimeout(250);
-      const emailInput = page.locator('input[type="email"]').first();
-      await emailInput.waitFor({ state: 'visible', timeout: 8000 });
-      await emailInput.fill(`pw.ag.${uidRun}@gmail.com`);
-      await emailInput.blur();
-      await page.waitForTimeout(900);
-      const dupBody = await page.locator('body').innerText();
-      assert(/مسجل|مسبق|already|مستخدم|registered|تغيير/i.test(dupBody), 'AuthScreen warns about duplicate Gmail dot-variant email');
 
       const pwInputReg = page.locator('input[type="password"]').first();
+      await pwInputReg.waitFor({ state: 'visible', timeout: 8000 });
       await pwInputReg.fill('123');
       await pwInputReg.blur();
       await page.waitForTimeout(300);
       const weakBody = await page.locator('body').innerText();
       assert(/ضعيف|أقوى|8|6|weak|short|أحرف|characters/i.test(weakBody), 'AuthScreen displays weak password validation warning');
+
+      // AuthScreen checks duplicate email availability on submit (AuthScreen.tsx:1552, 655-676)
+      await page.locator('input[placeholder*="محمد علي"], input[placeholder*="Mohammad Ali"]').first().fill('Dup Dot Test');
+      await page.locator('input[placeholder="user_2026"]').first().fill(`pwdot_${uidRun}`.toLowerCase().slice(0, 24));
+      const emailInput = page.locator('input[type="email"]').first();
+      await emailInput.waitFor({ state: 'visible', timeout: 8000 });
+      await emailInput.fill(`pw.ag.${uidRun}@gmail.com`);
+      await pwInputReg.fill(TEST_PASSWORD);
+      await solveAgAntiBot(page);
+      const regSubmitBtn = page.locator('form button[type="submit"]').first();
+      await regSubmitBtn.waitFor({ state: 'visible', timeout: 8000 });
+      await regSubmitBtn.click();
+      const dupWarn = page.getByText(/موجود بالفعل|مسجل|مسبق|already|مستخدم|registered|تغيير/i).first();
+      await dupWarn.waitFor({ state: 'visible', timeout: 8000 });
+      assert(await dupWarn.isVisible(), 'AuthScreen warns about duplicate Gmail dot-variant email');
       await ctx.close();
     }
 
