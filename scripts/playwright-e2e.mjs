@@ -27838,9 +27838,9 @@ async function __pw_auditGaps() {
         transactionId: modTxId,
         senderUsername: notifSender.user.username,
         responderUsername: notifUser.user.username,
-        action: 'ACCEPT',
+        actionType: 'ACCEPT',
       }, { token: notifUser.token, bypassCooldown: true });
-      assert(modAccept.status === 200, `Accepted 50 IQD debt for notification test (${modAccept.status})`);
+      assert(modAccept.status === 200, `Accepted 50 IQD debt for notification test (${modAccept.status}: ${modAccept.body?.error || ''})`);
       const modProp = await apiReq('/api/transactions/modify-debt', 'POST', {
         transactionId: modTxId,
         actorUsername: notifSender.user.username,
@@ -27849,7 +27849,7 @@ async function __pw_auditGaps() {
         newAmount: 5000,
         currency: 'IQD',
       }, { token: notifSender.token, bypassCooldown: true });
-      assert(modProp.status === 200, `Proposed 50->5000 IQD modification for notification test (${modProp.status})`);
+      assert(modProp.status === 200, `Proposed 50->5000 IQD modification for notification test (${modProp.status}: ${modProp.body?.error || ''})`);
 
       const ctx = await createAuthContext(browser, notifUser);
       const page = await ctx.newPage();
