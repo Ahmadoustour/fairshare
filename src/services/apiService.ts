@@ -1313,7 +1313,26 @@ export const apiService = {
             credentials: 'include',
           });
           if (res.status === 401) {
+            const { data: errData } = await safeParseJsonResponse(res);
             this.clearSession();
+            if (
+              (errData?.accountDeleted || errData?.sessionRevoked || errData?.forceLogout) &&
+              typeof window !== 'undefined' &&
+              typeof window.dispatchEvent === 'function' &&
+              typeof CustomEvent === 'function'
+            ) {
+              try {
+                window.dispatchEvent(
+                  new CustomEvent('fairshare:session-revoked', {
+                    detail: {
+                      userId: current?.user?.id,
+                      error: errData?.error ? safeString(errData.error) : undefined,
+                      accountDeleted: Boolean(errData?.accountDeleted),
+                    },
+                  })
+                );
+              } catch {}
+            }
             return null;
           }
           const { data, isNonJson } = await safeParseJsonResponse(res);

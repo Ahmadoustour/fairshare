@@ -2175,13 +2175,28 @@ export default function App() {
       );
     };
 
+    const handleSessionRevoked = (ev: Event) => {
+      if (!authUserRef.current) return;
+      const detail = (ev as CustomEvent<{ userId?: string; error?: string; accountDeleted?: boolean }>).detail || {};
+      forcedLogoutHandlerRef.current(
+        detail.error ||
+          (settingsRef.current.language === 'ar'
+            ? 'تم إبطال هذه الجلسة أو حذف الحساب'
+            : 'Session revoked or account deleted'),
+        detail.userId,
+        { preserveOfflineOutbox: !detail.accountDeleted }
+      );
+    };
+
     window.addEventListener('storage', handleStorage);
     window.addEventListener('fairshare:vault-hydrated', handleVaultHydrated);
     window.addEventListener('fairshare:storage-quota-exceeded', handleStorageQuotaExceeded);
+    window.addEventListener('fairshare:session-revoked', handleSessionRevoked);
     return () => {
       window.removeEventListener('storage', handleStorage);
       window.removeEventListener('fairshare:vault-hydrated', handleVaultHydrated);
       window.removeEventListener('fairshare:storage-quota-exceeded', handleStorageQuotaExceeded);
+      window.removeEventListener('fairshare:session-revoked', handleSessionRevoked);
     };
   }, [activeAccount?.id, activeAccount?.mode]);
 

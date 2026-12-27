@@ -28460,9 +28460,13 @@ async function __pw_auditGaps() {
         });
       });
       await expPage.goto(BASE_URL, { waitUntil: 'networkidle' });
-      await expPage.waitForTimeout(900);
-      const expBodyTxt = await expPage.locator('body').innerText();
-      assert(forced401Hit && /تسجيل الدخول|Sign In|Log In|Login|إنشاء حساب/i.test(expBodyTxt), 'Forced 401 sessionRevoked/forceLogout returns UI to AuthScreen');
+      const authScreenTextVisible = await expPage
+        .getByText(/تسجيل الدخول|Sign In|Log In|Login|إنشاء حساب/i)
+        .first()
+        .waitFor({ state: 'visible', timeout: 8000 })
+        .then(() => true)
+        .catch(() => false);
+      assert(forced401Hit && authScreenTextVisible, 'Forced 401 sessionRevoked/forceLogout returns UI to AuthScreen');
       await expCtx.close();
 
       // 11c. Browser export-backup guard & secret-field stripping check
