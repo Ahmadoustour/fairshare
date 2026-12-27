@@ -28907,12 +28907,12 @@ async function __pw_deepUiGaps() {
         'AuthScreen #reg_fax_number honeypot exists with tabIndex=-1'
       );
 
-      // #10 maxLength=24 on username input
-      const userIn = page.locator('input[maxlength="24"]').first();
+      // #10 maxLength=25 on username input (AuthScreen.tsx:1443, authValidation.ts:53, api/index.ts:13428)
+      const userIn = page.locator('input[placeholder="user_2026"]').first();
       await userIn.waitFor({ state: 'visible', timeout: 5000 });
       await userIn.fill('a'.repeat(35));
       const actualVal = await userIn.inputValue();
-      assert(actualVal.length === 24, `AuthScreen username enforces maxLength=24 (got len=${actualVal.length})`);
+      assert(actualVal.length === 25, `AuthScreen username enforces maxLength=25 (got len=${actualVal.length})`);
 
       // #9 1-second debounce on check-availability (rapid typing fires 0 before 1s and 1 after 1s)
       checkAvailCalls = 0;
