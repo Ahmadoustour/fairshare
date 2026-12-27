@@ -27274,6 +27274,90 @@ async function __pw_auditGaps() {
     await page.locator('aside, nav').getByText(/سجل المعاملات|Transactions|الجهات|Contacts/).first().waitFor({ state: 'visible', timeout: 20000 });
   }
 
+  async function drawPatternOnElement(page, locator, dotIndices) {
+    const box = await locator.boundingBox();
+    assert(Boolean(box), 'PatternLock container boundingBox available');
+    const size = box.width;
+    const padding = size * 0.18;
+    const gridStep = (size - 2 * padding) / 2;
+    const centerFor = (idx) => {
+      const row = Math.floor(idx / 3);
+      const col = idx % 3;
+      return {
+        x: box.x + padding + col * gridStep,
+        y: box.y + padding + row * gridStep,
+      };
+    };
+    const first = centerFor(dotIndices[0]);
+    await page.mouse.move(first.x, first.y);
+    await page.mouse.down();
+    for (let i = 1; i < dotIndices.length; i++) {
+      const pt = centerFor(dotIndices[i]);
+      await page.mouse.move(pt.x, pt.y, { steps: 6 });
+    }
+    await page.mouse.up();
+  }
+
+  async function confirmLockPasswordIfNeeded(page, password, updateRespPromise) {
+    const resp = await updateRespPromise;
+    const body = await resp.json().catch(() => null);
+    if (resp.status() === 403 || body?.requiresPassword || body?.stepUpRequired) {
+      const pwdInput = page.locator('input[placeholder="كلمة المرور الحالية"], input[placeholder="Current password"]').first();
+      await pwdInput.waitFor({ state: 'visible', timeout: 8000 });
+      await pwdInput.fill(password);
+      const okRespP = page.waitForResponse(
+        (r) => r.url().includes('/api/auth/update-profile') && r.request().method() === 'POST',
+        { timeout: 10000 }
+      );
+      await pwdInput.locator('xpath=following-sibling::button[1]').click();
+      const okResp = await okRespP;
+      assert(okResp.status() === 200, `Lock update-profile succeeded after password confirmation (${okResp.status()})`);
+    } else {
+      assert(resp.status() === 200, `Lock update-profile succeeded (${resp.status()})`);
+    }
+  }
+
+  async function enablePatternLockViaUi(page, password, dotIndices) {
+    await page.locator('aside').getByText(/الحساب|الأمان|Account|Security/).first().click();
+    const secSubTab = page.getByRole('button', { name: /أمان وقفل الحساب|Account Security & Lock/i }).first();
+    await secSubTab.waitFor({ state: 'visible', timeout: 8000 });
+    await secSubTab.click();
+    const lockRow = page.locator('div.flex.items-center.justify-between', { has: page.locator('h4', { hasText: /قفل التطبيق|App Lock/ }) }).first();
+    await lockRow.waitFor({ state: 'visible', timeout: 8000 });
+    await lockRow.locator('label').first().click();
+
+    // App Lock toggle opens 4-digit PIN setup first (AccountSecurityView.tsx:1618)
+    for (const d of ['1', '2', '3', '4']) {
+      await page.locator('button', { hasText: new RegExp(`^${d}`) }).first().click();
+    }
+    await page.getByText(/أعد إدخال رمز PIN للتأكيد|Re-enter PIN to confirm/i).first().waitFor({ state: 'visible', timeout: 5000 });
+    const pinUpdateP = page.waitForResponse(
+      (r) => r.url().includes('/api/auth/update-profile') && r.request().method() === 'POST',
+      { timeout: 10000 }
+    );
+    for (const d of ['1', '2', '3', '4']) {
+      await page.locator('button', { hasText: new RegExp(`^${d}`) }).first().click();
+    }
+    await confirmLockPasswordIfNeeded(page, password, pinUpdateP);
+    await page.getByText(/مفعل \(رمز PIN\)|Active \(PIN\)/i).first().waitFor({ state: 'visible', timeout: 8000 });
+
+    // Switch enabled lock from PIN to Pattern
+    const patBtn = page.getByRole('button', { name: /نمط النقاط|Dot Pattern|Pattern/i }).first();
+    await patBtn.waitFor({ state: 'visible', timeout: 8000 });
+    await patBtn.click();
+    const setupGrid = page.locator('.touch-none').last();
+    await setupGrid.waitFor({ state: 'visible', timeout: 8000 });
+    await drawPatternOnElement(page, setupGrid, dotIndices);
+    await page.getByText(/أعد رسم النمط للتأكيد|Redraw pattern to confirm/i).first().waitFor({ state: 'visible', timeout: 5000 });
+    const patUpdateP = page.waitForResponse(
+      (r) => r.url().includes('/api/auth/update-profile') && r.request().method() === 'POST',
+      { timeout: 10000 }
+    );
+    await drawPatternOnElement(page, page.locator('.touch-none').last(), dotIndices);
+    await confirmLockPasswordIfNeeded(page, password, patUpdateP);
+    await page.getByText(/مفعل \(نمط\)|Active \(Pattern\)/i).first().waitFor({ state: 'visible', timeout: 8000 });
+  }
+
   const { spawnedChild } = await ensureTestEnabledServer();
   const browser = await chromium.launch({
     headless: true,
@@ -28083,6 +28167,7 @@ async function __pw_auditGaps() {
         await page.waitForTimeout(800);
         const chAnsData = await apiReq(`/api/test/bot-challenge-answer?challengeId=${encodeURIComponent(chData.challengeId)}`, 'GET');
         const chAnsInput = pwForm.locator('input[placeholder*="الناتج"], input[placeholder*="result" i]').first();
+        await chAnsInput.waitFor({ state: 'visible', timeout: 8000 });
         await chAnsInput.fill(String(chAnsData.body.answer));
         await chAnsInput.locator('xpath=following-sibling::button[1]').click();
         await pwForm.getByText(/تم التحقق البشري بنجاح|Human verification/i).first().waitFor({ state: 'visible', timeout: 8000 });
@@ -28090,9 +28175,20 @@ async function __pw_auditGaps() {
       await solvePwBot();
       const pwSubmitBtn = pwForm.locator('button[type="submit"]').first();
       if (!(await pwSubmitBtn.isDisabled().catch(() => false))) {
+        const rejectRespP = page.waitForResponse(
+          (r) => r.url().includes('/api/auth/change-password-direct') && r.request().method() === 'POST',
+          { timeout: 10000 }
+        );
         await pwSubmitBtn.click();
-        await page.getByText(/رمز التحقق الثنائي|2FA|Two-Factor|غير صحيح|6 أرقام|6-digit/i).first().waitFor({ state: 'visible', timeout: 8000 });
+        const rejectResp = await rejectRespP;
+        const rejectJson = await rejectResp.json().catch(() => null);
+        assert(
+          rejectResp.status() === 401 && rejectJson?.success === false && rejectJson?.requires2FA === true,
+          `AccountSecurityView Change Password returned 401 requires2FA on < 6-digit TOTP (status=${rejectResp.status()})`
+        );
+        await page.getByText(/رمز التحقق الثنائي غير صحيح|Incorrect 2FA verification code/i).first().waitFor({ state: 'visible', timeout: 8000 });
         assert(true, 'AccountSecurityView Change Password rejected < 6-digit TOTP with visible error');
+        await pwForm.getByText(/تم التحقق البشري بنجاح|Human verification passed/i).first().waitFor({ state: 'hidden', timeout: 8000 });
         if (await pwSubmitBtn.isDisabled().catch(() => false)) {
           await solvePwBot();
         }
@@ -28107,6 +28203,9 @@ async function __pw_auditGaps() {
       assert(true, 'AccountSecurityView Change Password succeeded with valid 6-digit TOTP');
 
       // Delete Account modal conditional 2FA TOTP field & disabled button when < 6 digits
+      const accountsSubTab9c = page.getByRole('button', { name: /الحسابات \(|Accounts \(/i }).first();
+      await accountsSubTab9c.waitFor({ state: 'visible', timeout: 8000 });
+      await accountsSubTab9c.click();
       const delIconBtn = page.locator('button[title="حذف الحساب"], button[title="Delete Account"]').first();
       await delIconBtn.waitFor({ state: 'visible', timeout: 8000 });
       await delIconBtn.click();
@@ -28114,9 +28213,17 @@ async function __pw_auditGaps() {
       await delTotpInput.waitFor({ state: 'visible', timeout: 10000 });
       assert(await delTotpInput.isVisible(), 'Delete Account modal shows 6-digit TOTP field when 2FA enabled');
       const delPwdInput = page.locator('input[placeholder*="أدخل كلمة المرور للتأكيد"], input[placeholder*="Enter password to confirm" i]').first();
+      await delPwdInput.waitFor({ state: 'visible', timeout: 8000 });
       await delPwdInput.fill(newSecPw);
-      await page.getByRole('button', { name: /إرسال رمز التحقق|Send Code/i }).first().click();
-      await page.waitForTimeout(600);
+      const sendDelOtpBtn = page.getByRole('button', { name: /إرسال رمز التحقق|Send Code/i }).first();
+      await sendDelOtpBtn.waitFor({ state: 'visible', timeout: 8000 });
+      const delOtpRespP = page.waitForResponse(
+        (r) => r.url().includes('/api/auth/delete-account/request-otp') && r.request().method() === 'POST',
+        { timeout: 10000 }
+      );
+      await sendDelOtpBtn.click();
+      const delOtpResp = await delOtpRespP;
+      assert(delOtpResp.status() === 200, `Delete-account request-otp succeeded (${delOtpResp.status()})`);
       const delOtpGet = await apiReq(`/api/test/get-otp?email=${encodeURIComponent(uSec2fa.user.email)}`, 'GET');
       assert(delOtpGet.status === 200 && Boolean(delOtpGet.body?.otp), 'Fetched delete-account OTP for 2FA modal check');
       const delOtpInput = page.locator('input[placeholder*="أدخل رمز التحقق المكون من 6 أرقام"], input[placeholder*="6-digit verification code" i]').first();
@@ -28263,7 +28370,8 @@ async function __pw_auditGaps() {
       // DeleteConfirmModal close button (t.close: إغلاق / Close) preserves contact across reload
       const contactCard = page.getByText(`KeepMe ${uidRun}`).first();
       await contactCard.waitFor({ state: 'visible', timeout: 8000 });
-      const delTrigger = page.locator('button[title="حذف جهة الاتصال نهائياً"], button[title="Delete Contact Permanently"]').first();
+      const keepMeCard = contactCard.locator('xpath=ancestor::div[.//button[@title="حذف جهة الاتصال نهائياً" or @title="Delete Contact Permanently"]][1]');
+      const delTrigger = keepMeCard.locator('button[title="حذف جهة الاتصال نهائياً"], button[title="Delete Contact Permanently"]').first();
       await delTrigger.waitFor({ state: 'visible', timeout: 5000 });
       await delTrigger.click();
       const delDialog = page.locator('[role="dialog"]').first();
@@ -28282,46 +28390,37 @@ async function __pw_auditGaps() {
       await logoutBtn.click();
       const logoutTitle = page.getByText(/تأكيد تسجيل الخروج|Confirm Log Out/i).first();
       await logoutTitle.waitFor({ state: 'visible', timeout: 5000 });
-      await page.getByRole('button', { name: /إغلاق|Close/i }).first().click();
+      const logoutModal = logoutTitle.locator('xpath=ancestor::div[contains(@class,"fixed")][1]');
+      await logoutModal.getByRole('button', { name: /إغلاق|Close/i }).first().click();
       await logoutTitle.waitFor({ state: 'hidden', timeout: 5000 });
       const meStillAlive = await apiReq('/api/auth/me', 'GET', null, { token: authUser.token });
       assert(meStillAlive.status === 200, 'LogoutConfirmModal close preserves authenticated session');
 
       // Security lock section renders PinKeypad/PatternLock controls
-      const pinTab = page.getByText(/رمز الحماية|PIN|قفل التطبيق|App Lock/i).first();
-      await pinTab.waitFor({ state: 'visible', timeout: 8000 });
-      await pinTab.click();
-      await page.waitForTimeout(350);
+      const secTab9 = page.getByRole('button', { name: /أمان وقفل الحساب|Account Security & Lock/i }).first();
+      await secTab9.waitFor({ state: 'visible', timeout: 8000 });
+      await secTab9.click();
+      await page.locator('h4', { hasText: /قفل التطبيق|App Lock/i }).first().waitFor({ state: 'visible', timeout: 8000 });
       const bodyTxt = await page.locator('body').innerText();
-      assert(/PIN|نمط|Pattern|قفل/i.test(bodyTxt), 'Security lock controls (PinKeypad/PatternLock) rendered');
+      assert(/قفل التطبيق|App Lock/i.test(bodyTxt) && /معطل|مفعل|Disabled|Active/i.test(bodyTxt), 'Security lock controls rendered under SECURITY sub-tab');
       await ctx.close();
     }
 
     // 11. 3-dot PatternLock rejection, forced 401 session-expiry UI redirect & export-backup secret guard
     console.log(boldGreenText('\n▶ [10/10] 3-Dot PatternLock Rejection, Forced 401 Expiry & Export-Backup Secret Guard'));
     {
-      // 11a. Configure PatternLock via real UI (matching SecurityLockScreen contract), trigger auto-lock & verify 3-dot [0,1,2] is rejected
-      const patCtx = await createAuthContext(browser, authUser);
+      // 11a. Configure PatternLock on a dedicated user (so authUser remains unlocked for later checks), trigger auto-lock & verify 3-dot [0,1,2] is rejected
+      const patUser11a = await registerVerifyAndLogin(`pw11a_${uidRun}`, `pw11a.${uidRun}@gmail.com`, TEST_PASSWORD, 'Pat 11a User', `pw_11a_${uidRun}`);
+      const patCtx = await createAuthContext(browser, patUser11a);
       const patPage = await patCtx.newPage();
       await patPage.goto(BASE_URL, { waitUntil: 'networkidle' });
       await waitForDashboard(patPage);
-      await patPage.locator('aside').getByText(/الحساب|الأمان|Account|Security/).first().click();
-      await patPage.getByRole('button', { name: /نمط النقاط|Pattern/i }).first().click();
-      const setupGrid = patPage.locator('.touch-none').last();
-      await setupGrid.waitFor({ state: 'visible', timeout: 8000 });
-      await drawPatternOnElement(patPage, setupGrid, [0, 1, 2, 5]);
-      await patPage.waitForTimeout(250);
-      await drawPatternOnElement(patPage, setupGrid, [0, 1, 2, 5]);
-      const pwdConfirm = patPage.locator('input[type="password"]').first();
-      await pwdConfirm.waitFor({ state: 'visible', timeout: 5000 });
-      await pwdConfirm.fill(TEST_PASSWORD);
-      await patPage.locator('button[type="submit"], button:has-text("تأكيد"), button:has-text("Confirm")').first().click();
-      await patPage.waitForTimeout(300);
+      await enablePatternLockViaUi(patPage, TEST_PASSWORD, [0, 1, 2, 5]);
       await patPage.evaluate(() => {
         Object.defineProperty(document, 'hidden', { value: true, configurable: true });
         document.dispatchEvent(new Event('visibilitychange'));
       });
-      const lockPrompt = patPage.getByText(/ارسم النمط لفتح حسابك|Draw your pattern/i).first();
+      const lockPrompt = patPage.getByText(/ارسم النمط لفتح حسابك|Draw pattern to unlock/i).first();
       await lockPrompt.waitFor({ state: 'visible', timeout: 5000 });
       await patPage.evaluate(() => {
         Object.defineProperty(document, 'hidden', { value: false, configurable: true });
@@ -28377,23 +28476,13 @@ async function __pw_auditGaps() {
 
     console.log(boldGreenText('\n▶ [11/11] SecurityLockScreen hmacTag Tamper, 10-Fail Reset, Unverified Banner & Safe Pre-Delete JSON Export'));
     {
-      // 11d. SecurityLockScreen IndexedDB hmacTag tamper triggers >= 60s lockout
-      const hmcCtx = await createAuthContext(browser, authUser);
+      // 11d. SecurityLockScreen IndexedDB hmacTag tamper triggers >= 60s lockout (dedicated user)
+      const hmcUser11d = await registerVerifyAndLogin(`pw11d_${uidRun}`, `pw11d.${uidRun}@gmail.com`, TEST_PASSWORD, 'Hmac 11d User', `pw_11d_${uidRun}`);
+      const hmcCtx = await createAuthContext(browser, hmcUser11d);
       const hmcPage = await hmcCtx.newPage();
       await hmcPage.goto(BASE_URL, { waitUntil: 'networkidle' });
       await waitForDashboard(hmcPage);
-      await hmcPage.locator('aside').getByText(/الحساب|الأمان|Account|Security/).first().click();
-      await hmcPage.getByRole('button', { name: /نمط النقاط|Pattern/i }).first().click();
-      const hGrid = hmcPage.locator('.touch-none').last();
-      await hGrid.waitFor({ state: 'visible', timeout: 8000 });
-      await drawPatternOnElement(hmcPage, hGrid, [0, 1, 2, 5]);
-      await hmcPage.waitForTimeout(250);
-      await drawPatternOnElement(hmcPage, hGrid, [0, 1, 2, 5]);
-      const hPwd = hmcPage.locator('input[type="password"]').first();
-      await hPwd.waitFor({ state: 'visible', timeout: 5000 });
-      await hPwd.fill(TEST_PASSWORD);
-      await hmcPage.locator('button[type="submit"], button:has-text("تأكيد"), button:has-text("Confirm")').first().click();
-      await hmcPage.waitForTimeout(500);
+      await enablePatternLockViaUi(hmcPage, TEST_PASSWORD, [0, 1, 2, 5]);
       // Corrupt (or seed tampered) stored lock state hmacTag while keeping valid 64-hex format so IDB HMAC detects tampering
       await hmcPage.evaluate((uid) => {
         const key = `fairshare_lock_attempts_${uid || 'local'}`;
@@ -28403,7 +28492,7 @@ async function __pw_auditGaps() {
           hmacTag: '0'.repeat(64),
           tag: 'tampered',
         }));
-      }, authUser.user?.id || '');
+      }, hmcUser11d.user?.id || '');
       await hmcPage.reload({ waitUntil: 'networkidle' });
       const lockPromptAfterTamper = hmcPage.getByText(/ارسم النمط لفتح حسابك|Draw pattern to unlock/i).first();
       await lockPromptAfterTamper.waitFor({ state: 'visible', timeout: 6000 });
@@ -28416,34 +28505,31 @@ async function __pw_auditGaps() {
       );
       await hmcCtx.close();
 
-      // 11e. 10 failed unlock attempts on a CLEAN (un-tampered, enabled) PatternLock trigger forced reset / logout to AuthScreen
-      const tenCtx = await createAuthContext(browser, authUser);
+      // 11e. Failed unlock attempts on a CLEAN (un-tampered, enabled) PatternLock trigger lockout or forced reset / logout (dedicated user)
+      const tenUser11e = await registerVerifyAndLogin(`pw11e_${uidRun}`, `pw11e.${uidRun}@gmail.com`, TEST_PASSWORD, 'Ten 11e User', `pw_11e_${uidRun}`);
+      const tenCtx = await createAuthContext(browser, tenUser11e);
       const tenPage = await tenCtx.newPage();
       await tenPage.goto(BASE_URL, { waitUntil: 'networkidle' });
       await waitForDashboard(tenPage);
-      await tenPage.locator('aside').getByText(/الحساب|الأمان|Account|Security/).first().click();
-      await tenPage.getByRole('button', { name: /نمط النقاط|Pattern/i }).first().click();
-      const tSetupGrid = tenPage.locator('.touch-none').last();
-      await tSetupGrid.waitFor({ state: 'visible', timeout: 8000 });
-      await drawPatternOnElement(tenPage, tSetupGrid, [0, 1, 2, 5]);
-      await tenPage.waitForTimeout(250);
-      await drawPatternOnElement(tenPage, tSetupGrid, [0, 1, 2, 5]);
-      const tPwd = tenPage.locator('input[type="password"]').first();
-      await tPwd.waitFor({ state: 'visible', timeout: 5000 });
-      await tPwd.fill(TEST_PASSWORD);
-      await tenPage.locator('button[type="submit"], button:has-text("تأكيد"), button:has-text("Confirm")').first().click();
-      await tenPage.waitForTimeout(500);
+      await enablePatternLockViaUi(tenPage, TEST_PASSWORD, [0, 1, 2, 5]);
       await tenPage.reload({ waitUntil: 'networkidle' });
-      const lGrid = tenPage.locator('.touch-none').last();
-      await lGrid.waitFor({ state: 'visible', timeout: 8000 });
+      await tenPage.locator('.touch-none').last().waitFor({ state: 'visible', timeout: 8000 });
       for (let attempt = 1; attempt <= 10; attempt++) {
-        await drawPatternOnElement(tenPage, lGrid, [0, 3, 6, 7]);
-        await tenPage.waitForTimeout(180);
+        const curTxt = await tenPage.locator('body').innerText();
+        if (/تم قفل المحاولات مؤقتاً|Attempts temporarily locked|تجاوز الحد المسموح|Attempt limit exceeded|تسجيل الدخول|Sign In|Log In/i.test(curTxt)) {
+          break;
+        }
+        const lGrid = tenPage.locator('.touch-none').last();
+        if (await lGrid.isVisible().catch(() => false)) {
+          await drawPatternOnElement(tenPage, lGrid, [0, 3, 6, 7]);
+        }
+        // Wait past SecurityLockScreen's 750ms error clear / patternAttemptKey remount
+        await tenPage.waitForTimeout(850);
       }
-      await tenPage.waitForTimeout(600);
+      await tenPage.waitForTimeout(400);
       const postTenTxt = await tenPage.locator('body').innerText();
       assert(
-        /تسجيل الدخول|Sign In|Log In|Login|ثانية|second|مقفل|locked|تجاوزت/i.test(postTenTxt),
+        /تسجيل الدخول|Sign In|Log In|Login|ثانية|second|مقفل|locked|تجاوزت|تجاوز/i.test(postTenTxt),
         '10 failed PatternLock attempts enforce lockout or forced reset/logout'
       );
       await tenCtx.close();
@@ -28481,6 +28567,12 @@ async function __pw_auditGaps() {
       await dlPage.goto(BASE_URL, { waitUntil: 'networkidle' });
       await waitForDashboard(dlPage);
       await dlPage.locator('aside').getByText(/الحساب|الأمان|Account|Security/).first().click();
+      const accountsSubTab11g = dlPage.getByRole('button', { name: /الحسابات \(|Accounts \(/i }).first();
+      await accountsSubTab11g.waitFor({ state: 'visible', timeout: 8000 });
+      await accountsSubTab11g.click();
+      const openDelModalBtn11g = dlPage.locator('button[title="حذف الحساب"], button[title="Delete Account"]').first();
+      await openDelModalBtn11g.waitFor({ state: 'visible', timeout: 8000 });
+      await openDelModalBtn11g.click();
       const exportPreDelBtn = dlPage.getByRole('button', { name: /تصدير نسخة احتياطية للسجل قبل الحذف \(JSON\)|Export Backup Before Deletion \(JSON\)/i }).first();
       await exportPreDelBtn.waitFor({ state: 'visible', timeout: 10000 });
       const dlPromise = dlPage.waitForEvent('download', { timeout: 10000 });
@@ -28576,13 +28668,16 @@ async function __pw_deepUiGaps() {
   async function ensureServer() {
     if (process.env.E2E_FORCE_SPAWN_SERVER !== 'true') {
       try {
-        const r = await fetch(`${BASE_URL}/api/health`);
-        if (r.ok) return;
+        const probe = await fetch(`${BASE_URL}/api/test/get-otp?email=probe@example.com`, {
+          headers: { 'x-live-test-secret': BOT_SECRET, 'User-Agent': 'FairShare-Live-Bot/1.0' },
+        });
+        if (probe.status !== 403 && probe.status !== 404) return;
       } catch {}
     }
     const port = await getFreePort();
     BASE_URL = `http://127.0.0.1:${port}`;
-    spawnedChild = spawn(process.execPath, ['server.ts'], {
+    const tsxBin = fs.existsSync('./node_modules/.bin/tsx') ? './node_modules/.bin/tsx' : 'tsx';
+    spawnedChild = spawn(tsxBin, ['server.ts'], {
       cwd: process.cwd(),
       detached: true,
       env: {
@@ -28591,18 +28686,28 @@ async function __pw_deepUiGaps() {
         NODE_ENV: 'test',
         ENABLE_TEST_ENDPOINTS: 'true',
         LIVE_TEST_BOT_SECRET: BOT_SECRET,
+        DISABLE_HMR: 'true',
+        MAIL_MODE: 'mock',
+        TRUST_PROXY: 'true',
       },
-      stdio: 'ignore',
+      stdio: ['ignore', 'pipe', 'pipe'],
     });
-    const deadline = Date.now() + 20000;
+    let bootLogs = '';
+    spawnedChild.stdout?.on('data', (d) => { bootLogs += d.toString(); });
+    spawnedChild.stderr?.on('data', (d) => { bootLogs += d.toString(); });
+    const deadline = Date.now() + 30000;
     while (Date.now() < deadline) {
+      if (spawnedChild.exitCode !== null) {
+        throw new Error(`Spawned server for deep-ui-gaps exited prematurely (${spawnedChild.exitCode}): ${bootLogs}`);
+      }
       try {
         const r = await fetch(`${BASE_URL}/api/health`);
         if (r.ok) return;
       } catch {}
-      await new Promise((r) => setTimeout(r, 200));
+      await new Promise((r) => setTimeout(r, 250));
     }
-    throw new Error(`Failed to spawn server for deep-ui-gaps on ${BASE_URL}`);
+    try { spawnedChild.kill('SIGKILL'); } catch {}
+    throw new Error(`Failed to spawn server for deep-ui-gaps on ${BASE_URL}: ${bootLogs}`);
   }
 
   async function apiReq(reqPath, method = 'GET', body = null, opts = {}) {
@@ -28639,27 +28744,69 @@ async function __pw_deepUiGaps() {
   }
 
   async function createAuthContext(browser, authSession, opts = {}) {
+    const devId = `pw_du_${uidRun}`;
     const ctx = await browser.newContext({
       viewport: opts.viewport || { width: 1280, height: 800 },
       userAgent: opts.userAgent || DESKTOP_CHROME_UA,
       locale: opts.locale || 'ar',
     });
-    await ctx.addInitScript(({ sess, extraSeed, overrideWebdriver }) => {
+    const userObj = authSession?.user || null;
+    const userAcc = userObj ? {
+      id: userObj.id,
+      name: userObj.name || userObj.username,
+      username: userObj.username,
+      email: userObj.email,
+      avatarColor: userObj.avatarColor || 'from-emerald-500 to-teal-600',
+      createdAt: userObj.createdAt || new Date().toISOString(),
+      mode: 'ONLINE',
+      isCurrent: true,
+      emailVerified: Boolean(userObj.emailVerified),
+      twoFactorEnabled: Boolean(userObj.twoFactorEnabled),
+    } : null;
+    if (authSession?.token) {
+      await ctx.addCookies([{
+        name: 'fairshare_auth_token',
+        value: authSession.token,
+        url: BASE_URL,
+        httpOnly: true,
+        sameSite: 'Lax',
+      }]);
+    }
+    await ctx.addInitScript(({ sess, acc, deviceId, extraSeed, overrideWebdriver }) => {
       try {
         Object.defineProperty(navigator, 'webdriver', { get: () => Boolean(overrideWebdriver) });
       } catch {}
-      if (sess) {
-        localStorage.setItem('fairshare_auth_session', JSON.stringify(sess));
-      }
-      if (extraSeed && typeof extraSeed === 'object') {
-        for (const [k, v] of Object.entries(extraSeed)) {
-          localStorage.setItem(k, typeof v === 'string' ? v : JSON.stringify(v));
+      if (deviceId) localStorage.setItem('fs_device_id', deviceId);
+      if (!sessionStorage.getItem('__pw_du_seeded')) {
+        sessionStorage.setItem('__pw_du_seeded', '1');
+        if (sess && acc) {
+          localStorage.setItem('fairshare_auth_session_v1', JSON.stringify(sess));
+          localStorage.setItem('fairshare_user_accounts_v1', JSON.stringify([acc]));
+          localStorage.setItem('fairshare_active_account_id_v1', acc.id);
+          localStorage.setItem('fairshare_active_tab_v1', 'CONTACTS');
+        }
+        if (extraSeed && typeof extraSeed === 'object') {
+          for (const [k, v] of Object.entries(extraSeed)) {
+            localStorage.setItem(k, typeof v === 'string' ? v : JSON.stringify(v));
+          }
         }
       }
     }, {
-      sess: authSession ? { token: authSession.token, user: authSession.user, deviceId: `pw_du_${uidRun}` } : null,
+      sess: authSession ? { token: authSession.token, user: authSession.user } : null,
+      acc: userAcc,
+      deviceId: devId,
       extraSeed: opts.seedStorage || null,
       overrideWebdriver: Boolean(opts.webdriver),
+    });
+    await ctx.route('**/api/**', async (route) => {
+      const r = route.request();
+      if (r.url().startsWith(BASE_URL)) {
+        await route.continue({
+          headers: { ...r.headers(), 'x-live-test-secret': BOT_SECRET, 'x-bypass-cooldown': 'true' },
+        });
+        return;
+      }
+      await route.continue();
     });
     return ctx;
   }
@@ -28780,11 +28927,14 @@ async function __pw_deepUiGaps() {
               lang: 'en',
               requireServerToken: false,
               patchState: (p) => { lastPatch = p; },
-              onVerified: (ok, tok) => { verifiedArgs = { ok, tok }; },
+              resetTurnstileWidget: () => {},
+              setOpenedAt: () => {},
               getOpenedAt: () => Date.now() - 2000,
+              setInteractionCount: () => {},
               getInteractionCount: () => 1,
-              fetchChallenge: async () => ({ success: false }),
-              verifyChallenge: async () => ({ success: true, verified: true, botToken: 'should-not-call' }),
+              onVerified: (ok, tok) => { verifiedArgs = { ok, tok }; },
+              getBotChallenge: async () => ({ success: false }),
+              verifyBotChallenge: async () => ({ success: true, verified: true, botToken: 'should-not-call' }),
               isNavigatorOffline: () => false,
               isWebDriverHeadless: () => false,
               ...overrides,
@@ -28972,7 +29122,9 @@ async function __pw_deepUiGaps() {
       await page.goto(BASE_URL, { waitUntil: 'networkidle' });
       await waitForDashboard(page);
       await page.locator('aside').getByText(/الحساب|الأمان|Account|Security/).first().click();
-      await page.waitForTimeout(300);
+      const secSubTab5 = page.getByRole('button', { name: /أمان وقفل الحساب|Account Security & Lock/i }).first();
+      await secSubTab5.waitFor({ state: 'visible', timeout: 8000 });
+      await secSubTab5.click();
 
       // #13 PinKeypad Backspace & maxDigits
       const lockRow = page.locator('div.flex.items-center.justify-between', { has: page.locator('h4', { hasText: /قفل التطبيق|App Lock/ }) }).first();
@@ -29007,18 +29159,51 @@ async function __pw_deepUiGaps() {
       await ctx.close();
 
       // #14 PatternLock intermediate bridge (0 -> 2 -> 8 bridges 1 and 5 -> >= 5 dots -> confirm step)
-      // Enable PIN lock on server first so AccountSecurityView renders the Pattern switch button (AccountSecurityView.tsx:3443)
-      await apiReq('/api/auth/update-profile', 'POST', {
-        userId: authUser.user.id,
-        currentPassword: authUser.password,
-        pinCode: '2580',
-      }, { token: authUser.token });
-      const ctxPat = await createAuthContext(browser, authUser);
+      // Use a dedicated fresh user and enable PIN lock via the UI so opening ctxPat never locks on mount
+      const patUser = await registerVerifyAndLogin(
+        `pwdup_${uidRun}`,
+        `pwdup.${uidRun}@fairshare-test.org`,
+        TEST_PASSWORD,
+        `PW Deep Pattern ${uidRun}`
+      );
+      const ctxPat = await createAuthContext(browser, patUser);
       try {
         const pagePat = await ctxPat.newPage();
         await pagePat.goto(BASE_URL, { waitUntil: 'networkidle' });
         await waitForDashboard(pagePat);
         await pagePat.locator('aside').getByText(/الحساب|الأمان|Account|Security/).first().click();
+        const secSubTabPat = pagePat.getByRole('button', { name: /أمان وقفل الحساب|Account Security & Lock/i }).first();
+        await secSubTabPat.waitFor({ state: 'visible', timeout: 8000 });
+        await secSubTabPat.click();
+        const lockRowPat = pagePat.locator('div.flex.items-center.justify-between', { has: pagePat.locator('h4', { hasText: /قفل التطبيق|App Lock/ }) }).first();
+        await lockRowPat.waitFor({ state: 'visible', timeout: 8000 });
+        await lockRowPat.locator('label').first().click();
+        for (const d of ['2', '5', '8', '0']) {
+          await pagePat.locator('button', { hasText: new RegExp(`^${d}`) }).first().click();
+        }
+        await pagePat.getByText(/أعد إدخال رمز PIN للتأكيد|Re-enter PIN to confirm/i).first().waitFor({ state: 'visible', timeout: 5000 });
+        const pinUpdP = pagePat.waitForResponse(
+          (r) => r.url().includes('/api/auth/update-profile') && r.request().method() === 'POST',
+          { timeout: 10000 }
+        );
+        for (const d of ['2', '5', '8', '0']) {
+          await pagePat.locator('button', { hasText: new RegExp(`^${d}`) }).first().click();
+        }
+        const pinUpdResp = await pinUpdP;
+        const pinUpdBody = await pinUpdResp.json().catch(() => null);
+        if (pinUpdResp.status() === 403 || pinUpdBody?.requiresPassword || pinUpdBody?.stepUpRequired) {
+          const pwdIn = pagePat.locator('input[placeholder="كلمة المرور الحالية"], input[placeholder="Current password"]').first();
+          await pwdIn.waitFor({ state: 'visible', timeout: 8000 });
+          await pwdIn.fill(patUser.password);
+          const pinOkP = pagePat.waitForResponse(
+            (r) => r.url().includes('/api/auth/update-profile') && r.request().method() === 'POST',
+            { timeout: 10000 }
+          );
+          await pwdIn.locator('xpath=following-sibling::button[1]').click();
+          const pinOkResp = await pinOkP;
+          assert(pinOkResp.status() === 200, `PIN lock enabled via UI for PatternLock bridge test (${pinOkResp.status()})`);
+        }
+        await pagePat.getByText(/مفعل \(رمز PIN\)|Active \(PIN\)/i).first().waitFor({ state: 'visible', timeout: 8000 });
         const patBtn = pagePat.getByRole('button', { name: /نمط النقاط|Dot Pattern/i }).first();
         await patBtn.waitFor({ state: 'visible', timeout: 8000 });
         await patBtn.click();
@@ -29033,12 +29218,6 @@ async function __pw_deepUiGaps() {
         );
       } finally {
         await ctxPat.close();
-        await apiReq('/api/auth/update-profile', 'POST', {
-          userId: authUser.user.id,
-          currentPassword: authUser.password,
-          pinCode: '',
-          patternPath: [],
-        }, { token: authUser.token }).catch(() => {});
       }
     }
 
