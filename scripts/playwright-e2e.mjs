@@ -28289,8 +28289,10 @@ async function __pw_auditGaps() {
       await page.goto(BASE_URL, { waitUntil: 'networkidle' });
       await waitForDashboard(page);
       await page.locator('aside').getByText(/سجل المعاملات|Transactions/).first().click();
-      await page.waitForTimeout(600);
-      const extBtn = page.locator('button:has-text("تمديد المهلة"), button:has-text("Extend Deadline")').first();
+      const shortTxCard = page.locator(`[id="tx-${shortTxId}"], [data-canonical-id="${shortTxId}"]`).first();
+      await shortTxCard.waitFor({ state: 'visible', timeout: 10000 });
+      await shortTxCard.click();
+      const extBtn = shortTxCard.locator('button:has-text("تمديد المهلة"), button:has-text("Extend Deadline")').first();
       await extBtn.waitFor({ state: 'visible', timeout: 10000 });
       await extBtn.click();
       const dtInput = page.locator('input[type="datetime-local"]').first();
