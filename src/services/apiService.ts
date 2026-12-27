@@ -42,6 +42,7 @@ interface PendingBackupSlot {
   params: BackupLedgerParams;
   resolvers: Array<(res: SyncResponse) => void>;
   queuedAt: number;
+  preferKeepAlive?: boolean;
 }
 
 const activeBackupLoops = new Set<string>();
@@ -563,7 +564,11 @@ export function flushPendingBackupsNow(): void {
   const hadAuthAtFlush = Boolean(headers.Authorization);
   for (const [queueKey, slot] of Array.from(pendingBackups.entries())) {
     if (activeBackupLoops.has(queueKey)) {
-      // Leave slot queued so the active backup loop drains it sequentially without duplicate concurrent POSTs
+      // Persist immediately for unload durability and mark slot so the active loop drains it sequentially with keepalive: true (no duplicate concurrent POST)
+      slot.preferKeepAlive = true;
+      try {
+        savePendingUnloadBackup(queueKey, slot.params);
+      } catch {}
       continue;
     }
     pendingBackups.delete(queueKey);
@@ -2526,19 +2531,31 @@ export const apiService = {
   async backupLedger(params: BackupLedgerParams): Promise<SyncResponse> {
     const queueKey = `${params.userId || 'anon'}_${params.accountId || 'acc'}`;
 
-    const sendBackupRequest = async (payloadParams: BackupLedgerParams, queuedAt: number = Date.now()): Promise<SyncResponse> => {
+    const sendBackupRequest = async (payloadParams: BackupLedgerParams, queuedAt: number = Date.now(), preferKeepAlive: boolean = false): Promise<SyncResponse> => {
       const requestStartedAt = Math.max(Date.now(), queuedAt);
       const requestStartedSeq = unloadBackupSeq;
       if (isBackupScopeCancelled(payloadParams.userId, payloadParams.accountId, queuedAt)) {
         return { success: false, error: 'Backup cancelled' };
       }
-      const bodyStr = JSON.stringify(payloadParams);
+      const fullBodyStr = JSON.stringify(payloadParams);
+      const isUnderLimit = utf8ByteLength(fullBodyStr) <= 60 * 1024;
+      let bodyStr = fullBodyStr;
+      let usedCompactFallback = Boolean(payloadParams.preserveExistingAvatars);
+      let canKeepAlive = Boolean(preferKeepAlive && isUnderLimit);
+      if (preferKeepAlive && !isUnderLimit) {
+        const compactParams = buildCompactUnloadFallback(payloadParams);
+        const compactBodyStr = JSON.stringify(compactParams);
+        bodyStr = compactBodyStr;
+        usedCompactFallback = true;
+        canKeepAlive = utf8ByteLength(compactBodyStr) <= 60 * 1024;
+      }
       const attemptFetch = async (): Promise<{ result: SyncResponse; transient: boolean }> => {
         const res = await fetchWithInteractiveTimeout('/api/sync/backup', {
           method: 'POST',
           headers: getAuthHeadersSnapshot(),
           credentials: 'include',
           body: bodyStr,
+          ...(canKeepAlive ? { keepalive: true } : {}),
         });
         const { data, isNonJson } = await safeParseJsonResponse(res);
         if (res.status === 401 && (data?.accountDeleted || data?.sessionRevoked || data?.forceLogout)) {
@@ -2551,7 +2568,7 @@ export const apiService = {
             forceLogout: Boolean(data?.forceLogout || data?.accountDeleted),
           };
         }
-        if (res.ok && data?.success && !isNonJson && !payloadParams.preserveExistingAvatars) {
+        if (res.ok && data?.success && !isNonJson && !usedCompactFallback) {
           clearPendingUnloadBackup(payloadParams.userId, payloadParams.accountId, requestStartedAt, requestStartedSeq);
         }
         const transient = (!res.ok || isNonJson) && isTransientHttpOrPayloadError(res.status, data, isNonJson);
@@ -2653,6 +2670,7 @@ export const apiService = {
         },
         resolvers: [...prev.resolvers, resolve],
         queuedAt: nowMs,
+        ...(prev.preferKeepAlive ? { preferKeepAlive: true } : {}),
       };
     };
 
@@ -2669,7 +2687,7 @@ export const apiService = {
             pendingBackups.delete(queueKey);
             const result = isBackupScopeCancelled(slot.params.userId, slot.params.accountId, slot.queuedAt)
               ? { success: false, error: 'Backup cancelled' }
-              : await sendBackupRequest(slot.params, slot.queuedAt);
+              : await sendBackupRequest(slot.params, slot.queuedAt, Boolean(slot.preferKeepAlive));
             for (const resFn of slot.resolvers) {
               try {
                 resFn(result);
@@ -2682,7 +2700,7 @@ export const apiService = {
             pendingBackups.delete(queueKey);
             const res = isBackupScopeCancelled(remaining.params.userId, remaining.params.accountId, remaining.queuedAt)
               ? { success: false, error: 'Backup cancelled' }
-              : await sendBackupRequest(remaining.params, remaining.queuedAt);
+              : await sendBackupRequest(remaining.params, remaining.queuedAt, Boolean(remaining.preferKeepAlive));
             for (const resFn of remaining.resolvers) {
               try {
                 resFn(res);

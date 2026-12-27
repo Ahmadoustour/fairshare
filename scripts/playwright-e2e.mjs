@@ -21578,7 +21578,11 @@ async function main() {
             await aliceObj.page.reload({ waitUntil: 'domcontentloaded' });
             await waitForAuthenticatedShell(aliceObj.page);
             await clickDesktopTab(aliceObj.page, /سجل المعاملات/);
-            const accPreBan = aliceObj.page.locator('main div.rounded-2xl', { hasText: '65' }).first();
+            const accPreBan = aliceObj.page
+              .locator('main div.rounded-2xl', { hasText: '65 USD' })
+              .filter({ hasText: bob.user.username })
+              .filter({ has: aliceObj.page.getByRole('button', { name: 'قبول', exact: true }) })
+              .first();
             await accPreBan.waitFor({ state: 'visible', timeout: 8000 });
             const injU20Retry = await injectOnceHtmlTransientError(aliceObj.page, aliceObj.controller, '/api/transactions/modify-debt', { status: 502 });
             try {
@@ -21615,7 +21619,11 @@ async function main() {
             await aliceObj.page.reload({ waitUntil: 'domcontentloaded' });
             await waitForAuthenticatedShell(aliceObj.page);
             await clickDesktopTab(aliceObj.page, /سجل المعاملات/);
-            const aModBan = aliceObj.page.locator('main div.rounded-2xl', { hasText: '22' }).first();
+            const aModBan = aliceObj.page
+              .locator('main div.rounded-2xl', { hasText: '22 USD' })
+              .filter({ hasText: charlie.user.username })
+              .filter({ has: aliceObj.page.getByRole('button', { name: 'قبول', exact: true }) })
+              .first();
             await aModBan.waitFor({ state: 'visible', timeout: 8000 });
             await aModBan.getByRole('button', { name: 'مفاوضة', exact: true }).click();
             const aM2 = aliceObj.page.locator('div.fixed.inset-0').last();
@@ -21635,7 +21643,11 @@ async function main() {
             await chReloadRestore;
             await waitForAuthenticatedShell(charlieObj.page);
             await clickDesktopTab(charlieObj.page, /سجل المعاملات/);
-            const cModBan = charlieObj.page.locator('main div.rounded-2xl', { hasText: '25' }).first();
+            const cModBan = charlieObj.page
+              .locator('main div.rounded-2xl', { hasText: '25 USD' })
+              .filter({ hasText: alice.user.username })
+              .filter({ has: charlieObj.page.getByRole('button', { name: 'قبول', exact: true }) })
+              .first();
             await cModBan.waitFor({ state: 'visible', timeout: 8000 });
             await cModBan.getByRole('button', { name: 'مفاوضة', exact: true }).click();
             const cM3 = charlieObj.page.locator('div.fixed.inset-0').last();
@@ -21646,7 +21658,11 @@ async function main() {
             await aliceObj.page.reload({ waitUntil: 'domcontentloaded' });
             await waitForAuthenticatedShell(aliceObj.page);
             await clickDesktopTab(aliceObj.page, /سجل المعاملات/);
-            const aModBan3 = aliceObj.page.locator('main div.rounded-2xl', { hasText: '23' }).first();
+            const aModBan3 = aliceObj.page
+              .locator('main div.rounded-2xl', { hasText: '23 USD' })
+              .filter({ hasText: charlie.user.username })
+              .filter({ has: aliceObj.page.getByRole('button', { name: 'قبول', exact: true }) })
+              .first();
             await aModBan3.waitFor({ state: 'visible', timeout: 8000 });
             assert(await aModBan3.getByRole('button', { name: 'مفاوضة', exact: true }).isDisabled(), 'U20: 4th counter-negotiation disabled by 3/24h limit');
             aliceObj.controller.allowExpectedNetworkErrors = true;
@@ -21670,7 +21686,11 @@ async function main() {
               const cntVault = vAfterU20Fail.txDetails.find((t) => t.id === cntId || t.originalTxId === cntId);
               assert(Math.abs(Number(cntVault?.originalAmount) - 20) <= 0.01 && Number(cntVault?.pendingAmountModification?.newAmount) === 23, `U20: Vault rolled Counter3 back to 20 with pending mod 23 (got amt=${cntVault?.originalAmount}, pending=${cntVault?.pendingAmountModification?.newAmount})`);
             }
-            const aModBan3Retry = aliceObj.page.locator('main div.rounded-2xl', { hasText: '23' }).first();
+            const aModBan3Retry = aliceObj.page
+              .locator('main div.rounded-2xl', { hasText: '23 USD' })
+              .filter({ hasText: charlie.user.username })
+              .filter({ has: aliceObj.page.getByRole('button', { name: 'قبول', exact: true }) })
+              .first();
             await aModBan3Retry.waitFor({ state: 'visible', timeout: 8000 });
             await triggerAndWaitApi(aliceObj.page, '/api/transactions/modify-debt', () => aModBan3Retry.getByRole('button', { name: 'قبول', exact: true }).click());
 
@@ -21693,7 +21713,11 @@ async function main() {
             await charlieObj.page.reload({ waitUntil: 'domcontentloaded' });
             await waitForAuthenticatedShell(charlieObj.page);
             await clickDesktopTab(charlieObj.page, /سجل المعاملات/);
-            const chIncBan = charlieObj.page.locator('main div.rounded-2xl', { hasText: '30' }).first();
+            const chIncBan = charlieObj.page
+              .locator('main div.rounded-2xl', { hasText: '30 USD' })
+              .filter({ hasText: bob.user.username })
+              .filter({ has: charlieObj.page.getByRole('button', { name: 'قبول', exact: true }) })
+              .first();
             await chIncBan.waitFor({ state: 'visible', timeout: 8000 });
             assert(await chIncBan.getByRole('button', { name: 'قبول', exact: true }).isDisabled(), 'U20: Charlie Accept disabled when increase +20 > wallet 5');
             charlieObj.controller.allowExpectedNetworkErrors = true;
