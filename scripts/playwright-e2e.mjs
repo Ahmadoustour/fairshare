@@ -27655,18 +27655,34 @@ async function __pw_auditGaps() {
     // 5. searchUtils trailing-space exact match & Arabic/English numeral normalization
     console.log(boldGreenText('\n▶ [4/8] searchUtils Trailing-Space Exact Search & 1<->١ Normalization'));
     {
+      const searchUser = await registerVerifyAndLogin(`pwsrch_${uidRun}`, `pwsrch.${uidRun}@gmail.com`, TEST_PASSWORD, 'Search User', `pw_srch_${uidRun}`);
       const seedContacts = [
-        { id: `c-ar-1-${uidRun}`, name: 'أحمد١', currency: 'USD', isLocal: true, mode: 'ONLINE', avatarColor: 'from-emerald-500 to-teal-600' },
-        { id: `c-ar-15-${uidRun}`, name: 'أحمد١٥', currency: 'USD', isLocal: true, mode: 'ONLINE', avatarColor: 'from-blue-500 to-indigo-600' },
+        { id: `c-online-local-ar1-${uidRun}`, name: 'أحمد١', currency: 'USD', isLocal: true, mode: 'ONLINE', avatarColor: 'from-emerald-500 to-teal-600' },
+        { id: `c-online-local-ar15-${uidRun}`, name: 'أحمد١٥', currency: 'USD', isLocal: true, mode: 'ONLINE', avatarColor: 'from-blue-500 to-indigo-600' },
       ];
-      const ctx = await createAuthContext(browser, authUser, {
-        seedStorage: { [`fairshare_contacts_${authUser.user.id}_ONLINE`]: seedContacts },
+      const seedSearchRes = await apiReq('/api/sync/backup', 'POST', {
+        userId: searchUser.user.id,
+        accountId: searchUser.user.id,
+        username: searchUser.user.username,
+        mode: 'ONLINE',
+        contacts: seedContacts,
+        transactions: [],
+      }, { token: searchUser.token, bypassCooldown: true });
+      assert(seedSearchRes.status === 200 && seedSearchRes.body?.success, 'Seeded Arabic numeral contacts on server for searchUtils test');
+      const ctx = await createAuthContext(browser, searchUser, {
+        seedStorage: { fairshare_contacts_view_tab_v3: 'CONTACTS' },
       });
       const page = await ctx.newPage();
+      const searchRestoreP = page.waitForResponse(
+        (r) => r.url().includes('/api/sync/restore') && r.status() === 200,
+        { timeout: 15000 }
+      ).catch(() => null);
       await page.goto(BASE_URL, { waitUntil: 'networkidle' });
+      await searchRestoreP;
       await waitForDashboard(page);
       const searchInput = page.locator('input[type="search"], input[placeholder*="بحث"], input[placeholder*="Search"]').first();
       await searchInput.waitFor({ state: 'visible', timeout: 8000 });
+      await page.getByText('أحمد١', { exact: true }).first().waitFor({ state: 'visible', timeout: 8000 });
       await searchInput.fill('أحمد1 ');
       await page.waitForTimeout(300);
       const has1 = await page.getByText('أحمد١', { exact: true }).first().isVisible().catch(() => false);
@@ -27709,28 +27725,138 @@ async function __pw_auditGaps() {
     // 7. NotificationCenterModal 4 deadline stages, Pinned Top negotiation & Zero-decimal rounding (JPY/IRR/IQD)
     console.log(boldGreenText('\n▶ [6/8] Notifications 4 Deadline Stages, Pinned Negotiation & Zero-Decimal UI'));
     {
-      const futureWeek = new Date(Date.now() + 7 * 86400000).toISOString();
-      const futureDay = new Date(Date.now() + 24 * 3600000).toISOString();
-      const futureHour = new Date(Date.now() + 3600000).toISOString();
+      const notifSender = await registerVerifyAndLogin(`pwnfs_${uidRun}`, `pwnfs.${uidRun}@gmail.com`, TEST_PASSWORD, 'Peer N', `pw_nfs_${uidRun}`);
+      const notifUser = await registerVerifyAndLogin(`pwnfu_${uidRun}`, `pwnfu.${uidRun}@gmail.com`, TEST_PASSWORD, 'Notif User', `pw_nfu_${uidRun}`);
+      const nfsCash = await apiReq('/api/test/seed-wallet-cash', 'POST', {
+        userId: notifSender.user.id,
+        accountId: notifSender.user.id,
+        walletCash: 100000,
+        currency: 'IQD',
+        mode: 'ONLINE',
+      }, { token: notifSender.token });
+      assert(nfsCash.status === 200 && nfsCash.body?.success === true, 'Seeded IQD walletCash for NotificationCenterModal sender');
+      const nfReq = await apiReq('/api/friends/send-request', 'POST', {
+        senderUsername: notifSender.user.username,
+        senderId: notifSender.user.id,
+        senderName: notifSender.user.name,
+        targetUsername: notifUser.user.username,
+      }, { token: notifSender.token, bypassCooldown: true });
+      assert(nfReq.status === 200 && nfReq.body?.success, 'Sent friend request for NotificationCenterModal test');
+      const nfList = await apiReq(
+        `/api/friends/requests?username=${encodeURIComponent(notifUser.user.username)}&userId=${encodeURIComponent(notifUser.user.id)}`,
+        'GET',
+        null,
+        { token: notifUser.token }
+      );
+      const nfReqItem = (nfList.body?.incoming || []).find(
+        (r) => String(r.senderUsername || '').toLowerCase() === notifSender.user.username.toLowerCase()
+      );
+      assert(Boolean(nfReqItem?.id), 'Found incoming friend request for NotificationCenterModal test');
+      const nfAcc = await apiReq('/api/friends/respond', 'POST', {
+        requestId: nfReqItem.id,
+        action: 'ACCEPT',
+        username: notifUser.user.username,
+        userId: notifUser.user.id,
+      }, { token: notifUser.token, bypassCooldown: true });
+      assert(nfAcc.status === 200 && nfAcc.body?.success, 'Accepted friend request for NotificationCenterModal test');
+
+      // Seed 4 real deadline-stage debts (createdAt 10 days ago so totalTermMs qualifies WEEK/DAY/HOUR/EXPIRED)
+      const createdOld = new Date(Date.now() - 10 * 86400000).toISOString();
+      const futureWeek = new Date(Date.now() + 7 * 86400000 - 30 * 60000).toISOString();
+      const futureDay = new Date(Date.now() + 24 * 3600000 - 30 * 60000).toISOString();
+      const futureHour = new Date(Date.now() + 3600000 - 5 * 60000).toISOString();
       const pastDue = new Date(Date.now() - 3600000).toISOString();
+      const curRestore = await apiReq(
+        `/api/sync/restore?userId=${encodeURIComponent(notifUser.user.id)}&mode=ONLINE`,
+        'GET',
+        null,
+        { token: notifUser.token }
+      );
+      const nfLocalContact = { id: `c-online-local-n-${uidRun}`, name: 'Peer N', currency: 'IQD', isLocal: true, mode: 'ONLINE', avatarColor: 'from-emerald-500 to-teal-600' };
       const seedTxs = [
-        { id: `tx_due_w_${uidRun}`, contactId: `c-n-${uidRun}`, contactName: 'Peer N', originalAmount: 5000, signedAmount: -5000, originalCurrency: 'IQD', remainingAmount: 5000, status: 'CONFIRMED', isDirectDebt: false, dueDate: futureWeek, createdAt: new Date().toISOString() },
-        { id: `tx_due_d_${uidRun}`, contactId: `c-n-${uidRun}`, contactName: 'Peer N', originalAmount: 50, signedAmount: -50, originalCurrency: 'IQD', remainingAmount: 50, status: 'CONFIRMED', isDirectDebt: false, dueDate: futureDay, pendingAmountModification: { status: 'PENDING', newAmount: 5000, newCurrency: 'IQD', originalAmount: 50, originalCurrency: 'IQD', requestedBy: 'peer_n' }, createdAt: new Date().toISOString() },
-        { id: `tx_due_h_${uidRun}`, contactId: `c-n-${uidRun}`, contactName: 'Peer N', originalAmount: 100, signedAmount: -100, originalCurrency: 'JPY', remainingAmount: 100, status: 'CONFIRMED', isDirectDebt: true, dueDate: futureHour, createdAt: new Date().toISOString() },
-        { id: `tx_due_e_${uidRun}`, contactId: `c-n-${uidRun}`, contactName: 'Peer N', originalAmount: 200, signedAmount: -200, originalCurrency: 'IRR', remainingAmount: 200, status: 'CONFIRMED', isDirectDebt: true, dueDate: pastDue, createdAt: new Date().toISOString() },
+        { id: `tx-due-w-${uidRun}`, contactId: nfLocalContact.id, contactName: 'Peer N', originalAmount: 5000, signedAmount: -5000, originalCurrency: 'IQD', remainingAmount: 5000, mode: 'ONLINE', status: 'CONFIRMED', settled: false, isDirectDebt: false, isDirectCashflow: false, dueDate: futureWeek, date: createdOld, createdAt: createdOld },
+        { id: `tx-due-d-${uidRun}`, contactId: nfLocalContact.id, contactName: 'Peer N', originalAmount: 50, signedAmount: -50, originalCurrency: 'IQD', remainingAmount: 50, mode: 'ONLINE', status: 'CONFIRMED', settled: false, isDirectDebt: false, isDirectCashflow: false, dueDate: futureDay, date: createdOld, createdAt: createdOld },
+        { id: `tx-due-h-${uidRun}`, contactId: nfLocalContact.id, contactName: 'Peer N', originalAmount: 100, signedAmount: -100, originalCurrency: 'JPY', remainingAmount: 100, mode: 'ONLINE', status: 'CONFIRMED', settled: false, isDirectDebt: false, isDirectCashflow: false, dueDate: futureHour, date: createdOld, createdAt: createdOld },
+        { id: `tx-due-e-${uidRun}`, contactId: nfLocalContact.id, contactName: 'Peer N', originalAmount: 200, signedAmount: -200, originalCurrency: 'IRR', remainingAmount: 200, mode: 'ONLINE', status: 'CONFIRMED', settled: false, isDirectDebt: false, isDirectCashflow: false, dueDate: pastDue, date: createdOld, createdAt: createdOld },
       ];
-      const ctx = await createAuthContext(browser, authUser, {
-        seedStorage: {
-          [`fairshare_contacts_${authUser.user.id}_ONLINE`]: [{ id: `c-n-${uidRun}`, name: 'Peer N', currency: 'IQD', isLocal: false, mode: 'ONLINE', avatarColor: 'from-emerald-500 to-teal-600' }],
-          [`fairshare_transactions_${authUser.user.id}_ONLINE`]: seedTxs,
+      const seedNotifRes = await apiReq('/api/sync/backup', 'POST', {
+        userId: notifUser.user.id,
+        accountId: notifUser.user.id,
+        username: notifUser.user.username,
+        mode: 'ONLINE',
+        contacts: [...(curRestore.body?.contacts || []), nfLocalContact],
+        transactions: [...(curRestore.body?.transactions || []), ...seedTxs],
+      }, { token: notifUser.token, bypassCooldown: true });
+      assert(seedNotifRes.status === 200 && seedNotifRes.body?.success, 'Seeded 4 deadline-stage zero-decimal transactions on server');
+
+      // Also create a real friend debt (50 IQD) -> accept -> propose modification to 5000 IQD so real DEBT_MODIFICATION_REQUESTED appears
+      const nfsRestore = await apiReq(
+        `/api/sync/restore?userId=${encodeURIComponent(notifSender.user.id)}&mode=ONLINE`,
+        'GET',
+        null,
+        { token: notifSender.token }
+      );
+      const nfsFriendCard = (nfsRestore.body?.contacts || []).find(
+        (c) => String(c.username || '').toLowerCase() === notifUser.user.username.toLowerCase()
+      );
+      const modTxId = `tx-${crypto.randomUUID()}`;
+      const modCreate = await apiReq('/api/transactions/create-online', 'POST', {
+        senderUserId: notifSender.user.id,
+        senderUsername: notifSender.user.username,
+        accountId: notifSender.user.id,
+        targetUsername: notifUser.user.username,
+        transaction: {
+          id: modTxId,
+          originalTxId: modTxId,
+          contactId: nfsFriendCard?.id || `c-friend-${notifUser.user.id}`,
+          contactName: `@${notifUser.user.username}`,
+          senderUserId: notifSender.user.id,
+          senderUsername: notifSender.user.username,
+          targetUserId: notifUser.user.id,
+          targetUsername: notifUser.user.username,
+          signedAmount: -50,
+          originalAmount: 50,
+          remainingAmount: 50,
+          originalCurrency: 'IQD',
+          category: 'General',
+          note: `Notif mod ${uidRun}`,
+          date: new Date().toISOString(),
+          mode: 'ONLINE',
+          status: 'PENDING_APPROVAL',
+          settled: false,
         },
-      });
+      }, { token: notifSender.token, bypassCooldown: true });
+      assert(modCreate.status === 200 || modCreate.status === 201, `Created 50 IQD debt for notification test (${modCreate.status})`);
+      const modAccept = await apiReq('/api/transactions/respond-online', 'POST', {
+        transactionId: modTxId,
+        senderUsername: notifSender.user.username,
+        responderUsername: notifUser.user.username,
+        action: 'ACCEPT',
+      }, { token: notifUser.token, bypassCooldown: true });
+      assert(modAccept.status === 200, `Accepted 50 IQD debt for notification test (${modAccept.status})`);
+      const modProp = await apiReq('/api/transactions/modify-debt', 'POST', {
+        transactionId: modTxId,
+        actorUsername: notifSender.user.username,
+        counterpartyUsername: notifUser.user.username,
+        actionType: 'PROPOSE_OR_APPLY',
+        newAmount: 5000,
+        currency: 'IQD',
+      }, { token: notifSender.token, bypassCooldown: true });
+      assert(modProp.status === 200, `Proposed 50->5000 IQD modification for notification test (${modProp.status})`);
+
+      const ctx = await createAuthContext(browser, notifUser);
       const page = await ctx.newPage();
+      const nfRestoreP = page.waitForResponse(
+        (r) => r.url().includes('/api/sync/restore') && r.status() === 200,
+        { timeout: 15000 }
+      ).catch(() => null);
       await page.goto(BASE_URL, { waitUntil: 'networkidle' });
+      await nfRestoreP;
       await waitForDashboard(page);
+      await page.waitForTimeout(500);
       const bellBtn = page.locator('button[aria-label*="الإشعارات"], button[aria-label*="Notifications"]').first();
       await bellBtn.click();
-      await page.waitForTimeout(600);
+      await page.waitForTimeout(700);
       const modalText = await page.locator('body').innerText();
       assert(modalText.includes('50') && (modalText.includes('5,000') || modalText.includes('5000')), 'NotificationCenterModal displays pinned negotiation amounts (50 IQD -> 5000 IQD)');
       const hasZeroDecLeak = /\b(5000|5,000|100|200)\.00\s*(IQD|JPY|IRR)\b/i.test(modalText);
