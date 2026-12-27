@@ -82,6 +82,8 @@ export const FriendRequestsModal: React.FC<FriendRequestsModalProps> = ({
   const hasLoadedStatusRef = React.useRef(false);
   const lastOwnerKeyRef = React.useRef<string>(`${currentUserId || ''}::${currentUsername || ''}`);
   const respondedIdsRef = React.useRef<Map<string, number>>(new Map());
+  const actionInFlightRef = React.useRef(false);
+  const isSendingRef = React.useRef(false);
 
   const fetchRequestsAndStatus = async (silent = false, force = false) => {
     const requestOwnerKey = `${currentUserId || ''}::${currentUsername || ''}`;
@@ -278,7 +280,8 @@ export const FriendRequestsModal: React.FC<FriendRequestsModalProps> = ({
 
   // Handle Response (Accept / Reject)
   const handleRespond = async (requestId: string, action: 'ACCEPT' | 'REJECT') => {
-    if (actionLoadingId) return;
+    if (actionInFlightRef.current || actionLoadingId) return;
+    actionInFlightRef.current = true;
     setActionLoadingId(requestId);
     setActiveRequestAction({ id: requestId, action });
     fetchSeqRef.current += 1;
@@ -342,6 +345,7 @@ export const FriendRequestsModal: React.FC<FriendRequestsModalProps> = ({
     } catch (err: any) {
       onShowToast?.(err.message || 'Error');
     } finally {
+      actionInFlightRef.current = false;
       setActionLoadingId(null);
       setActiveRequestAction(null);
     }
@@ -350,6 +354,7 @@ export const FriendRequestsModal: React.FC<FriendRequestsModalProps> = ({
   // Handle Send New Friend Request
   const handleSendRequest = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isSendingRef.current || isSending) return;
     const cleanTarget = targetUsernameInput.trim().replace(/^@+/, '');
     if (!cleanTarget) return;
 
@@ -386,6 +391,7 @@ export const FriendRequestsModal: React.FC<FriendRequestsModalProps> = ({
       return;
     }
 
+    isSendingRef.current = true;
     setIsSending(true);
     setSendResult(null);
 
@@ -443,6 +449,7 @@ export const FriendRequestsModal: React.FC<FriendRequestsModalProps> = ({
         message: err.message || 'Network error',
       });
     } finally {
+      isSendingRef.current = false;
       setIsSending(false);
     }
   };

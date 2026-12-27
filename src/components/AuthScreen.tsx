@@ -107,6 +107,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
   const [usernameCheckStatus, setUsernameCheckStatus] = useState<'IDLE' | 'CHECKING' | 'AVAILABLE' | 'TAKEN'>('IDLE');
   const [usernameCheckMsg, setUsernameCheckMsg] = useState<string | null>(null);
   const usernameDebounceRef = useRef<NodeJS.Timeout | null>(null);
+  const resendInFlightRef = useRef(false);
 
 
   // 1-second debounce live server verification for username
@@ -828,10 +829,11 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
     }
     const cleanE = email.trim().toLowerCase();
     const curCd = Math.max(resendCooldown, getRegVerifyCd(cleanE));
-    if (curCd > 0 || loading) {
+    if (curCd > 0 || loading || resendInFlightRef.current) {
       if (curCd > 0) setResendCooldown(curCd);
       return;
     }
+    resendInFlightRef.current = true;
     setErrorMessage(null);
     setLoading(true);
 
@@ -869,6 +871,8 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
             ? 'الاتصال بالإنترنت ضعيف أو تعذر الوصول للسيرفر، يرجى المحاولة مجدداً'
             : 'Weak internet connection or unable to reach the server. Please try again.')
       );
+    } finally {
+      resendInFlightRef.current = false;
     }
   };
 

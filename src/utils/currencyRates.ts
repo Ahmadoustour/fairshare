@@ -302,10 +302,16 @@ export function getStaleRatesWarning(isArabic: boolean = false): string {
   return isArabic ? STALE_RATES_WARNING_AR : STALE_RATES_WARNING_EN;
 }
 
+let inFlightRatesPromise: Promise<{ success: boolean; date?: string; timestamp?: number }> | null = null;
+
 /**
  * Fetch latest free real exchange rates from open web endpoint (no auth/keys required)
  */
 export async function syncRealExchangeRates(forceRefresh: boolean = false): Promise<{ success: boolean; date?: string; timestamp?: number }> {
+  if (inFlightRatesPromise) {
+    return inFlightRatesPromise;
+  }
+  const promise = (async () => {
   const applyRates = (rawRates: Record<string, any>, updatedAt?: number, dateStr?: string) => {
     const newRates: Record<string, number> = { ...rawRates };
     if (!newRates.LBP || newRates.LBP < 15000) {
@@ -354,6 +360,15 @@ export async function syncRealExchangeRates(forceRefresh: boolean = false): Prom
     // Network error - use robust defaults
   }
   return { success: false };
+  })();
+  inFlightRatesPromise = promise;
+  try {
+    return await promise;
+  } finally {
+    if (inFlightRatesPromise === promise) {
+      inFlightRatesPromise = null;
+    }
+  }
 }
 
 /**

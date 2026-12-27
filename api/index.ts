@@ -5962,23 +5962,7 @@ async function consumeStepUpTokenAtomic(
   allowPrimaryUserId?: string
 ): Promise<{ ok: true } | { ok: false; status: number; code: string; error: string }> {
   const cleanToken = String(token || '').trim();
-  const cleanUid = String(expectedUserId || '').trim().toLowerCase();
-  const consumedQuotaKey = parseStepUpQuotaKey(cleanToken, true);
-  const tokenQuotaKey = parseStepUpQuotaKey(cleanToken, false);
-
-  const mayBeConsumed =
-    !bloomFilters.consumedStepUpTokens.isHydrated() ||
-    bloomFilters.consumedStepUpTokens.has(cleanToken);
-  const alreadyConsumedOnDisk = mayBeConsumed
-    ? Boolean(readSingleSplitJsonFile(QUOTAS_SPLIT_DIR, consumedQuotaKey))
-    : false;
-  let alreadyConsumedInCloud = false;
-  if (mayBeConsumed && !alreadyConsumedOnDisk && isCloudflareConfigured() && getCloudflareConfig().kvNamespaceId) {
-    const kvConsumed = await getCloudflareKV(`fairshare_q:${encodeURIComponent(consumedQuotaKey)}`).catch(() => null);
-    alreadyConsumedInCloud = Boolean(kvConsumed);
-  }
-  if (consumedStepUpTokens.has(cleanToken) || alreadyConsumedOnDisk || alreadyConsumedInCloud) {
-    bloomFilters.consumedStepUpTokens.add(cleanToken);
+  if (inFlightStepUpConsumeTokens.has(cleanToken)) {
     return {
       ok: false,
       status: 401,
@@ -5986,37 +5970,64 @@ async function consumeStepUpTokenAtomic(
       error: 'تم استخدام رمز التحقق مسبقاً',
     };
   }
+  inFlightStepUpConsumeTokens.add(cleanToken);
+  try {
+    return await withUserLocks([`stepup:${cleanToken}`], async () => {
+      const cleanUid = String(expectedUserId || '').trim().toLowerCase();
+      const consumedQuotaKey = parseStepUpQuotaKey(cleanToken, true);
+      const tokenQuotaKey = parseStepUpQuotaKey(cleanToken, false);
 
-  let entry = stepUpTokens.get(cleanToken) || readSingleSplitJsonFile<{ userId: string; action: string; expiresAt: number; isSubAccount?: boolean; actorUserId?: string }>(QUOTAS_SPLIT_DIR, tokenQuotaKey);
-  if (!entry && isCloudflareConfigured() && getCloudflareConfig().kvNamespaceId) {
-    entry = await getCloudflareKV(`fairshare_q:${encodeURIComponent(tokenQuotaKey)}`).catch(() => null);
-  }
-  if (!entry) {
-    return {
-      ok: false,
-      status: 401,
-      code: 'TOKEN_INVALID',
-      error: 'رمز التحقق غير صالح أو تم استخدامه مسبقاً',
-    };
-  }
+      const mayBeConsumed =
+        !bloomFilters.consumedStepUpTokens.isHydrated() ||
+        bloomFilters.consumedStepUpTokens.has(cleanToken);
+      const alreadyConsumedOnDisk = mayBeConsumed
+        ? Boolean(readSingleSplitJsonFile(QUOTAS_SPLIT_DIR, consumedQuotaKey))
+        : false;
+      let alreadyConsumedInCloud = false;
+      if (mayBeConsumed && !alreadyConsumedOnDisk && isCloudflareConfigured() && getCloudflareConfig().kvNamespaceId) {
+        const kvConsumed = await getCloudflareKV(`fairshare_q:${encodeURIComponent(consumedQuotaKey)}`).catch(() => null);
+        alreadyConsumedInCloud = Boolean(kvConsumed);
+      }
+      if (consumedStepUpTokens.has(cleanToken) || alreadyConsumedOnDisk || alreadyConsumedInCloud) {
+        bloomFilters.consumedStepUpTokens.add(cleanToken);
+        return {
+          ok: false,
+          status: 401,
+          code: 'TOKEN_CONSUMED',
+          error: 'تم استخدام رمز التحقق مسبقاً',
+        };
+      }
 
-  consumedStepUpTokens.add(cleanToken);
-  bloomFilters.consumedStepUpTokens.add(cleanToken);
-  stepUpTokens.delete(cleanToken);
-  writeSplitJsonFile(QUOTAS_SPLIT_DIR, consumedQuotaKey, { consumedAt: Date.now() });
-  deleteSplitJsonFile(QUOTAS_SPLIT_DIR, tokenQuotaKey);
-  if (isCloudflareConfigured() && getCloudflareConfig().kvNamespaceId) {
-    await putCloudflareKV(`fairshare_q:${encodeURIComponent(consumedQuotaKey)}`, { consumedAt: Date.now() }).catch(() => {});
-  }
+      let entry = stepUpTokens.get(cleanToken) || readSingleSplitJsonFile<{ userId: string; action: string; expiresAt: number; isSubAccount?: boolean; actorUserId?: string }>(QUOTAS_SPLIT_DIR, tokenQuotaKey);
+      if (!entry && isCloudflareConfigured() && getCloudflareConfig().kvNamespaceId) {
+        entry = await getCloudflareKV(`fairshare_q:${encodeURIComponent(tokenQuotaKey)}`).catch(() => null);
+      }
+      if (!entry) {
+        return {
+          ok: false,
+          status: 401,
+          code: 'TOKEN_INVALID',
+          error: 'رمز التحقق غير صالح أو تم استخدامه مسبقاً',
+        };
+      }
 
-  if (Date.now() > Number(entry.expiresAt || 0)) {
-    return {
-      ok: false,
-      status: 401,
-      code: 'TOKEN_EXPIRED',
-      error: 'انتهت صلاحية رمز التحقق، يرجى إعادة المحاولة',
-    };
-  }
+      markStepUpTokenConsumed(cleanToken);
+      bloomFilters.consumedStepUpTokens.add(cleanToken);
+      stepUpTokens.delete(cleanToken);
+      writeSplitJsonFile(QUOTAS_SPLIT_DIR, consumedQuotaKey, { consumedAt: Date.now() });
+      deleteSplitJsonFile(QUOTAS_SPLIT_DIR, tokenQuotaKey);
+      if (isCloudflareConfigured() && getCloudflareConfig().kvNamespaceId) {
+        await putCloudflareKV(`fairshare_q:${encodeURIComponent(consumedQuotaKey)}`, { consumedAt: Date.now() }).catch(() => {});
+      }
+
+      if (Date.now() > Number(entry.expiresAt || 0)) {
+        return {
+          ok: false,
+          status: 401,
+          code: 'TOKEN_EXPIRED',
+          error: 'انتهت صلاحية رمز التحقق، يرجى إعادة المحاولة',
+        };
+      }
 
   if (entry.isSubAccount && expectedAction && PRIMARY_ONLY_STEP_UP_ACTION_SET.has(expectedAction)) {
     return {
@@ -6052,7 +6063,11 @@ async function consumeStepUpTokenAtomic(
     };
   }
 
-  return { ok: true };
+      return { ok: true };
+    });
+  } finally {
+    inFlightStepUpConsumeTokens.delete(cleanToken);
+  }
 }
 
 function hasUserLockConfiguredServer(target: any): boolean {
@@ -9196,7 +9211,7 @@ function recordPersistedLedgerIdempotencyOp(
       ? entry.processedIdempotencyOps.filter((op) => op && op.key !== scopedKey)
       : [];
     existing.push({ key: scopedKey, status, body, at: nowAt });
-    entry.processedIdempotencyOps = existing.slice(-40);
+    entry.processedIdempotencyOps = existing.slice(-200);
   }
 }
 
@@ -11491,9 +11506,69 @@ const reminderCooldownMap = new Map<string, number>();
 // Step-up verification tokens for sensitive operations (5-minute validity)
 export const stepUpTokens = new Map<string, { userId: string; action: string; expiresAt: number; isSubAccount?: boolean; actorUserId?: string }>();
 export const consumedStepUpTokens = new Set<string>();
+const inFlightStepUpConsumeTokens = new Set<string>();
+const MAX_CONSUMED_STEP_UP_TOKENS = 5000;
+const IDEMPOTENCY_CACHE_TTL_MS = 24 * 60 * 60 * 1000;
+const MAX_IDEMPOTENCY_CACHE_SIZE = 5000;
+
+function markStepUpTokenConsumed(token: string): void {
+  if (!token) return;
+  if (consumedStepUpTokens.size >= MAX_CONSUMED_STEP_UP_TOKENS) {
+    const excess = consumedStepUpTokens.size - MAX_CONSUMED_STEP_UP_TOKENS + 1;
+    let removed = 0;
+    for (const k of consumedStepUpTokens) {
+      consumedStepUpTokens.delete(k);
+      if (++removed >= excess) break;
+    }
+  }
+  consumedStepUpTokens.add(token);
+}
 
 // Idempotency cache to prevent duplicate transactions on network drops & retries (24-hour cache)
 export const idempotencyCache = new Map<string, { status: number; body: any; createdAt: number }>();
+
+function pruneIdempotencyAndStepUpCaches(): void {
+  const now = Date.now();
+  for (const [k, v] of idempotencyCache.entries()) {
+    if (!v || now - Number(v.createdAt || 0) > IDEMPOTENCY_CACHE_TTL_MS) {
+      idempotencyCache.delete(k);
+    }
+  }
+  if (idempotencyCache.size > MAX_IDEMPOTENCY_CACHE_SIZE) {
+    const excess = idempotencyCache.size - MAX_IDEMPOTENCY_CACHE_SIZE;
+    let removed = 0;
+    for (const k of idempotencyCache.keys()) {
+      idempotencyCache.delete(k);
+      if (++removed >= excess) break;
+    }
+  }
+  for (const [tok, entry] of stepUpTokens.entries()) {
+    if (!entry || Number(entry.expiresAt || 0) <= now) {
+      stepUpTokens.delete(tok);
+    }
+  }
+  if (consumedStepUpTokens.size > MAX_CONSUMED_STEP_UP_TOKENS) {
+    const excess = consumedStepUpTokens.size - MAX_CONSUMED_STEP_UP_TOKENS;
+    let removed = 0;
+    for (const k of consumedStepUpTokens) {
+      consumedStepUpTokens.delete(k);
+      if (++removed >= excess) break;
+    }
+  }
+}
+
+function setIdempotencyCacheEntry(key: string, status: number, body: any): void {
+  if (!key) return;
+  if (idempotencyCache.size >= MAX_IDEMPOTENCY_CACHE_SIZE) {
+    pruneIdempotencyAndStepUpCaches();
+  }
+  idempotencyCache.set(key, { status, body, createdAt: Date.now() });
+}
+
+const cachePruneInterval = setInterval(pruneIdempotencyAndStepUpCaches, 10 * 60 * 1000);
+if (typeof (cachePruneInterval as any)?.unref === 'function') {
+  (cachePruneInterval as any).unref();
+}
 
 // Chunked batch sync store for chunked flushes (with Cloudflare KV/D1 persistence for multi-instance runtimes)
 export const batchSyncStore = new Map<string, { totalChunks: number; chunks: Map<number, any[]>; receivedAt: number; accountId?: string; userId?: string }>();
@@ -15567,7 +15642,12 @@ app.post(['/api/auth/confirm-verify-email-otp', '/auth/confirm-verify-email-otp'
       ]),
     ]));
     if (!(await checkSecurityVerifyThrottle(evOtpThrottleKeys, res, isArEvOtp))) return;
-    
+
+    const evLockKeys = Array.from(new Set([
+      evAuthIdKey ? `ev_otp:${evAuthIdKey}` : '',
+      evCanonicalEmail ? `ev_otp:${evCanonicalEmail}` : '',
+    ].filter(Boolean)));
+    return await withUserLocks(evLockKeys.length > 0 ? evLockKeys : ['ev_otp:unknown'], async () => {
     // 1. Look up by cleanUserId, userId, cleanEmail, or canonEmail in memory
     let pending: PendingEmailVerification | undefined =
       (cleanEmail && pendingEmailVerifications.get(cleanEmail)) ||
@@ -15869,6 +15949,7 @@ app.post(['/api/auth/confirm-verify-email-otp', '/auth/confirm-verify-email-otp'
       user: sanitizeSafeUser(updResult.user),
       message: 'تم تأكيد وتوثيق البريد الإلكتروني بنجاح ✓',
     });
+    });
   } catch (err: any) {
     return res.status(500).json({ success: false, error: getSafeServerErrorMessage(err, 'خطأ في تأكيد الرمز') });
   }
@@ -15904,6 +15985,8 @@ app.post(['/api/auth/register-verify', '/auth/register-verify', '/api/auth/verif
     ];
     if (!(await checkSecurityVerifyThrottle(regOtpThrottleKeys, res, isArRegVer))) return;
 
+    const regVerifyLockKeys = Array.from(new Set([`reg_pending:${cleanEmail}`, canonEmail ? `reg_pending:${canonEmail}` : ''].filter(Boolean)));
+    return await withUserLocks(regVerifyLockKeys, async () => {
     let pending = pendingRegistrations.get(cleanEmail) || (canonEmail ? pendingRegistrations.get(canonEmail) : undefined);
     if (!pending) {
       pending = await getStoredPendingRegistrationByEmail(cleanEmail);
@@ -16023,6 +16106,7 @@ app.post(['/api/auth/register-verify', '/auth/register-verify', '/api/auth/verif
       token: regToken,
       message: 'تم التحقق من البريد الإلكتروني وإنشاء الحساب بنجاح!',
     });
+    });
   } catch (err: any) {
     console.error('[Register Verify Error]', err);
     return res.status(500).json({
@@ -16068,8 +16152,21 @@ app.post(['/api/auth/register-resend-otp', '/auth/register-resend-otp', '/api/au
 
     const cleanEmail = asciiToLowerCase(String(email).trim());
     const canonEmail = canonicalizeEmail(cleanEmail);
+    const rawResendIdempKey = String(req.headers['x-idempotency-key'] || req.body?.idempotencyKey || '').trim().slice(0, 160);
+    const scopedResendIdempKey = rawResendIdempKey ? `reg_resend:${canonEmail || cleanEmail}:${rawResendIdempKey}` : '';
+    if (scopedResendIdempKey && idempotencyCache.has(scopedResendIdempKey)) {
+      const cached = idempotencyCache.get(scopedResendIdempKey)!;
+      return res.status(cached.status).json({ ...cached.body, isIdempotentReplay: true });
+    }
     const bypassCooldown = isAuthorizedTest && req.headers['x-bypass-cooldown'] === 'true';
     const now = Date.now();
+
+    const regPendingLockKeys = Array.from(new Set([`reg_pending:${cleanEmail}`, canonEmail ? `reg_pending:${canonEmail}` : ''].filter(Boolean)));
+    return await withUserLocks(regPendingLockKeys, async () => {
+    if (scopedResendIdempKey && idempotencyCache.has(scopedResendIdempKey)) {
+      const cached = idempotencyCache.get(scopedResendIdempKey)!;
+      return res.status(cached.status).json({ ...cached.body, isIdempotentReplay: true });
+    }
 
     let ipTimestamps: number[] | null = null;
     let resendIpKey = '';
@@ -16176,12 +16273,15 @@ app.post(['/api/auth/register-resend-otp', '/auth/register-resend-otp', '/api/au
       });
     }
 
-    return res.json({
+    const resendOkPayload = {
       success: true,
       emailSent: true,
       message: isAr
         ? 'تمت إعادة إرسال رمز التحقق (6 أرقام) إلى بريدك الإلكتروني بنجاح — صالح لمدة 15 دقيقة (تفقد الوارد وSpam)'
         : 'Verification code (6 digits) resent to your email successfully — valid for 15 minutes (check Inbox & Spam).',
+    };
+    if (scopedResendIdempKey) setIdempotencyCacheEntry(scopedResendIdempKey, 200, resendOkPayload);
+    return res.json(resendOkPayload);
     });
   } catch (err: any) {
     console.error('[Register Resend Error]', err);
@@ -16474,7 +16574,15 @@ app.post(['/api/auth/login', '/auth/login'], async (req, res) => {
             message: isAr ? 'يرجى إدخال رمز التحقق الثنائي (6 أرقام)' : 'Please enter the 2FA verification code (6 digits).',
           });
         }
-        const secCheck = await verifySecondFactorForUser(matchedUser, String(req.body?.backupCode || totpCode).trim(), false, true);
+        const secCheck = await withUserLocks([`2fa:${String(matchedUser.id || '').toLowerCase()}`], async () => {
+          const freshUser = await getUserRecord(matchedUser.id, { forceCloud: true });
+          const target = freshUser || matchedUser;
+          const res2fa = await verifySecondFactorForUser(target, String(req.body?.backupCode || totpCode).trim(), false, true);
+          if (freshUser && res2fa.usedBackupCode) {
+            matchedUser.twoFactorBackupCodes = freshUser.twoFactorBackupCodes;
+          }
+          return res2fa;
+        });
         const valid = secCheck.valid;
         if (!valid) {
           if (!bypassThreat) {
@@ -17312,6 +17420,11 @@ app.post(['/api/auth/reset-password-with-otp', '/auth/reset-password-with-otp'],
       return res.status(400).json({ success: false, error: passStrength.reason });
     }
 
+    const rstLockKeys = Array.from(new Set([
+      cleanRstUserId ? `rst_otp:${cleanRstUserId}` : '',
+      (canonRstEmail || cleanEmail) ? `rst_otp:${canonRstEmail || cleanEmail}` : '',
+    ].filter(Boolean)));
+    return await withUserLocks(rstLockKeys.length > 0 ? rstLockKeys : ['rst_otp:unknown'], async () => {
     let pending = (cleanRstUserId ? pendingPasswordResets.get(cleanRstUserId) : undefined) ||
                   (userId ? pendingPasswordResets.get(userId) : undefined) ||
                   (cleanEmail ? pendingPasswordResets.get(cleanEmail) : undefined) ||
@@ -17691,6 +17804,7 @@ app.post(['/api/auth/reset-password-with-otp', '/auth/reset-password-with-otp'],
       coolDownHours: 24,
       freezeDurationDays: 1,
       message: 'تم تغيير كلمة المرور بنجاح ✓',
+    });
     });
   } catch (err: any) {
     return res.status(500).json({ success: false, error: getSafeServerErrorMessage(err, 'خطأ في السيرفر') });
@@ -18090,6 +18204,7 @@ app.post(['/api/auth/verify-email-change', '/auth/verify-email-change'], async (
     const currentEmail = asciiToLowerCase(String(req.body.currentEmail || req.body.email || req.body.oldEmail || '').trim());
     const currentUsername = asciiToLowerCase(String(req.body.username || '').trim()).replace(/^@+/, '');
 
+    return await withUserLocks([`email_chg:${earlyThrottleUid}`], async () => {
     let pending = cleanUserId ? pendingEmailChanges.get(cleanUserId) : undefined;
     if (!pending && currentEmail) {
       pending = pendingEmailChanges.get(currentEmail);
@@ -18319,6 +18434,7 @@ app.post(['/api/auth/verify-email-change', '/auth/verify-email-change'], async (
         : (!pending.isUnverifiedAccount
             ? 'Email changed successfully ✓'
             : 'Email changed and verified successfully ✓'),
+    });
     });
   } catch (err: any) {
     return res.status(500).json({ success: false, error: getSafeServerErrorMessage(err, 'خطأ في السيرفر') });
@@ -21846,7 +21962,18 @@ app.post(['/api/sync/wallet-cash', '/sync/wallet-cash', '/api/ledger/sync-wallet
       });
     }
 
+    const rawWalletIdempKey = String(req.headers['x-idempotency-key'] || req.body?.idempotencyKey || '').trim().slice(0, 160);
+    const scopedWalletIdempKey = rawWalletIdempKey ? `wallet_cash:${String(userId).toLowerCase()}:${rawWalletIdempKey}` : '';
+    if (scopedWalletIdempKey && idempotencyCache.has(scopedWalletIdempKey)) {
+      const cached = idempotencyCache.get(scopedWalletIdempKey)!;
+      return res.status(cached.status).json({ ...cached.body, isIdempotentReplay: true });
+    }
+
     return await withUserLocks([String(userId), String(req.body?.username || ''), String(req.body?.accountId || '')].filter(Boolean), async () => {
+      if (scopedWalletIdempKey && idempotencyCache.has(scopedWalletIdempKey)) {
+        const cached = idempotencyCache.get(scopedWalletIdempKey)!;
+        return res.status(cached.status).json({ ...cached.body, isIdempotentReplay: true });
+      }
       const targetMode = req.body?.mode || 'ONLINE';
       const user = await getUserRecord(String(userId), { forceCloud: true });
       const cleanWalletAccId = String(req.body?.accountId || '').trim();
@@ -21934,6 +22061,24 @@ app.post(['/api/sync/wallet-cash', '/sync/wallet-cash', '/api/ledger/sync-wallet
         ? canonWalletSync.cashVersion + 1
         : canonWalletSync.cashVersion;
 
+      const expectedWalletVerRaw = req.body?.expectedWalletCashVersion;
+      if (expectedWalletVerRaw !== undefined && expectedWalletVerRaw !== null) {
+        const expectedWalletVer = Number(expectedWalletVerRaw);
+        if (Number.isFinite(expectedWalletVer) && expectedWalletVer >= 0 && canonWalletSync.cashVersion > expectedWalletVer) {
+          return res.status(409).json({
+            success: false,
+            conflict: true,
+            staleWalletVersion: true,
+            walletCash: nextServerCash,
+            ...(nextWalletCashAt > 0 ? { walletCashUpdatedAt: nextWalletCashAt } : {}),
+            ...(nextWalletCashVer > 0 ? { walletCashVersion: nextWalletCashVer } : {}),
+            error: isArWallet
+              ? 'تم تحديث رصيد المحفظة من عملية أحدث، يرجى تحديث الصفحة.'
+              : 'Wallet balance was updated by a newer operation; please refresh.',
+          });
+        }
+      }
+
       if (walletCash !== undefined && Math.abs(walletCash - nextServerCash) > 0.01) {
         return res.status(403).json({
           success: false,
@@ -22001,13 +22146,15 @@ app.post(['/api/sync/wallet-cash', '/sync/wallet-cash', '/api/ledger/sync-wallet
         await saveUserRecord(user, { strict: true });
       }
 
-      return res.json({
+      const walletSyncPayload = {
         success: true,
         walletCash: nextServerCash,
         ...(nextWalletCashAt > 0 ? { walletCashUpdatedAt: nextWalletCashAt } : {}),
         ...(nextWalletCashVer > 0 ? { walletCashVersion: nextWalletCashVer } : {}),
         walletCurrency: targetWalletCurr,
-      });
+      };
+      if (scopedWalletIdempKey) setIdempotencyCacheEntry(scopedWalletIdempKey, 200, walletSyncPayload);
+      return res.json(walletSyncPayload);
     });
   } catch (err: any) {
     const status = err?.statusCode || 500;
@@ -23316,8 +23463,19 @@ app.post(['/api/sync/accounts', '/sync/accounts'], async (req, res) => {
       }
     }
 
+    const rawAccIdempKey = String(req.headers['x-idempotency-key'] || req.body?.idempotencyKey || '').trim().slice(0, 160);
+    const scopedAccIdempKey = rawAccIdempKey ? `sync_accounts:${String(userId).toLowerCase()}:${rawAccIdempKey}` : '';
+    if (scopedAccIdempKey && idempotencyCache.has(scopedAccIdempKey)) {
+      const cached = idempotencyCache.get(scopedAccIdempKey)!;
+      return res.status(cached.status).json({ ...cached.body, isIdempotentReplay: true });
+    }
+
     const accountLockKeys = [String(userId), ...accounts.map((a: any) => String(a?.id || '')).filter(Boolean)];
     return await withUserLocks(accountLockKeys, async () => {
+    if (scopedAccIdempKey && idempotencyCache.has(scopedAccIdempKey)) {
+      const cached = idempotencyCache.get(scopedAccIdempKey)!;
+      return res.status(cached.status).json({ ...cached.body, isIdempotentReplay: true });
+    }
     const accountHydrateKeys = Array.from(
       new Set([
         String(userId),
@@ -23643,7 +23801,9 @@ app.post(['/api/sync/accounts', '/sync/accounts'], async (req, res) => {
     };
     await saveLedgerKeys({ [accountsKey]: accountsEntry });
 
-    return res.json({ success: true, accounts: sanitizedAccounts, message: 'تم حفظ ومزامنة الحسابات مع السيرفر بنجاح ✓' });
+    const syncAccountsPayload = { success: true, accounts: sanitizedAccounts, message: 'تم حفظ ومزامنة الحسابات مع السيرفر بنجاح ✓' };
+    if (scopedAccIdempKey) setIdempotencyCacheEntry(scopedAccIdempKey, 200, syncAccountsPayload);
+    return res.json(syncAccountsPayload);
     });
   } catch (err: any) {
     return res.status(500).json({ success: false, error: getSafeServerErrorMessage(err, 'خطأ في حفظ الحسابات') });
@@ -23995,10 +24155,22 @@ app.post(['/api/friends/send-request', '/friends/send-request', '/api/friends/re
     }
     if (!enforceSensitiveActionFreeze(req, res, auth.authUser, isAr)) return;
 
+    const rawFreqIdempKey = String(req.headers['x-idempotency-key'] || req.body?.idempotencyKey || '').trim().slice(0, 128);
+    const scopedFreqIdempKey = rawFreqIdempKey
+      ? `${String(auth.authUser.id || cleanSender).toLowerCase()}:freq_send:${rawFreqIdempKey}`
+      : '';
+    if (scopedFreqIdempKey && idempotencyCache.has(scopedFreqIdempKey)) {
+      const cachedFreq = idempotencyCache.get(scopedFreqIdempKey)!;
+      return res.status(cachedFreq.status).json({ ...cachedFreq.body, isIdempotentReplay: true });
+    }
     const freqCloudLockHandle: CloudflareTxLockHandle = { lockKeys: [] };
     let freqCloudLockAcquired = false;
     try {
     return await withExpandedUserLocks([String(senderUserId || ''), cleanSender, cleanTarget].filter(Boolean), async () => {
+    if (scopedFreqIdempKey && idempotencyCache.has(scopedFreqIdempKey)) {
+      const cachedFreq = idempotencyCache.get(scopedFreqIdempKey)!;
+      return res.status(cachedFreq.status).json({ ...cachedFreq.body, isIdempotentReplay: true });
+    }
     if (!freqCloudLockAcquired) {
       const freqPairKey = [cleanSender, cleanTarget].filter(Boolean).sort().join('::');
       if (freqPairKey) {
@@ -24153,11 +24325,13 @@ app.post(['/api/friends/send-request', '/friends/send-request', '/api/friends/re
       };
       await saveFriendRequestRecords([phantomRequest]);
       await saveFriendQuotas([quotaKey]);
-      return res.json({
+      const phantomPayload = {
         success: true,
         message: isAr ? 'تم إرسال طلب الصداقة بنجاح' : 'Friend request sent successfully',
         request: toPublicFriendRequest(phantomRequest),
-      });
+      };
+      if (scopedFreqIdempKey) setIdempotencyCacheEntry(scopedFreqIdempKey, 200, phantomPayload);
+      return res.json(phantomPayload);
     }
 
     // Check if already friends (and auto-heal stale ACCEPTED records left over after unfriend)
@@ -24403,7 +24577,7 @@ app.post(['/api/friends/send-request', '/friends/send-request', '/api/friends/re
           contactName: `@${cleanSender}`,
         },
       });
-      return res.json({
+      const autoAcceptPayload = {
         success: true,
         autoAccepted: true,
         message: isAr
@@ -24411,7 +24585,9 @@ app.post(['/api/friends/send-request', '/friends/send-request', '/api/friends/re
           : `Mutual friend request with @${cleanTarget} accepted!`,
         request: reversePending,
         ...(senderAutoFriendContact ? { friendContact: senderAutoFriendContact } : {}),
-      });
+      };
+      if (scopedFreqIdempKey) setIdempotencyCacheEntry(scopedFreqIdempKey, 200, autoAcceptPayload);
+      return res.json(autoAcceptPayload);
     }
 
     // Create fresh friend request with strict 48h TTL
@@ -24449,11 +24625,13 @@ app.post(['/api/friends/send-request', '/friends/send-request', '/api/friends/re
       },
     });
 
-    return res.json({
+    const sentFreqPayload = {
       success: true,
       message: isAr ? 'تم إرسال طلب الصداقة بنجاح' : 'Friend request sent successfully',
       request: toPublicFriendRequest(newRequest),
-    });
+    };
+    if (scopedFreqIdempKey) setIdempotencyCacheEntry(scopedFreqIdempKey, 200, sentFreqPayload);
+    return res.json(sentFreqPayload);
     });
     } finally {
       await releaseCloudflareTxLocks(freqCloudLockHandle);
@@ -24680,10 +24858,22 @@ app.post(['/api/friends/respond', '/friends/respond'], async (req, res) => {
       ].filter(Boolean))
     );
 
+    const rawFrespIdempKey = String(req.headers['x-idempotency-key'] || req.body?.idempotencyKey || '').trim().slice(0, 128);
+    const scopedFrespIdempKey = rawFrespIdempKey
+      ? `${String(auth.authUser.id || cleanUser).toLowerCase()}:freq_resp:${String(requestId).trim()}:${rawFrespIdempKey}`
+      : '';
+    if (scopedFrespIdempKey && idempotencyCache.has(scopedFrespIdempKey)) {
+      const cachedFresp = idempotencyCache.get(scopedFrespIdempKey)!;
+      return res.status(cachedFresp.status).json({ ...cachedFresp.body, isIdempotentReplay: true });
+    }
     const fRespCloudHandle: CloudflareTxLockHandle = { lockKeys: [] };
     let fRespCloudAcquired = false;
     try {
     return await withExpandedUserLocks(pairLockKeys, async () => {
+    if (scopedFrespIdempKey && idempotencyCache.has(scopedFrespIdempKey)) {
+      const cachedFresp = idempotencyCache.get(scopedFrespIdempKey)!;
+      return res.status(cachedFresp.status).json({ ...cachedFresp.body, isIdempotentReplay: true });
+    }
     if (!fRespCloudAcquired) {
       if (!(await acquireCloudflareTxLocks([`fresp_${String(requestId).trim()}`], { action: 'FRIEND_RESPOND' }, fRespCloudHandle))) {
         return res.status(409).json({
@@ -24901,7 +25091,7 @@ app.post(['/api/friends/respond', '/friends/respond'], async (req, res) => {
         });
         friendAccNotifSent = true;
 
-        return res.json({
+        const frespAcceptOkPayload = {
           success: true,
           action: 'ACCEPTED',
           message: isAr ? 'تم قبول طلب الصداقة بنجاح' : 'Friend request accepted successfully',
@@ -24920,7 +25110,9 @@ app.post(['/api/friends/respond', '/friends/respond'], async (req, res) => {
             userId: reqItem.senderId,
             username: reqItem.senderUsername,
           },
-        });
+        };
+        if (scopedFrespIdempKey) setIdempotencyCacheEntry(scopedFrespIdempKey, 200, frespAcceptOkPayload);
+        return res.json(frespAcceptOkPayload);
       } catch {
         if (!friendAccNotifSent) {
           try {
@@ -24936,7 +25128,7 @@ app.post(['/api/friends/respond', '/friends/respond'], async (req, res) => {
             });
           } catch {}
         }
-        return res.json({
+        const frespAcceptPayload = {
           success: true,
           action: 'ACCEPTED',
           message: isAr ? 'تم قبول طلب الصداقة بنجاح' : 'Friend request accepted successfully',
@@ -24955,7 +25147,9 @@ app.post(['/api/friends/respond', '/friends/respond'], async (req, res) => {
             userId: reqItem.senderId,
             username: reqItem.senderUsername,
           },
-        });
+        };
+        if (scopedFrespIdempKey) setIdempotencyCacheEntry(scopedFrespIdempKey, 200, frespAcceptPayload);
+        return res.json(frespAcceptPayload);
       }
     } else {
       // Reject: retain REJECTED tombstone until 48h expiry so multi-instance/KV merges never resurrect dismissed requests
@@ -24963,11 +25157,13 @@ app.post(['/api/friends/respond', '/friends/respond'], async (req, res) => {
       reqItem.expiresAt = new Date(Date.now() + 48 * 60 * 60 * 1000).toISOString();
       await saveFriendRequestRecords([reqItem]);
 
-      return res.json({
+      const frespRejectPayload = {
         success: true,
         action: 'REJECTED',
         message: isAr ? 'تم تجاهل طلب الصداقة' : 'Friend request dismissed',
-      });
+      };
+      if (scopedFrespIdempKey) setIdempotencyCacheEntry(scopedFrespIdempKey, 200, frespRejectPayload);
+      return res.json(frespRejectPayload);
     }
     });
     } finally {
@@ -25006,6 +25202,15 @@ app.post(['/api/friends/remove', '/friends/remove', '/api/friends/unfriend', '/f
     }
     if (!enforceSensitiveActionFreeze(req, res, auth.authUser, isAr)) return;
     if (!(await requireStepUpIfConfigured(req, res, auth.authUser, 'UNFRIEND'))) return;
+
+    const rawUnfriendIdempKey = String(req.headers['x-idempotency-key'] || req.body?.idempotencyKey || '').trim().slice(0, 160);
+    const scopedUnfriendIdempKey = rawUnfriendIdempKey
+      ? `friends_remove:${cleanActorId || cleanActorUser}:${cleanPeerId || cleanPeerUser}:${rawUnfriendIdempKey}`
+      : '';
+    if (scopedUnfriendIdempKey && idempotencyCache.has(scopedUnfriendIdempKey)) {
+      const cached = idempotencyCache.get(scopedUnfriendIdempKey)!;
+      return res.status(cached.status).json({ ...cached.body, isIdempotentReplay: true });
+    }
 
     await getUsersByKeys([cleanActorId, cleanActorUser, cleanPeerId, cleanPeerUser].filter(Boolean));
     const users = getUsers();
@@ -25053,6 +25258,10 @@ app.post(['/api/friends/remove', '/friends/remove', '/api/friends/unfriend', '/f
     ]);
     let unfriendCloudAcquired = false;
     return await withExpandedUserLocks(unfriendLockKeys, async () => {
+    if (scopedUnfriendIdempKey && idempotencyCache.has(scopedUnfriendIdempKey)) {
+      const cached = idempotencyCache.get(scopedUnfriendIdempKey)!;
+      return res.status(cached.status).json({ ...cached.body, isIdempotentReplay: true });
+    }
     if (pairLockKey && !unfriendCloudAcquired) {
       if (!(await acquireCloudflareTxLocks([`unfriend_${pairLockKey}`], { action: 'UNFRIEND' }, unfriendCloudHandle))) {
         return res.status(409).json({
@@ -25217,14 +25426,16 @@ app.post(['/api/friends/remove', '/friends/remove', '/api/friends/unfriend', '/f
     processUserSideUnfriend(infoB.ledgerKeys, infoB.ownerIds, infoA.ownerUsernames, infoA.ownerIds, effActorUser, actorUser?.id);
     await saveLedgerKeys(dirtyUnfriendLedgers);
 
-    return res.json({
+    const unfriendPayload = {
       success: true,
       removed: true,
       unfriendedUsername: effPeerUser,
       message: isAr
         ? `تم حذف @${effPeerUser} من قائمة الأصدقاء لدى الطرفين مع حفظ سجل المعاملات الموثق بشكل دائم`
         : `Removed @${effPeerUser} from friends list for both parties while permanently preserving the verified transaction record`,
-    });
+    };
+    if (scopedUnfriendIdempKey) setIdempotencyCacheEntry(scopedUnfriendIdempKey, 200, unfriendPayload);
+    return res.json(unfriendPayload);
     });
   } catch (err: any) {
     return res.status(500).json({ success: false, error: getSafeServerErrorMessage(err, 'خطأ في حذف الصديق') });
@@ -31391,6 +31602,14 @@ app.post('/api/transactions/create-direct', async (req, res) => {
     if (isDisallowedClientDirectTxId(transaction)) {
       return res.status(400).json({ success: false, invalidTransactionId: true, error: isArCreate ? 'معرف المعاملة غير صالح' : 'Invalid transaction ID' });
     }
+    const rawCreateDirectIdempKey = String(req.headers['x-idempotency-key'] || req.body?.idempotencyKey || '').trim().slice(0, 160);
+    const scopedCreateDirectIdempKey = rawCreateDirectIdempKey
+      ? `create_direct:${String(auth.authUser.id || cleanUid || cleanUsername).toLowerCase()}:${rawCreateDirectIdempKey}`
+      : '';
+    if (scopedCreateDirectIdempKey && idempotencyCache.has(scopedCreateDirectIdempKey)) {
+      const cached = idempotencyCache.get(scopedCreateDirectIdempKey)!;
+      return res.status(cached.status).json({ ...cached.body, isIdempotentReplay: true });
+    }
 
     const isRequestCfPayload = Boolean(transaction.isRequestCashflow);
     const hasPeerTargetPayload = Boolean(transaction.targetUsername && String(transaction.targetUsername).trim());
@@ -31526,6 +31745,17 @@ app.post('/api/transactions/create-direct', async (req, res) => {
         [effectiveUserId, cleanUid, effectiveUsername, cleanAccId].filter(Boolean),
         { forceRefresh: true, requireCloud: true }
       );
+      if (scopedCreateDirectIdempKey) {
+        if (idempotencyCache.has(scopedCreateDirectIdempKey)) {
+          const cached = idempotencyCache.get(scopedCreateDirectIdempKey)!;
+          return res.status(cached.status).json({ ...cached.body, isIdempotentReplay: true });
+        }
+        const persistedDirectOp = findPersistedLedgerIdempotencyOp(ledgers, scopedCreateDirectIdempKey);
+        if (persistedDirectOp) {
+          setIdempotencyCacheEntry(scopedCreateDirectIdempKey, persistedDirectOp.status, persistedDirectOp.body);
+          return res.status(persistedDirectOp.status).json({ ...persistedDirectOp.body, isIdempotentReplay: true });
+        }
+      }
       const beforeSnap = snapshotLedgerEntries(ledgers);
 
       const callerIsSub = isUserRecordSubAccountServer(callerUser) || (isSubAccCreateTarget && Boolean(callerUser && String(callerUser.id || '').toLowerCase() === cleanAccId.toLowerCase()));
@@ -31851,16 +32081,29 @@ app.post('/api/transactions/create-direct', async (req, res) => {
         await saveUserRecord(callerUser);
       }
 
-      await saveChangedLedgerKeys(ledgers, beforeSnap);
-
-      return res.json({
+      const createDirectPayload = {
         success: true,
         transaction: sanitizedPayload,
         walletCash: nextCash,
         serverWalletApplied: true,
         serverWalletDelta: sanitizedPayload.serverWalletDelta,
         serverWalletCurrency: walletCurr,
-      });
+      };
+      if (scopedCreateDirectIdempKey) {
+        recordPersistedLedgerIdempotencyOp(
+          ledgers,
+          scopedCreateDirectIdempKey,
+          200,
+          createDirectPayload,
+          undefined,
+          new Set([String(effectiveUserId).toLowerCase(), effectiveUsername].filter(Boolean))
+        );
+        setIdempotencyCacheEntry(scopedCreateDirectIdempKey, 200, createDirectPayload);
+      }
+
+      await saveChangedLedgerKeys(ledgers, beforeSnap);
+
+      return res.json(createDirectPayload);
     });
     } finally {
       await releaseCloudflareTxLocks(createDirectCloudHandle);
@@ -41881,6 +42124,8 @@ app.post('/api/auth/2fa/setup', async (req, res) => {
     }
     if (!enforceSensitiveActionFreeze(req, res, auth.authUser, isAr)) return;
     if (!(await requireStepUpFor2FA(req, res, auth.authUser, cleanId))) return;
+    const tfaSetupLockKeys = Array.from(new Set([cleanId ? `2fa:${cleanId}` : '', auth.authUser?.id ? `2fa:${String(auth.authUser.id).toLowerCase()}` : ''].filter(Boolean)));
+    return await withUserLocks(tfaSetupLockKeys, async () => {
     if (cleanId) await getUserRecord(cleanId, { forceCloud: true });
     const users = getUsers();
     const user = users.find((u) => (cleanId && u.id && u.id.toLowerCase() === cleanId) || (cleanId && u.username && u.username.toLowerCase() === cleanId) || (cleanId && u.email && areEmailsEqual(u.email, cleanId)));
@@ -41924,6 +42169,7 @@ app.post('/api/auth/2fa/setup', async (req, res) => {
       twoFactorEnabled: Boolean(user.twoFactorEnabled),
       message: isAr ? 'تم إنشاء مفتاح التحقق الثنائي الفريد بنجاح' : '2FA secret generated successfully',
     });
+    });
   } catch (err: any) {
     return res.status(500).json({ success: false, error: getSafeServerErrorMessage(err, 'Server error') });
   }
@@ -41961,6 +42207,8 @@ app.post(['/api/auth/2fa/enable', '/api/auth/2fa/verify'], async (req, res) => {
     if (!enforceSensitiveActionFreeze(req, res, auth.authUser, isAr)) return;
     if (!(await requireStepUpFor2FA(req, res, auth.authUser, cleanId))) return;
 
+    const tfaEnableLockKeys = Array.from(new Set([cleanId ? `2fa:${cleanId}` : '', auth.authUser?.id ? `2fa:${String(auth.authUser.id).toLowerCase()}` : ''].filter(Boolean)));
+    return await withUserLocks(tfaEnableLockKeys, async () => {
     if (cleanId) await getUserRecord(cleanId, { forceCloud: true });
     const users = getUsers();
     const user = users.find((u) => cleanId && u.id && u.id.toLowerCase() === cleanId);
@@ -42017,6 +42265,7 @@ app.post(['/api/auth/2fa/enable', '/api/auth/2fa/verify'], async (req, res) => {
       backupCodes: plainCodes,
       message: isAr ? 'تم تفعيل المصادقة الثنائية (2FA) بنجاح ✓ احفظ رموز الاسترداد في مكان آمن' : 'Two-factor authentication (2FA) enabled successfully ✓ Save your recovery codes in a safe place.',
     });
+    });
   } catch (err: any) {
     return res.status(500).json({ success: false, error: getSafeServerErrorMessage(err, 'Server error') });
   }
@@ -42052,6 +42301,8 @@ app.post('/api/auth/2fa/disable', async (req, res) => {
     if (!enforceSensitiveActionFreeze(req, res, auth.authUser, isAr)) return;
     if (!(await requireStepUpFor2FA(req, res, auth.authUser, cleanId))) return;
 
+    const tfaDisableLockKeys = Array.from(new Set([cleanId ? `2fa:${cleanId}` : '', auth.authUser?.id ? `2fa:${String(auth.authUser.id).toLowerCase()}` : ''].filter(Boolean)));
+    return await withUserLocks(tfaDisableLockKeys, async () => {
     if (cleanId) await getUserRecord(cleanId, { forceCloud: true });
     const users = getUsers();
     const user = users.find((u) => cleanId && u.id && u.id.toLowerCase() === cleanId);
@@ -42099,6 +42350,7 @@ app.post('/api/auth/2fa/disable', async (req, res) => {
       twoFactorEnabled: false,
       message: isAr ? 'تم تعطيل المصادقة الثنائية بنجاح' : 'Two-factor authentication disabled successfully',
     });
+    });
   } catch (err: any) {
     return res.status(500).json({ success: false, error: getSafeServerErrorMessage(err, 'Server error') });
   }
@@ -42129,6 +42381,8 @@ app.post('/api/auth/2fa/backup-codes/regenerate', async (req, res) => {
     }
     if (!enforceSensitiveActionFreeze(req, res, auth.authUser, isAr)) return;
     if (!(await requireStepUpFor2FA(req, res, auth.authUser, cleanId))) return;
+    const tfaRegenLockKeys = Array.from(new Set([cleanId ? `2fa:${cleanId}` : '', auth.authUser?.id ? `2fa:${String(auth.authUser.id).toLowerCase()}` : ''].filter(Boolean)));
+    return await withUserLocks(tfaRegenLockKeys, async () => {
     if (cleanId) await getUserRecord(cleanId, { forceCloud: true });
     const user = getUsers().find((u) => cleanId && u.id && u.id.toLowerCase() === cleanId);
     if (!user) return res.status(404).json({ success: false, error: isAr ? 'الحساب غير موجود' : 'Account not found' });
@@ -42162,6 +42416,7 @@ app.post('/api/auth/2fa/backup-codes/regenerate', async (req, res) => {
       success: true,
       backupCodes: plainCodes,
       message: isAr ? 'تم توليد رموز استرداد جديدة وإلغاء الرموز القديمة ✓' : 'New recovery codes generated and old codes invalidated ✓',
+    });
     });
   } catch (err: any) {
     return res.status(500).json({ success: false, error: getSafeServerErrorMessage(err, 'Server error') });

@@ -1221,6 +1221,7 @@ export default function App() {
 
     const syncFriends = async () => {
       if (isSyncingFriends || apiService.isAuthTransitionInFlight()) return;
+      if (typeof document !== 'undefined' && document.hidden) return;
       const syncUid = authUser.id;
       const syncAccId = activeAccount.id;
       const syncEpoch = activeAccountEpochRef.current;
@@ -1486,7 +1487,16 @@ export default function App() {
 
     syncFriends();
     const friendInterval = setInterval(syncFriends, 3000);
-    return () => clearInterval(friendInterval);
+    const handleFriendVisibility = () => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
+        syncFriends();
+      }
+    };
+    document.addEventListener('visibilitychange', handleFriendVisibility);
+    return () => {
+      clearInterval(friendInterval);
+      document.removeEventListener('visibilitychange', handleFriendVisibility);
+    };
   }, [activeAccount.mode, authUser?.username, authUser?.id, isFriendRequestsOpen, isArabic, activeAccount.id]);
 
   const archivedContacts = useMemo(
@@ -3711,6 +3721,7 @@ export default function App() {
       const pollAccId = activeAccount.id;
       const sessionUid = apiService.getCurrentSession()?.user?.id;
       if (
+        (typeof document !== 'undefined' && document.hidden) ||
         !initialRestoreCompletedRef.current ||
         !isNetworkOnline ||
         isSyncing ||
@@ -4766,15 +4777,23 @@ export default function App() {
     document.addEventListener('visibilitychange', handleVisibility);
 
     let channel: BroadcastChannel | null = null;
+    let broadcastDebounceTimer: ReturnType<typeof setTimeout> | null = null;
     try {
       if (typeof BroadcastChannel !== 'undefined') {
         channel = new BroadcastChannel('fairshare_realtime_sync');
-        channel.onmessage = () => { pollLedger(); };
+        channel.onmessage = () => {
+          if (broadcastDebounceTimer) clearTimeout(broadcastDebounceTimer);
+          broadcastDebounceTimer = setTimeout(() => {
+            broadcastDebounceTimer = null;
+            pollLedger();
+          }, 300);
+        };
       }
     } catch {}
 
     return () => {
       clearInterval(interval);
+      if (broadcastDebounceTimer) clearTimeout(broadcastDebounceTimer);
       window.removeEventListener('focus', handleFocus);
       document.removeEventListener('visibilitychange', handleVisibility);
       if (channel) channel.close();
