@@ -2103,6 +2103,18 @@ export const apiService = {
         }
       }
       if (serverRes && serverRes.success) {
+        if (typeof serverRes.token === 'string' && serverRes.token.trim()) {
+          const cleanTok = serverRes.token.trim();
+          const curUid = String(this.getCurrentSession()?.user?.id || '').trim().toLowerCase();
+          const paramUid = String(params.userId || '').trim().toLowerCase();
+          if (curUid && (!paramUid || paramUid === curUid)) {
+            setInMemoryTokenForUser(curUid, cleanTok);
+          } else if (paramUid) {
+            inMemoryTokensByUserId.set(paramUid, cleanTok);
+          } else {
+            setInMemoryTokenForUser(undefined, cleanTok);
+          }
+        }
         return {
           ...serverRes,
           success: true,
@@ -2220,6 +2232,16 @@ export const apiService = {
       const data = isNonJson ? null : parsedData;
 
       if (data && data.success) {
+        if (typeof data.token === 'string' && data.token.trim()) {
+          const cleanTok = data.token.trim();
+          const curUid = String(this.getCurrentSession()?.user?.id || '').trim().toLowerCase();
+          const paramUid = String(params.userId || '').trim().toLowerCase();
+          if (curUid && (!paramUid || paramUid === curUid)) {
+            setInMemoryTokenForUser(curUid, cleanTok);
+          } else if (paramUid) {
+            inMemoryTokensByUserId.set(paramUid, cleanTok);
+          }
+        }
         return {
           ...data,
           success: true,

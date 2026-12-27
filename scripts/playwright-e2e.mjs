@@ -28208,7 +28208,17 @@ async function __pw_auditGaps() {
       await accountsSubTab9c.click();
       const delIconBtn = page.locator('button[title="حذف الحساب"], button[title="Delete Account"]').first();
       await delIconBtn.waitFor({ state: 'visible', timeout: 8000 });
+      const delPreflightRespP = page.waitForResponse(
+        (r) => r.url().includes('/api/auth/delete-account/preflight') && r.request().method() === 'POST',
+        { timeout: 10000 }
+      );
       await delIconBtn.click();
+      const delPreflightResp = await delPreflightRespP;
+      const delPreflightJson = await delPreflightResp.json().catch(() => null);
+      assert(
+        delPreflightResp.status() === 200 && delPreflightJson?.canDelete === true && delPreflightJson?.twoFactorEnabled === true,
+        `Delete-account preflight returned canDelete & twoFactorEnabled (${delPreflightResp.status()} ${JSON.stringify(delPreflightJson)})`
+      );
       const delTotpInput = page.locator('input[placeholder*="رمز التحقق الثنائي"], input[placeholder*="6-digit 2FA" i]').first();
       await delTotpInput.waitFor({ state: 'visible', timeout: 10000 });
       assert(await delTotpInput.isVisible(), 'Delete Account modal shows 6-digit TOTP field when 2FA enabled');
