@@ -28555,7 +28555,8 @@ async function __pw_auditGaps() {
       await tenCtx.close();
 
       // 11f. Unverified email UI warning banner & online action gate
-      const unvCtx = await createAuthContext(browser, authUser);
+      const unvSession = { ...authUser, user: { ...authUser.user, emailVerified: false } };
+      const unvCtx = await createAuthContext(browser, unvSession);
       const unvPage = await unvCtx.newPage();
       await unvPage.route('**/api/auth/me**', async (route) => {
         const orig = await route.fetch();
