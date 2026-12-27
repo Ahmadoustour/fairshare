@@ -27294,6 +27294,9 @@ async function __pw_auditGaps() {
     console.log(boldGreenText('\n▶ [1/8] AuthScreen Validation, Forgot Password, 2FA Login & AR/EN Persistence'));
     {
       const ctx = await browser.newContext({ viewport: { width: 1280, height: 900 }, locale: 'ar-SA', userAgent: DESKTOP_CHROME_UA });
+      await ctx.addInitScript(() => {
+        try { Object.defineProperty(navigator, 'webdriver', { get: () => false }); } catch {}
+      });
       await setupApiRoute(ctx);
       const page = await ctx.newPage();
       await page.goto(BASE_URL, { waitUntil: 'networkidle' });
@@ -27420,6 +27423,9 @@ async function __pw_auditGaps() {
       assert(enable.status === 200, 'Enabled 2FA for AuthScreen TOTP login test');
 
       const ctx = await browser.newContext({ viewport: { width: 1280, height: 900 }, locale: 'ar-SA', userAgent: DESKTOP_CHROME_UA });
+      await ctx.addInitScript(() => {
+        try { Object.defineProperty(navigator, 'webdriver', { get: () => false }); } catch {}
+      });
       await setupApiRoute(ctx);
       const page = await ctx.newPage();
       await page.goto(BASE_URL, { waitUntil: 'networkidle' });
