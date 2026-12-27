@@ -27522,32 +27522,90 @@ async function __pw_auditGaps() {
     // 4. Mobile viewport (390x844) BottomTabBar active tab state, pending badge & no horizontal clipping + iOS Safari PWA instructions
     console.log(boldGreenText('\n▶ [3/8] Mobile 390x844 BottomTabBar Active State, Badge & iOS Safari PWA Instructions'));
     {
-      const pendingTxId = `tx_mob_badge_${uidRun}`;
-      const ctx = await createAuthContext(browser, authUser, {
+      const mobSender = await registerVerifyAndLogin(`pwmobs_${uidRun}`, `pwmobs.${uidRun}@gmail.com`, TEST_PASSWORD, 'Mob Sender', `pw_mobs_${uidRun}`);
+      const mobUser = await registerVerifyAndLogin(`pwmobu_${uidRun}`, `pwmobu.${uidRun}@gmail.com`, TEST_PASSWORD, 'Mob User', `pw_mobu_${uidRun}`);
+      const mobCash = await apiReq('/api/test/seed-wallet-cash', 'POST', {
+        userId: mobSender.user.id,
+        accountId: mobSender.user.id,
+        walletCash: 500,
+        currency: 'USD',
+        mode: 'ONLINE',
+      }, { token: mobSender.token });
+      assert(mobCash.status === 200 && mobCash.body?.success === true, 'Seeded walletCash for BottomTabBar pending tx sender');
+      const mobReq = await apiReq('/api/friends/send-request', 'POST', {
+        senderUsername: mobSender.user.username,
+        senderId: mobSender.user.id,
+        senderName: mobSender.user.name,
+        targetUsername: mobUser.user.username,
+      }, { token: mobSender.token, bypassCooldown: true });
+      assert(mobReq.status === 200 && mobReq.body?.success, 'Sent friend request for BottomTabBar badge test');
+      const mobList = await apiReq(
+        `/api/friends/requests?username=${encodeURIComponent(mobUser.user.username)}&userId=${encodeURIComponent(mobUser.user.id)}`,
+        'GET',
+        null,
+        { token: mobUser.token }
+      );
+      const mobReqItem = (mobList.body?.incoming || []).find(
+        (r) => String(r.senderUsername || '').toLowerCase() === mobSender.user.username.toLowerCase()
+      );
+      assert(Boolean(mobReqItem?.id), 'Found incoming friend request for BottomTabBar badge test');
+      const mobAcc = await apiReq('/api/friends/respond', 'POST', {
+        requestId: mobReqItem.id,
+        action: 'ACCEPT',
+        username: mobUser.user.username,
+        userId: mobUser.user.id,
+      }, { token: mobUser.token, bypassCooldown: true });
+      assert(mobAcc.status === 200 && mobAcc.body?.success, 'Accepted friend request for BottomTabBar badge test');
+      const mobSenderRestore = await apiReq(
+        `/api/sync/restore?userId=${encodeURIComponent(mobSender.user.id)}&mode=ONLINE`,
+        'GET',
+        null,
+        { token: mobSender.token }
+      );
+      const mobFriendCard = (mobSenderRestore.body?.contacts || []).find(
+        (c) => String(c.username || '').toLowerCase() === mobUser.user.username.toLowerCase()
+      );
+      const pendingTxId = `tx-${crypto.randomUUID()}`;
+      const createPending = await apiReq('/api/transactions/create-online', 'POST', {
+        senderUserId: mobSender.user.id,
+        senderUsername: mobSender.user.username,
+        accountId: mobSender.user.id,
+        targetUsername: mobUser.user.username,
+        transaction: {
+          id: pendingTxId,
+          originalTxId: pendingTxId,
+          contactId: mobFriendCard?.id || `c-friend-${mobUser.user.id}`,
+          contactName: `@${mobUser.user.username}`,
+          senderUserId: mobSender.user.id,
+          senderUsername: mobSender.user.username,
+          targetUserId: mobUser.user.id,
+          targetUsername: mobUser.user.username,
+          signedAmount: -25,
+          originalAmount: 25,
+          remainingAmount: 25,
+          originalCurrency: 'USD',
+          category: 'General',
+          note: `Mob badge pending ${uidRun}`,
+          date: new Date().toISOString(),
+          mode: 'ONLINE',
+          status: 'PENDING_APPROVAL',
+          settled: false,
+        },
+      }, { token: mobSender.token, bypassCooldown: true });
+      assert(createPending.status === 200 || createPending.status === 201, `Created real pending incoming tx for BottomTabBar badge (${createPending.status})`);
+
+      const ctx = await createAuthContext(browser, mobUser, {
         viewport: { width: 390, height: 844 },
         userAgent: IOS_SAFARI_UA,
-        seedStorage: {
-          [`fairshare_transactions_${authUser.user.id}_ONLINE`]: [{
-            id: pendingTxId,
-            contactId: `c-mob-${uidRun}`,
-            contactName: 'MobPeer',
-            signedAmount: 25,
-            originalAmount: 25,
-            originalCurrency: 'USD',
-            mode: 'ONLINE',
-            status: 'PENDING_APPROVAL',
-            isRequestCashflow: true,
-            initiatedBy: 'other_peer',
-            senderUsername: 'other_peer',
-            targetUsername: authUser.user.username,
-            date: new Date().toISOString(),
-            createdAt: new Date().toISOString(),
-          }],
-        },
       });
       const page = await ctx.newPage();
+      const restorePromise = page.waitForResponse(
+        (r) => r.url().includes('/api/sync/restore') && r.status() === 200,
+        { timeout: 15000 }
+      ).catch(() => null);
       await page.goto(BASE_URL, { waitUntil: 'networkidle' });
-      await page.waitForTimeout(1000);
+      await restorePromise;
+      await page.waitForTimeout(500);
       const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
       assert(overflow <= 2, `Mobile 390x844 has no horizontal clipping (overflow=${overflow}px)`);
 
@@ -27568,7 +27626,7 @@ async function __pw_auditGaps() {
 
       // Verify pending badge visible on Activity Log tab
       const pendingBadge = feedTab.locator('span.bg-amber-500').first();
-      const hasBadge = await pendingBadge.isVisible().catch(() => false);
+      const hasBadge = await pendingBadge.waitFor({ state: 'visible', timeout: 10000 }).then(() => true).catch(() => false);
       assert(hasBadge && Number((await pendingBadge.innerText()).trim()) >= 1, `BottomTabBar displays pending badge count >= 1 (visible=${hasBadge})`);
 
       // Transition active tab: FEED -> ARCHIVE -> ACCOUNT_SECURITY
