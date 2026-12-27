@@ -29037,6 +29037,18 @@ async function __pw_deepUiGaps() {
           userId,
           'ONLINE'
         );
+
+        // #4 PENDING_UNLOAD_BACKUP_KEY encrypted at rest
+        apiMod.savePendingUnloadBackup(`${userId}_ONLINE`, {
+          userId,
+          contacts: [],
+          transactions: [],
+        });
+
+        // Wait for async WebCrypto fs_aes_v1 upgrade so the temporary sync-fallback seed is removed
+        await storageMod.flushPendingVaultEncryption();
+        await storageMod.hydrateVaultAesGcmCache();
+
         const settingsRaw = localStorage.getItem(`fairshare_settings_${userId}_ONLINE`) || '';
         const seedExposed = localStorage.getItem('fairshare_device_vault_seed_v1');
         const encOk =
@@ -29045,12 +29057,6 @@ async function __pw_deepUiGaps() {
             settingsRaw.startsWith('fs_enc_v2:') ||
             settingsRaw.startsWith('fs_enc_v1:'));
 
-        // #4 PENDING_UNLOAD_BACKUP_KEY encrypted at rest
-        apiMod.savePendingUnloadBackup(`${userId}_ONLINE`, {
-          userId,
-          contacts: [],
-          transactions: [],
-        });
         const pendingRaw = localStorage.getItem('fairshare_pending_unload_backup_v1') || '';
         const pendingEncOk =
           Boolean(pendingRaw) &&
