@@ -27363,7 +27363,7 @@ async function __pw_auditGaps() {
         .catch(() => false);
       if (!autoLoggedIn) {
         await page.getByText(/تم تغيير كلمة المرور|Password changed/i).first().waitFor({ state: 'visible', timeout: 8000 });
-        const loginIdFg = page.locator('input[type="text"], input[name="identifier"]').first();
+        const loginIdFg = page.locator('input[type="text"]:not([name="fax_number"]), input[name="identifier"]').first();
         await loginIdFg.waitFor({ state: 'visible', timeout: 8000 });
         await loginIdFg.fill(uForgot.user.username);
         await page.locator('input[type="password"]').first().fill(forgotNewPass);
@@ -27462,7 +27462,7 @@ async function __pw_auditGaps() {
         await scope.getByText(/تم التحقق البشري بنجاح|Human verification/i).first().waitFor({ state: 'visible', timeout: 8000 });
       };
 
-      const idInput = page.locator('input[type="text"], input[name="identifier"]').first();
+      const idInput = page.locator('input[type="text"]:not([name="fax_number"]), input[name="identifier"]').first();
       const pwInput = page.locator('input[type="password"]').first();
       await idInput.waitFor({ state: 'visible', timeout: 15000 });
       await idInput.fill(u2fa.user.username);
