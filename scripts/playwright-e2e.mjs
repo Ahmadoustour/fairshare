@@ -27698,22 +27698,29 @@ async function __pw_auditGaps() {
       const page = await ctx.newPage();
       await page.goto(BASE_URL, { waitUntil: 'networkidle' });
       await waitForDashboard(page);
-      await page.locator('aside').getByText(/الحساب|الأمان|Account|Security/).first().click();
+      await page.locator('aside').getByText(/الحساب والأمان|Account & Security/).first().click();
       await page.waitForTimeout(600);
-      const oldPwTab = page.getByText(/عبر كلمة المرور القديمة|Via Old Password/).first();
+      const openChangePwBtn = page.getByRole('button', { name: /تغيير كلمة المرور|Change Password/i }).first();
+      await openChangePwBtn.waitFor({ state: 'visible', timeout: 10000 });
+      await openChangePwBtn.click();
+      const oldPwTab = page.getByRole('button', { name: /عبر كلمة المرور القديمة|Via Old Password/i }).first();
       await oldPwTab.waitFor({ state: 'visible', timeout: 10000 });
-      const emailTab = page.getByText(/عبر الإيميل|Via Email/).first();
+      const emailTab = page.getByRole('button', { name: /عبر الإيميل|Via Email/i }).first();
       await emailTab.waitFor({ state: 'visible', timeout: 8000 });
       await emailTab.click();
       await page.waitForTimeout(300);
       const emailTabBody = await page.locator('body').innerText();
       assert(/إرسال|رمز|OTP|Send|Code/i.test(emailTabBody), 'AccountSecurityView Email OTP password-change tab displays OTP controls');
 
-      const deleteBtn = page.getByText(/حذف الحساب|Delete Account/).first();
+      // Delete Account icon button lives under the ACCOUNTS sub-tab (AccountSecurityView.tsx:1842, 3014)
+      const accountsSubTab = page.getByRole('button', { name: /الحسابات \(|Accounts \(/i }).first();
+      await accountsSubTab.waitFor({ state: 'visible', timeout: 8000 });
+      await accountsSubTab.click();
+      const deleteBtn = page.locator('button[title="حذف الحساب"], button[title="Delete Account"]').first();
       await deleteBtn.waitFor({ state: 'visible', timeout: 8000 });
       await deleteBtn.click();
       await page.waitForTimeout(400);
-      const cancelDel = page.getByText(/إلغاء الحذف|Cancel/).first();
+      const cancelDel = page.getByRole('button', { name: /^(إغلاق|Close|إلغاء الحذف|Cancel)$/i }).last();
       await cancelDel.waitFor({ state: 'visible', timeout: 8000 });
       await cancelDel.click();
       await page.waitForTimeout(300);
