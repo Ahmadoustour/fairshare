@@ -28359,7 +28359,10 @@ async function __pw_auditGaps() {
         avatarColor: 'from-emerald-500 to-teal-600',
       };
       const ctx = await createAuthContext(browser, authUser, {
-        seedStorage: { [`fairshare_contacts_${authUser.user.id}_ONLINE`]: [seedContact] },
+        seedStorage: {
+          [`fairshare_contacts_${authUser.user.id}_ONLINE`]: [seedContact],
+          fairshare_contacts_view_tab_v3: 'CONTACTS',
+        },
       });
       const page = await ctx.newPage();
       await page.goto(BASE_URL, { waitUntil: 'networkidle' });
@@ -28382,6 +28385,7 @@ async function __pw_auditGaps() {
       // DeleteConfirmModal close button (t.close: إغلاق / Close) preserves contact across reload
       const contactCard = page.getByText(`KeepMe ${uidRun}`).first();
       await contactCard.waitFor({ state: 'visible', timeout: 8000 });
+      await contactCard.click();
       const keepMeCard = contactCard.locator('xpath=ancestor::div[.//button[@title="حذف جهة الاتصال نهائياً" or @title="Delete Contact Permanently"]][1]');
       const delTrigger = keepMeCard.locator('button[title="حذف جهة الاتصال نهائياً"], button[title="Delete Contact Permanently"]').first();
       await delTrigger.waitFor({ state: 'visible', timeout: 5000 });
@@ -29249,6 +29253,7 @@ async function __pw_deepUiGaps() {
       const ctx = await createAuthContext(browser, authUser, {
         seedStorage: {
           [`fairshare_contacts_${authUser.user.id}_ONLINE`]: [seedContact],
+          fairshare_contacts_view_tab_v3: 'CONTACTS',
           fairshare_archive_view_tab_v1: 'CONTACTS',
         },
       });
@@ -29270,7 +29275,11 @@ async function __pw_deepUiGaps() {
       assert(archStored === 'CONTACTS', `fairshare_archive_view_tab_v1 persisted across reload (got ${archStored})`);
 
       // #15a DeleteConfirmModal closes on Escape (and intentionally stays open on backdrop click) while preserving contact
-      const delBtn = page.locator('button[title="حذف جهة الاتصال نهائياً"], button[title="Delete Contact Permanently"]').first();
+      const keepModalText = page.getByText(`KeepModal ${uidRun}`).first();
+      await keepModalText.waitFor({ state: 'visible', timeout: 8000 });
+      await keepModalText.click();
+      const keepModalCard = keepModalText.locator('xpath=ancestor::div[.//button[@title="حذف جهة الاتصال نهائياً" or @title="Delete Contact Permanently"]][1]');
+      const delBtn = keepModalCard.locator('button[title="حذف جهة الاتصال نهائياً"], button[title="Delete Contact Permanently"]').first();
       await delBtn.waitFor({ state: 'visible', timeout: 6000 });
       await delBtn.click();
       const delDialog = page.locator('[role="dialog"]').first();
