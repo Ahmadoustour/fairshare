@@ -28765,6 +28765,7 @@ async function __pw_deepUiGaps() {
   }
 
   async function createAuthContext(browser, authSession, opts = {}) {
+    const targetBaseUrl = (opts.baseUrl || BASE_URL).replace(/\/$/, '');
     const devId = `pw_du_${uidRun}`;
     const ctx = await browser.newContext({
       viewport: opts.viewport || { width: 1280, height: 800 },
@@ -28788,7 +28789,7 @@ async function __pw_deepUiGaps() {
       await ctx.addCookies([{
         name: 'fairshare_auth_token',
         value: authSession.token,
-        url: BASE_URL,
+        url: targetBaseUrl,
         httpOnly: true,
         sameSite: 'Lax',
       }]);
@@ -28821,7 +28822,7 @@ async function __pw_deepUiGaps() {
     });
     await ctx.route('**/api/**', async (route) => {
       const r = route.request();
-      if (r.url().startsWith(BASE_URL)) {
+      if (r.url().startsWith(targetBaseUrl)) {
         await route.continue({
           headers: { ...r.headers(), 'x-live-test-secret': BOT_SECRET, 'x-bypass-cooldown': 'true' },
         });
@@ -28996,17 +28997,21 @@ async function __pw_deepUiGaps() {
     // ---------------------------------------------------------------------
     console.log(boldGreenText('\n▶ [3/6] Vault Encryption (fs_enc_v2, DEVICE_VAULT_SEED_KEY, Legacy Creds, PBKDF2, Biometrics DB, Retired Emails)'));
     {
+      // WebAuthn rejects IP literals (127.0.0.1) as RP IDs; use localhost for this browser context
+      const bioBaseUrl = BASE_URL.replace('://127.0.0.1:', '://localhost:');
       const ctx = await createAuthContext(browser, authUser, {
+        baseUrl: bioBaseUrl,
         seedStorage: {
           fairshare_user_credentials_v1: JSON.stringify({ legacyUser: 'legacyPass' }),
           fairshare_retired_emails_v1: JSON.stringify({ 'retired.test@fairshare-test.org': { oldEmail: 'retired.test@fairshare-test.org' } }),
         },
       });
       const page = await ctx.newPage();
-      await page.goto(BASE_URL, { waitUntil: 'networkidle' });
+      await page.goto(bioBaseUrl, { waitUntil: 'networkidle' });
       await waitForDashboard(page);
 
       // Enable virtual WebAuthn authenticator so registerBiometricCredential succeeds in headless Chromium
+      let cdpBioError = '';
       try {
         const cdp = await ctx.newCDPSession(page);
         await cdp.send('WebAuthn.enable');
@@ -29020,7 +29025,9 @@ async function __pw_deepUiGaps() {
             automaticPresenceSimulation: true,
           },
         });
-      } catch {}
+      } catch (e) {
+        cdpBioError = e?.message || String(e);
+      }
 
       const vaultAudit = await page.evaluate(async (userId) => {
         const storageMod = await import('/src/services/storageService.ts');
@@ -29068,9 +29075,32 @@ async function __pw_deepUiGaps() {
         const lockHash = await bioMod.hashLockSecret('1357');
         const lockValid = await bioMod.verifyLockSecret('1357', lockHash);
         const lockWrong = await bioMod.verifyLockSecret('9999', lockHash);
-        const bioReg = await bioMod.registerBiometricCredential(userId).catch(() => null);
+        let bioErr = '';
+        let webauthnErr = '';
+        const origCreate = navigator.credentials?.create?.bind(navigator.credentials);
+        if (origCreate && navigator.credentials) {
+          navigator.credentials.create = async (...args) => {
+            try {
+              return await origCreate(...args);
+            } catch (e) {
+              webauthnErr = `${e?.name || 'Error'}: ${e?.message || String(e)}`;
+              throw e;
+            }
+          };
+        }
+        let bioReg = null;
+        try {
+          bioReg = await bioMod.registerBiometricCredential(userId);
+        } catch (e) {
+          bioErr = `${e?.name || 'Error'}: ${e?.message || String(e)}`;
+        } finally {
+          if (origCreate && navigator.credentials) {
+            navigator.credentials.create = origCreate;
+          }
+        }
         const dbs = typeof indexedDB.databases === 'function' ? await indexedDB.databases() : [];
-        const hasBioDb = Array.isArray(dbs) && dbs.some((d) => d && d.name === 'fairshare_biometrics_db');
+        const dbNames = Array.isArray(dbs) ? dbs.map((d) => d?.name).filter(Boolean) : [];
+        const hasBioDb = dbNames.includes('fairshare_biometrics_db');
 
         // #5 dynamic salt key check
         const saltVal = localStorage.getItem('fairshare_lock_guard_salt_v2');
@@ -29089,6 +29119,10 @@ async function __pw_deepUiGaps() {
           lockValid,
           lockWrong,
           hasBioDb: hasBioDb || Boolean(bioReg?.credentialId),
+          bioOrigin: window.location.origin,
+          bioErr,
+          webauthnErr,
+          dbNames,
           saltPresentOrNull: saltVal === null || saltVal.length >= 16,
           retiredCleared,
         };
@@ -29099,7 +29133,12 @@ async function __pw_deepUiGaps() {
       assert(vaultAudit.pendingEncOk, 'PENDING_UNLOAD_BACKUP_KEY stored encrypted at rest (not plaintext JSON)');
       assert(vaultAudit.seedExposed === null, 'DEVICE_VAULT_SEED_KEY isolated in IndexedDB (not lingering in localStorage)');
       assert(vaultAudit.lockHashStartsPbkdf2 && vaultAudit.lockValid && !vaultAudit.lockWrong, 'Lock hashing uses pbkdf2$100000$ and verifies accurately');
-      assert(vaultAudit.hasBioDb, 'Biometrics ECDSA keystore (fairshare_biometrics_db) initialized in IndexedDB');
+      assert(
+        vaultAudit.hasBioDb,
+        vaultAudit.hasBioDb
+          ? 'Biometrics ECDSA keystore (fairshare_biometrics_db) initialized in IndexedDB'
+          : `Biometrics ECDSA keystore (fairshare_biometrics_db) initialized in IndexedDB [origin=${vaultAudit.bioOrigin}, cdpErr=${cdpBioError || 'none'}, webauthnErr=${vaultAudit.webauthnErr || 'none'}, bioErr=${vaultAudit.bioErr || 'none'}, dbs=${JSON.stringify(vaultAudit.dbNames)}]`
+      );
       assert(vaultAudit.saltPresentOrNull, 'Dynamic lock guard salt format valid');
       assert(vaultAudit.retiredCleared, 'fairshare_retired_emails_v1 cleaned up via freeEmailFromLocalRegistries');
       await ctx.close();
