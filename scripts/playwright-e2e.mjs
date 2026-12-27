@@ -27876,32 +27876,83 @@ async function __pw_auditGaps() {
     // 8. Real image upload via setInputFiles + storageService IndexedDB / friends_* reload isolation
     console.log(boldGreenText('\n▶ [7/8] Image Upload, storageService IndexedDB / Vault & friends_* Isolation'));
     {
-      const ctx = await createAuthContext(browser, authUser);
+      const isoFriend = await registerVerifyAndLogin(`pwisof_${uidRun}`, `pwisof.${uidRun}@gmail.com`, TEST_PASSWORD, 'Iso Friend', `pw_isof_${uidRun}`);
+      const isoUser = await registerVerifyAndLogin(`pwisou_${uidRun}`, `pwisou.${uidRun}@gmail.com`, TEST_PASSWORD, 'Iso User', `pw_isou_${uidRun}`);
+      const isoReq = await apiReq('/api/friends/send-request', 'POST', {
+        senderUsername: isoFriend.user.username,
+        senderId: isoFriend.user.id,
+        senderName: isoFriend.user.name,
+        targetUsername: isoUser.user.username,
+      }, { token: isoFriend.token, bypassCooldown: true });
+      assert(isoReq.status === 200 && isoReq.body?.success, 'Sent friend request for friends_* isolation test');
+      const isoList = await apiReq(
+        `/api/friends/requests?username=${encodeURIComponent(isoUser.user.username)}&userId=${encodeURIComponent(isoUser.user.id)}`,
+        'GET',
+        null,
+        { token: isoUser.token }
+      );
+      const isoReqItem = (isoList.body?.incoming || []).find(
+        (r) => String(r.senderUsername || '').toLowerCase() === isoFriend.user.username.toLowerCase()
+      );
+      assert(Boolean(isoReqItem?.id), 'Found incoming friend request for friends_* isolation test');
+      const isoAcc = await apiReq('/api/friends/respond', 'POST', {
+        requestId: isoReqItem.id,
+        action: 'ACCEPT',
+        username: isoUser.user.username,
+        userId: isoUser.user.id,
+      }, { token: isoUser.token, bypassCooldown: true });
+      assert(isoAcc.status === 200 && isoAcc.body?.success, 'Accepted friend request for friends_* isolation test');
+
+      const ctx = await createAuthContext(browser, isoUser, {
+        seedStorage: { fairshare_contacts_view_tab_v3: 'FRIENDS' },
+      });
       const page = await ctx.newPage();
+      const isoSyncP = page.waitForResponse(
+        (r) => r.url().includes('/api/friends/requests') && r.status() === 200,
+        { timeout: 15000 }
+      ).catch(() => null);
       await page.goto(BASE_URL, { waitUntil: 'networkidle' });
+      await isoSyncP;
       await waitForDashboard(page);
+      await page.waitForTimeout(400);
 
       const storageReport = await page.evaluate(async (accId) => {
         const dbs = typeof indexedDB.databases === 'function' ? await indexedDB.databases() : [];
-        localStorage.setItem(`fairshare_friends_${accId}`, JSON.stringify([{ username: 'isolated_friend_1' }]));
-        localStorage.setItem('fairshare_friends_other_account', JSON.stringify([{ username: 'other_friend_2' }]));
+        localStorage.setItem('fairshare_friends_other_account', JSON.stringify(['other_friend_2']));
         return {
           hasIndexedDb: Array.isArray(dbs),
           dbNames: dbs.map((d) => d.name),
           scopedOwn: localStorage.getItem(`fairshare_friends_${accId}`),
           scopedOther: localStorage.getItem('fairshare_friends_other_account'),
         };
-      }, authUser.user.id);
+      }, isoUser.user.id);
       assert(storageReport.hasIndexedDb, 'IndexedDB accessible in browser context');
       assert(
-        String(storageReport.scopedOwn).includes('isolated_friend_1') &&
-        !String(storageReport.scopedOwn).includes('other_friend_2'),
+        Boolean(storageReport.scopedOwn) && !String(storageReport.scopedOwn).includes('other_friend_2'),
         'friends_* storage isolated strictly per accountId'
       );
+
+      const isoReloadSyncP = page.waitForResponse(
+        (r) => r.url().includes('/api/friends/requests') && r.status() === 200,
+        { timeout: 15000 }
+      ).catch(() => null);
       await page.reload({ waitUntil: 'networkidle' });
+      await isoReloadSyncP;
       await waitForDashboard(page);
-      const afterReloadOwn = await page.evaluate((accId) => localStorage.getItem(`fairshare_friends_${accId}`), authUser.user.id);
-      assert(String(afterReloadOwn).includes('isolated_friend_1'), 'account-scoped friends_* key persisted across reload');
+      await page.waitForTimeout(400);
+
+      const afterReloadOwn = await page.evaluate((accId) => localStorage.getItem(`fairshare_friends_${accId}`), isoUser.user.id);
+      const afterReloadBody = await page.locator('body').innerText();
+      assert(
+        Boolean(afterReloadOwn) &&
+        (String(afterReloadOwn).startsWith('fs_aes_v1:') || String(afterReloadOwn).includes(isoFriend.user.username)) &&
+        !String(afterReloadOwn).includes('other_friend_2'),
+        'account-scoped friends_* key persisted across reload (encrypted or scoped) without cross-account leak'
+      );
+      assert(
+        afterReloadBody.includes(isoFriend.user.username) && !afterReloadBody.includes('other_friend_2'),
+        'real friend persisted in UI after reload while other_friend_2 stayed isolated'
+      );
 
       const addBtn = page.locator('button[title="إضافة جهة اتصال"]').first();
       await addBtn.waitFor({ state: 'visible', timeout: 8000 });
