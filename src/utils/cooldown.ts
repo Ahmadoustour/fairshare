@@ -53,16 +53,6 @@ export const CooldownStorage = {
     }
   },
 
-  getMax(keys: (string | undefined | null)[]): number {
-    let max = 0;
-    for (const k of keys) {
-      if (!k) continue;
-      const val = this.get(k);
-      if (val > max) max = val;
-    }
-    return max;
-  },
-
   set(key: string, seconds = 60): number {
     try {
       const targetTime = Date.now() + seconds * 1000;
@@ -73,23 +63,10 @@ export const CooldownStorage = {
     }
   },
 
-  setMultiple(keys: (string | undefined | null)[], seconds = 60): number {
-    for (const k of keys) {
-      if (k) this.set(k, seconds);
-    }
-    return seconds;
-  },
-
   clear(key: string): void {
     try {
       safeRemoveStorageItem(`fs_cd_${key}`);
     } catch {}
-  },
-
-  clearMultiple(keys: (string | undefined | null)[]): void {
-    for (const k of keys) {
-      if (k) this.clear(k);
-    }
   },
 
   // Anti-Spam: 7 failed attempts threshold & 15-minute cooldown (900 seconds)

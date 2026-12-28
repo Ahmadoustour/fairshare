@@ -201,32 +201,6 @@ export const AuthScreenSkeleton: React.FC<{ isModal?: boolean }> = ({ isModal = 
   );
 };
 
-export const SecurityLockSkeleton: React.FC = () => (
-  <div
-    role="status"
-    aria-busy="true"
-    aria-label="Loading security lock"
-    className="flex-1 min-h-screen flex flex-col items-center justify-center p-6 bg-slate-50 dark:bg-[#0B0E14] gap-6"
-  >
-    <div className="flex flex-col items-center gap-3">
-      <ShimmerBlock className="w-14 h-14 rounded-2xl" />
-      <ShimmerBlock className="h-5 w-40" />
-      <ShimmerBlock className="h-3 w-56" />
-    </div>
-    <div className="flex items-center gap-3">
-      <ShimmerBlock className="w-3.5 h-3.5 rounded-full" />
-      <ShimmerBlock className="w-3.5 h-3.5 rounded-full" />
-      <ShimmerBlock className="w-3.5 h-3.5 rounded-full" />
-      <ShimmerBlock className="w-3.5 h-3.5 rounded-full" />
-    </div>
-    <div className="grid grid-cols-3 gap-3.5 w-full max-w-[260px]">
-      {Array.from({ length: 9 }).map((_, idx) => (
-        <ShimmerBlock key={idx} className="h-14 rounded-2xl" />
-      ))}
-    </div>
-  </div>
-);
-
 export const FriendRequestsListSkeleton: React.FC<{ count?: number; nested?: boolean }> = ({ count = 3, nested = false }) => (
   <div
     {...(nested ? { 'aria-hidden': true } : { role: 'status', 'aria-busy': true, 'aria-label': 'Loading friend requests' })}
