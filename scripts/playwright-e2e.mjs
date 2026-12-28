@@ -14983,19 +14983,32 @@ async function reloadAndWaitRestore(page, opts = {}) {
 async function unlockPinIfLocked(page, pinCode) {
   if (!pinCode) return;
   const lockHeading = page.getByText('حسابك مقفل بأمان').first();
-  await lockHeading.waitFor({ state: 'visible', timeout: 6000 }).catch(() => {});
-  for (let attempt = 0; attempt < 2; attempt++) {
+  const asideLoc = page.locator('aside').first();
+  await Promise.race([
+    lockHeading.waitFor({ state: 'visible', timeout: 12000 }).catch(() => {}),
+    asideLoc.waitFor({ state: 'visible', timeout: 12000 }).catch(() => {}),
+  ]);
+  for (let attempt = 0; attempt < 3; attempt++) {
     const isLocked = await lockHeading.isVisible().catch(() => false);
     if (!isLocked) {
+      if (await asideLoc.isVisible().catch(() => false)) break;
       await page.waitForTimeout(350);
-      if (!(await lockHeading.isVisible().catch(() => false))) break;
+      if (!(await lockHeading.isVisible().catch(() => false))) {
+        if (await asideLoc.isVisible().catch(() => false)) break;
+        continue;
+      }
     }
+    const keypad = page.locator('div.grid.grid-cols-3[dir="ltr"]').first();
+    await keypad.waitFor({ state: 'visible', timeout: 8000 });
     for (const d of String(pinCode)) {
-      await page.locator('button', { hasText: new RegExp(`^${d}`) }).first().click();
-      await page.waitForTimeout(45);
+      const btn = keypad.locator('button', { hasText: new RegExp(`^${d}`) }).first();
+      await btn.waitFor({ state: 'visible', timeout: 4000 });
+      await btn.click();
+      await page.waitForTimeout(60);
     }
-    await page.locator('aside').waitFor({ state: 'visible', timeout: 8000 }).catch(() => {});
-    await page.waitForTimeout(300);
+    await asideLoc.waitFor({ state: 'visible', timeout: 12000 }).catch(() => {});
+    if (await asideLoc.isVisible().catch(() => false)) break;
+    await page.waitForTimeout(350);
   }
 }
 
@@ -23255,7 +23268,7 @@ async function main() {
             await openAccBtnB.click();
 
             const cancelModalA = aliceObj.page.locator('div[role="dialog"]').last();
-            const acceptModalB = bobObj.page.locator('div.fixed.inset-0').last();
+            const acceptModalB = bobObj.page.locator('div.fixed.inset-0', { has: bobObj.page.getByRole('button', { name: 'الموافقة على الطلب' }) }).last();
             await Promise.all([cancelModalA.waitFor({ state: 'visible', timeout: 8000 }), acceptModalB.waitFor({ state: 'visible', timeout: 8000 })]);
             assert((await cancelModalA.locator('.animate-spin').count()) === 0, 'U23 Race1B: CancelTransactionModal must not spin on open');
             assert((await openCancBtnA.locator('.animate-spin').count()) === 0, 'U23 Race1B: Trigger button must not spin after modal open');
@@ -23267,8 +23280,10 @@ async function main() {
             assert(await uiConfirmCancelBtnA.isEnabled(), 'U23 Race1B: CancelTransactionModal submit must enable after checkbox');
 
             const cbAccB = acceptModalB.locator('input[type="checkbox"]').first();
-            if ((await cbAccB.count()) > 0 && !(await cbAccB.isChecked())) await cbAccB.check();
+            await cbAccB.waitFor({ state: 'visible', timeout: 5000 });
+            if (!(await cbAccB.isChecked())) await cbAccB.check();
             const uiConfirmAccBtnB = acceptModalB.getByRole('button', { name: 'الموافقة على الطلب' }).first();
+            assert(await uiConfirmAccBtnB.isEnabled(), 'U23 Race1B: VerificationConfirmModal submit must enable after checkbox');
 
             const [uiRaceRespA, uiRaceRespB] = await Promise.all([
               triggerAndWaitApi(aliceObj.page, '/api/transactions/respond-online', () => uiConfirmCancelBtnA.click(), { anyStatus: true }),
