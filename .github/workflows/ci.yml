@@ -36,6 +36,18 @@ jobs:
             npm install --legacy-peer-deps
           fi
 
+      - name: Enforce 3-Test-Files-Only Policy (AGENTS.md)
+        run: |
+          EXTRA=$(find . -not -path './node_modules/*' -not -path './.git/*' -not -path './dist/*' -type f \( \
+            -path './tests/*' -o -iname '*.test.*' -o -iname '*.spec.*' -o -iname '*-e2e.*' -o -iname '*live-test*' -o -iname '*playwright*' \
+          \) | sed 's|^\./||' | grep -vE '^(tests/experimental\.test\.ts|scripts/live-tests\.mjs|scripts/playwright-e2e\.mjs)$' || true)
+          if [ -n "$EXTRA" ]; then
+            echo "ERROR: Forbidden test files detected outside the 3 allowed files (see AGENTS.md):"
+            echo "$EXTRA"
+            exit 1
+          fi
+          echo "OK: Only the 3 allowed test files exist."
+
       - name: Lint (TypeScript Verification)
         run: npm run lint
 
@@ -47,31 +59,6 @@ jobs:
           TEST_SHARD_INDEX: ${{ matrix.shard }}
           TEST_SHARD_TOTAL: '3'
         run: npm test -- tests/experimental.test.ts
-
-  unit-tests:
-    name: Unit & Integration Tests (All Remaining Jest Suites)
-    runs-on: ubuntu-24.04
-    timeout-minutes: 20
-
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: '22'
-
-      - name: Install dependencies
-        run: |
-          if [ -f package-lock.json ]; then
-            npm ci --legacy-peer-deps || npm install --legacy-peer-deps
-          else
-            npm install --legacy-peer-deps
-          fi
-
-      - name: Run Remaining Jest Test Suites
-        run: npm test -- --testPathIgnorePatterns=experimental.test.ts
 
   live-bot-tests:
     name: Real Live Bot Tests Verification
@@ -167,25 +154,6 @@ jobs:
           if [ "${{ matrix.part }}" = "7" ]; then
             npm run build
             node scripts/playwright-e2e.mjs --part=7
-            npx tsx server.ts &
-            SERVER_PID=$!
-            trap "kill $SERVER_PID 2>/dev/null || true" EXIT
-            SERVER_READY=0
-            for i in {1..30}; do
-              if curl -s -f http://localhost:3000/api/health > /dev/null 2>&1; then
-                echo "Server is ready on http://localhost:3000"
-                SERVER_READY=1
-                break
-              fi
-              echo "Waiting for server to become ready ($i/30)..."
-              sleep 1
-            done
-            if [ "$SERVER_READY" -ne 1 ]; then
-              echo "Server failed to become ready within 30s"
-              exit 1
-            fi
-            TARGET_URL=http://127.0.0.1:3000 node scripts/playwright-idempotency-e2e.mjs
-            SKELETON_TEST_URL=http://127.0.0.1:3000 node scripts/playwright-skeleton-e2e.mjs
             exit 0
           fi
           npx tsx server.ts &

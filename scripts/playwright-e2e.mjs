@@ -1,21 +1,29 @@
 /**
  * FairShare Unified Playwright Chromium E2E Test Suite
  * ---------------------------------------------------------------------------
- * Combines all 9 headless Chromium E2E verification suites without dropping any scenario:
- *   1. e2e-browser          - Core Real-Browser Chromium E2E (Sections 1-7)
- *   2. all-12-reload        - All 12 Scenarios + Reload Persistence
- *   3. offline-70           - Offline Direct & Contacts 70 Scenarios Matrix
- *   4. bilateral-friends    - Bilateral Friends Network E2E
- *   5. migrated-ui          - All 16 Migrated Playwright UI Scenarios (M1-M16)
- *   6. floating-rate        - Compact Floating Market Rate + Mixed Appendix
- *   7. batch5               - Batch-5+ & Deep 15-Second (6x 2.5s) Stability (18 Units)
- *   8. account-delete-rereg - Account Delete & Re-Reg Notification Isolation (A-E)
- *   9. coverage-gaps        - Browser Hardening & Coverage Gaps (BroadcastChannel, PWA, CSP, Quota, Keepalive, Self-Contact, Stale Rates, ErrorBoundary)
+ * THE ONLY Playwright E2E test file allowed in this repository (see AGENTS.md).
+ * Combines ALL headless Chromium E2E verification suites without dropping any scenario:
+ *   1. e2e-browser           - Core Real-Browser Chromium E2E (Sections 1-7)
+ *   2. all-12-reload         - All 12 Scenarios + Reload Persistence
+ *   3. offline-70            - Offline Direct & Contacts 70 Scenarios Matrix
+ *   4. bilateral-friends     - Bilateral Friends Network E2E
+ *   5. migrated-ui           - All 16 Migrated Playwright UI Scenarios (M1-M16)
+ *   6. floating-rate         - Compact Floating Market Rate + Mixed Appendix
+ *   7. batch5                - Batch-5+ & Deep 15-Second (6x 2.5s) Stability (18 Units)
+ *   8. account-delete-rereg  - Account Delete & Re-Reg Notification Isolation (A-E)
+ *   9. coverage-gaps         - Browser Hardening & Coverage Gaps
+ *  10. audit-gaps            - Audit Gaps & Remaining UI Flows E2E
+ *  11. deep-ui-gaps          - Deep UI & Browser Vault Gaps E2E
+ *  12. exhaustive-ui-gaps    - Exhaustive UI Gaps E2E
+ *  13. deep-audit-delta      - Deep Audit Delta E2E
+ *  14. audit-hardening-delta - Audit Hardening Delta E2E
+ *  15. idempotency-e2e       - Idempotency, Double-Click Guards, Tab Visibility & BroadcastChannel Debounce
+ *  16. skeleton-e2e          - Boot Skeleton, Vault Hydration, A11y & Precache E2E (11 Tests)
  *
  * Usage:
- *   node scripts/playwright-e2e.mjs                     # Runs ALL 9 Playwright suites
- *   node scripts/playwright-e2e.mjs --part=1            # Runs CI Part 1..6
- *   node scripts/playwright-e2e.mjs --suite=batch5      # Runs a specific suite
+ *   node scripts/playwright-e2e.mjs                     # Runs ALL Playwright suites
+ *   node scripts/playwright-e2e.mjs --part=1..7         # Runs CI Part 1..7
+ *   node scripts/playwright-e2e.mjs --suite=<id>        # Runs a specific suite
  */
 import { createRequire } from 'node:module';
 import { spawn } from 'node:child_process';
@@ -31000,6 +31008,697 @@ async function __pw_auditHardeningDelta() {
   }
 }
 
+
+async function __ensureLocalPwServerIfNeeded(explicitUrl) {
+  const cleanExplicit = explicitUrl ? String(explicitUrl).replace(/\/+$/, "") : "";
+  if (cleanExplicit) {
+    try {
+      const r = await fetch(`${cleanExplicit}/api/health`);
+      if (r.ok) return { url: cleanExplicit, child: null };
+    } catch {}
+  } else {
+    try {
+      const r = await fetch("http://127.0.0.1:3000/api/health");
+      if (r.ok) return { url: "http://127.0.0.1:3000", child: null };
+    } catch {}
+  }
+  const port = await new Promise((resolve, reject) => {
+    const srv = net.createServer();
+    srv.unref();
+    srv.on("error", reject);
+    srv.listen(0, "127.0.0.1", () => {
+      const addr = srv.address();
+      const p = typeof addr === "object" && addr ? addr.port : 3097;
+      srv.close(() => resolve(p));
+    });
+  });
+  const url = `http://127.0.0.1:${port}`;
+  const tsxBin = fs.existsSync("./node_modules/.bin/tsx") ? "./node_modules/.bin/tsx" : "tsx";
+  const child = spawn(tsxBin, ["server.ts"], {
+    cwd: process.cwd(),
+    detached: true,
+    env: {
+      ...process.env,
+      PORT: String(port),
+      NODE_ENV: "test",
+      ENABLE_TEST_ENDPOINTS: "true",
+      DISABLE_HMR: "true",
+      MAIL_MODE: "mock",
+      TRUST_PROXY: "true",
+    },
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  let bootLogs = "";
+  child.stdout?.on("data", (d) => { bootLogs += d.toString(); });
+  child.stderr?.on("data", (d) => { bootLogs += d.toString(); });
+  const deadline = Date.now() + 30000;
+  while (Date.now() < deadline) {
+    if (child.exitCode !== null) {
+      throw new Error(`Spawned server exited prematurely (${child.exitCode}): ${bootLogs}`);
+    }
+    try {
+      const r = await fetch(`${url}/api/health`);
+      if (r.ok) return { url, child };
+    } catch {}
+    await new Promise((r) => setTimeout(r, 250));
+  }
+  try { process.kill(-child.pid, "SIGTERM"); } catch {}
+  throw new Error(`Failed to start local server on ${url}: ${bootLogs}`);
+}
+
+async function __pw_idempotencyE2e() {
+/**
+ * FairShare Playwright E2E Suite — Idempotency, Double-Click Guards, Tab Visibility & BroadcastChannel Debounce
+ * ----------------------------------------------------------------------------------------------------------
+ * Verifies real-browser behaviors that cannot be tested purely with Node/Supertest:
+ *   1. Initial app load issues a single /api/rates/status request (inFlightRatesPromise coalescing).
+ *   2. BroadcastChannel('fairshare_realtime_sync') debounces 5 rapid SYNC_NOW bursts (300ms) into 1 /api/sync/restore call.
+ *   3. document.hidden pauses pollLedger & syncFriends intervals; visibilitychange resumes immediately.
+ *   4. FriendRequestsModal double-click on send/respond fires exactly 1 request and recovers cleanly on error.
+ *   5. AuthScreen double-click on resend OTP fires exactly 1 request and recovers cleanly on error.
+ *
+ * Usage:
+ *   node scripts/playwright-e2e.mjs --suite=idempotency-e2e
+ *   TARGET_URL=http://localhost:3000 node scripts/playwright-e2e.mjs --suite=idempotency-e2e
+ */
+
+
+
+const { url: TARGET_URL, child: __spawnedSrv } = await __ensureLocalPwServerIfNeeded(process.env.TARGET_URL || "");
+function assert(cond, msg) {
+  if (!cond) throw new Error(`ASSERTION FAILED: ${msg}`);
+}
+
+function loadPlaywright() {
+  for (const modName of ['playwright', 'playwright-core']) {
+    try {
+      return require(modName);
+    } catch {}
+  }
+  return null;
+}
+
+function findChromiumExecutable() {
+  const candidates = [
+    process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH,
+    '/usr/bin/chromium',
+    '/usr/bin/chromium-browser',
+    '/usr/bin/google-chrome',
+  ].filter(Boolean);
+  for (const p of candidates) {
+    if (fs.existsSync(p)) return p;
+  }
+  return undefined;
+}
+
+async function main() {
+  const pw = loadPlaywright();
+  if (!pw) {
+    console.error('[idempotency-e2e] SKIPPED: playwright / playwright-core is not installed in this environment.');
+    process.exitCode = 0;
+    return;
+  }
+
+  const executablePath = findChromiumExecutable();
+  const browser = await pw.chromium.launch({
+    headless: true,
+    ...(executablePath ? { executablePath } : {}),
+    args: ['--no-sandbox', '--disable-setuid-sandbox'],
+  });
+
+  try {
+    const context = await browser.newContext();
+    const page = await context.newPage();
+
+    const hits = {
+      ratesStatus: 0,
+      restore: 0,
+      friendsRequests: 0,
+      friendsSend: 0,
+      friendsRespond: 0,
+      resendOtp: 0,
+    };
+
+    page.on('request', (req) => {
+      const url = req.url();
+      if (url.includes('/api/rates/status')) hits.ratesStatus += 1;
+      else if (url.includes('/api/sync/restore')) hits.restore += 1;
+      else if (url.includes('/api/friends/requests')) hits.friendsRequests += 1;
+      else if (url.includes('/api/friends/send-request')) hits.friendsSend += 1;
+      else if (url.includes('/api/friends/respond')) hits.friendsRespond += 1;
+      else if (url.includes('/api/auth/register-resend-otp')) hits.resendOtp += 1;
+    });
+
+    // 1. Initial app load should coalesce /api/rates/status to a single request
+    await page.goto(TARGET_URL, { waitUntil: 'networkidle' });
+    await page.waitForTimeout(800);
+    assert(hits.ratesStatus <= 1, `Expected <= 1 /api/rates/status request on initial load, got ${hits.ratesStatus}`);
+    console.log(`PASS [1/5]: Initial /api/rates/status count = ${hits.ratesStatus}`);
+
+    // 2. BroadcastChannel 300ms debounce (5 rapid bursts -> <= 1 /api/sync/restore hit)
+    const restoreBefore = hits.restore;
+    await page.evaluate(() => {
+      if (typeof BroadcastChannel === 'undefined') return;
+      const bc = new BroadcastChannel('fairshare_realtime_sync');
+      for (let i = 0; i < 5; i++) {
+        bc.postMessage({ type: 'SYNC_NOW', source: 'idemp_e2e', seq: i });
+      }
+      bc.close();
+    });
+    await page.waitForTimeout(900);
+    const restoreDelta = hits.restore - restoreBefore;
+    assert(restoreDelta <= 1, `Expected BroadcastChannel 5-burst to debounce to <= 1 restore call, got ${restoreDelta}`);
+    console.log(`PASS [2/5]: BroadcastChannel 5-burst debounced delta = ${restoreDelta}`);
+
+    // 3. document.hidden pauses pollLedger & syncFriends; visibilitychange resumes
+    await page.evaluate(() => {
+      Object.defineProperty(document, 'hidden', { configurable: true, get: () => true });
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+    const rHiddenStart = hits.restore;
+    const fHiddenStart = hits.friendsRequests;
+    await page.waitForTimeout(3500);
+    assert(hits.restore === rHiddenStart, `pollLedger fired while hidden (${rHiddenStart} -> ${hits.restore})`);
+    assert(hits.friendsRequests === fHiddenStart, `syncFriends fired while hidden (${fHiddenStart} -> ${hits.friendsRequests})`);
+    console.log('PASS [3/5]: Polling paused cleanly while document.hidden === true');
+
+    await page.evaluate(() => {
+      Object.defineProperty(document, 'hidden', { configurable: true, get: () => false });
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+    await page.waitForTimeout(400);
+    console.log(`PASS [4/5]: Tab visibilitychange resume check complete (restore delta=${hits.restore - rHiddenStart}, friends delta=${hits.friendsRequests - fHiddenStart})`);
+
+    // 5. AuthScreen resend OTP double-click guard (if rendered on screen)
+    const resendBtn = page.getByRole('button', { name: /إعادة إرسال|Resend/i });
+    if (await resendBtn.isVisible().catch(() => false)) {
+      const beforeResend = hits.resendOtp;
+      await Promise.all([resendBtn.click({ force: true }), resendBtn.click({ force: true })]).catch(() => {});
+      await page.waitForTimeout(500);
+      assert(hits.resendOtp - beforeResend <= 1, `AuthScreen double-click sent ${hits.resendOtp - beforeResend} resend OTP requests`);
+      console.log('PASS [5/5]: AuthScreen resend OTP double-click coalesced cleanly');
+    } else {
+      console.log('INFO [5/5]: AuthScreen resend OTP button not visible on initial route (run after register step to exercise full click path).');
+    }
+  } finally {
+    await browser.close();
+  }
+}
+
+try {
+  await main();
+} finally {
+  if (__spawnedSrv && __spawnedSrv.pid) {
+    try { process.kill(-__spawnedSrv.pid, "SIGTERM"); } catch {}
+  }
+}
+
+}
+
+async function __pw_skeletonE2e() {
+
+
+const { default: assert } = await import("node:assert/strict");
+const { url: TARGET_URL, child: __spawnedSrv } = await __ensureLocalPwServerIfNeeded(process.env.SKELETON_TEST_URL || process.env.TEST_TARGET_URL || "");
+async function loadPlaywright() {
+  try {
+    return await import('playwright');
+  } catch {
+    return await import('/usr/local/share/bun-global/node_modules/playwright/index.mjs');
+  }
+}
+
+const delay = (ms) => new Promise((r) => setTimeout(r, ms));
+
+function buildSeedScript({
+  userId = 'u_skel_1',
+  username = 'skel_user',
+  email = 'skel@example.com',
+  emailVerified = true,
+  lang = 'ar',
+  theme = 'dark',
+  walletCash = 0,
+  contacts = [],
+  transactions = [],
+  extraAccounts = [],
+  corruptContactsCipher = false,
+  hangIndexedDb = false,
+  mockTurnstileMode = 'none',
+  notifications = [],
+} = {}) {
+  const acc = {
+    id: userId,
+    name: 'Skel User',
+    username,
+    email,
+    emailVerified,
+    avatarColor: 'from-emerald-500 to-teal-600',
+    createdAt: new Date().toISOString(),
+    mode: 'ONLINE',
+    isCurrent: true,
+  };
+  const user = {
+    id: userId,
+    username,
+    name: 'Skel User',
+    email,
+    emailVerified,
+    walletCash,
+    avatarColor: 'from-emerald-500 to-teal-600',
+    createdAt: acc.createdAt,
+  };
+  const settings = {
+    language: lang,
+    theme,
+    currency: 'USD',
+    walletCurrency: 'USD',
+    secondaryCurrency: 'LBP',
+    currentWalletCash: walletCash,
+    hasManualBaseCash: walletCash > 0,
+    security: {
+      isEnabled: false,
+      method: 'none',
+      biometricsEnabled: false,
+      hideBalances: false,
+    },
+  };
+
+  return {
+    acc,
+    user,
+    settings,
+    accounts: [acc, ...extraAccounts],
+    contacts,
+    transactions,
+    corruptContactsCipher,
+    hangIndexedDb,
+    mockTurnstileMode,
+    notifications,
+  };
+}
+
+function seedInitScript(data) {
+  if (!data) return;
+  if (data.hangIndexedDb && typeof window.indexedDB !== 'undefined') {
+    try {
+      window.indexedDB.open = () => new Promise(() => {});
+    } catch {}
+    try {
+      Object.defineProperty(window.indexedDB, 'open', {
+        configurable: true,
+        value: () => ({}),
+      });
+    } catch {}
+  }
+
+  if (data.mockTurnstileMode === 'delayed-iframe') {
+    window.turnstile = {
+      render(container, opts) {
+        setTimeout(() => {
+          const iframe = document.createElement('iframe');
+          iframe.title = 'mock-turnstile';
+          iframe.width = '300';
+          iframe.height = '65';
+          container.appendChild(iframe);
+          if (typeof opts?.callback === 'function') {
+            opts.callback('mock_ts_token_123');
+          }
+        }, 250);
+        return 'mock_wid_1';
+      },
+      remove() {},
+    };
+  }
+
+  if (!window.sessionStorage.getItem('__skel_seeded__')) {
+    window.sessionStorage.setItem('__skel_seeded__', '1');
+    localStorage.clear();
+    if (data.user) {
+      localStorage.setItem('fairshare_auth_session_v1', JSON.stringify({ user: data.user }));
+      localStorage.setItem('fairshare_user_accounts_v1', JSON.stringify(data.accounts));
+      localStorage.setItem('fairshare_active_account_id_v1', data.acc.id);
+      localStorage.setItem(`fairshare_settings_${data.acc.id}_ONLINE`, JSON.stringify(data.settings));
+      localStorage.setItem('fairshare_settings_acc_current_ONLINE', JSON.stringify(data.settings));
+      localStorage.setItem('fairshare_clean_settings_v1', JSON.stringify(data.settings));
+      localStorage.setItem(`fairshare_wallet_cash_${data.acc.id}_ONLINE`, JSON.stringify(data.settings.currentWalletCash));
+      if (data.corruptContactsCipher) {
+        localStorage.setItem(`fairshare_contacts_${data.acc.id}_ONLINE`, 'fs_aes_v1:bad_iv:bad_cipher');
+      } else {
+        localStorage.setItem(`fairshare_contacts_${data.acc.id}_ONLINE`, JSON.stringify(data.contacts));
+      }
+      localStorage.setItem(`fairshare_txs_${data.acc.id}_ONLINE`, JSON.stringify(data.transactions));
+      if (Array.isArray(data.notifications) && data.notifications.length > 0) {
+        localStorage.setItem(`fairshare_notifications_${data.acc.id}`, JSON.stringify(data.notifications));
+      }
+    }
+  }
+}
+
+async function main() {
+  const { chromium } = await loadPlaywright();
+  const browser = await chromium.launch({ headless: true });
+  const results = [];
+
+  async function runTest(name, fn) {
+    try {
+      await fn();
+      results.push({ name, ok: true });
+      console.log(`PASS  ${name}`);
+    } catch (err) {
+      results.push({ name, ok: false, error: err?.message || String(err) });
+      console.error(`FAIL  ${name}: ${err?.message || err}`);
+    }
+  }
+
+  // 1. Boot skeleton + CSP check on delayed JS bundle
+  await runTest('1. Boot skeleton renders immediately with zero CSP errors', async () => {
+    const ctx = await browser.newContext({ viewport: { width: 360, height: 780 } });
+    const page = await ctx.newPage();
+    const cspErrors = [];
+    page.on('console', (msg) => {
+      if (msg.type() === 'error' && /content security policy|csp/i.test(msg.text())) {
+        cspErrors.push(msg.text());
+      }
+    });
+    await page.route('**/src/main.tsx*', async (route) => {
+      await delay(500);
+      await route.continue();
+    });
+    await page.goto(TARGET_URL, { waitUntil: 'commit' });
+    await page.waitForSelector('[aria-label="Loading FairShare"]', { state: 'attached', timeout: 3000 });
+    await page.waitForSelector('button', { timeout: 10000 });
+    const bootStillVisible = await page.locator('[aria-label="Loading FairShare"]').count();
+    assert.equal(bootStillVisible, 0, 'Boot skeleton should disappear after React mounts');
+    assert.equal(cspErrors.length, 0, `CSP errors found: ${cspErrors.join(' | ')}`);
+    await ctx.close();
+  });
+
+  // 2. Hung IndexedDB does not stall bootstrap forever
+  await runTest('2. Hung indexedDB.open times out cleanly and mounts React', async () => {
+    const ctx = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+    const page = await ctx.newPage();
+    await page.addInitScript(() => {
+      try {
+        Object.defineProperty(window.indexedDB, 'open', {
+          configurable: true,
+          value: () => ({}),
+        });
+      } catch {}
+    });
+    await page.goto(TARGET_URL, { waitUntil: 'domcontentloaded' });
+    await page.waitForSelector('button', { timeout: 7000 });
+    assert.equal(await page.locator('[aria-label="Loading FairShare"]').count(), 0);
+    await ctx.close();
+  });
+
+  // 3. Corrupt fs_aes_v1 vault ciphertext never loops forever
+  await runTest('3. Corrupt fs_aes_v1 contacts ciphertext exits skeleton cleanly', async () => {
+    const ctx = await browser.newContext({ viewport: { width: 390, height: 844 } });
+    const page = await ctx.newPage();
+    await page.route('**/api/sync/restore*', async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ success: true, contacts: [], transactions: [], walletCash: 0 }),
+      });
+    });
+    await page.route('**/api/auth/validate-session*', async (route) => {
+      await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ valid: true }) });
+    });
+    await page.addInitScript(
+      seedInitScript,
+      buildSeedScript({ corruptContactsCipher: true })
+    );
+    await page.goto(TARGET_URL, { waitUntil: 'domcontentloaded' });
+    await page.waitForSelector('header', { timeout: 10000 });
+    await delay(1000);
+    const contactSkel = await page.locator('[aria-label="Loading contacts"]').count();
+    assert.equal(contactSkel, 0, 'Contacts skeleton should not remain stuck on corrupt ciphertext');
+    await ctx.close();
+  });
+
+  // 4. HeaderBalanceSkeleton visible and > 0px width on 360px Arabic mobile
+  await runTest('4. HeaderBalanceSkeleton never crushes to 0px on 360px Arabic mobile', async () => {
+    const ctx = await browser.newContext({ viewport: { width: 360, height: 780 } });
+    const page = await ctx.newPage();
+    let releaseRestore;
+    const restoreHeld = new Promise((r) => { releaseRestore = r; });
+    await page.route('**/api/sync/restore*', async (route) => {
+      await restoreHeld;
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ success: true, contacts: [], transactions: [], walletCash: 0 }),
+      });
+    });
+    await page.route('**/api/auth/validate-session*', async (route) => {
+      await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ valid: true }) });
+    });
+    await page.addInitScript(
+      seedInitScript,
+      buildSeedScript({ lang: 'ar', walletCash: 0, contacts: [], transactions: [] })
+    );
+    await page.goto(TARGET_URL, { waitUntil: 'domcontentloaded' });
+    await page.waitForSelector('header .animate-pulse', { timeout: 10000 });
+    const widths = await page.evaluate(() => {
+      return Array.from(document.querySelectorAll('header span.animate-pulse')).map((el) => {
+        const rect = el.getBoundingClientRect();
+        return { w: rect.width, h: rect.height, cls: el.className };
+      });
+    });
+    assert.ok(widths.length >= 6, `Expected >= 6 balance skeletons, got ${widths.length}`);
+    for (const item of widths) {
+      assert.ok(item.w >= 30, `Header skeleton crushed too narrow (${item.w}px): ${item.cls}`);
+      assert.ok(item.h >= 10, `Header skeleton height too small (${item.h}px): ${item.cls}`);
+    }
+    releaseRestore();
+    await delay(500);
+    await ctx.close();
+  });
+
+  // 5. Cached walletCash=500 is NOT hidden behind balance skeleton during slow restore
+  await runTest('5. Cached walletCash=500 stays visible during slow restore', async () => {
+    const ctx = await browser.newContext({ viewport: { width: 390, height: 844 } });
+    const page = await ctx.newPage();
+    await page.route('**/api/sync/restore*', async (route) => {
+      await delay(3000);
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ success: true, contacts: [], transactions: [], walletCash: 500 }),
+      });
+    });
+    await page.route('**/api/auth/validate-session*', async (route) => {
+      await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ valid: true }) });
+    });
+    await page.addInitScript(
+      seedInitScript,
+      buildSeedScript({ lang: 'en', walletCash: 500, contacts: [], transactions: [] })
+    );
+    await page.goto(TARGET_URL, { waitUntil: 'domcontentloaded' });
+    await page.waitForSelector('header', { timeout: 10000 });
+    await delay(400);
+    const headerText = await page.locator('header').innerText();
+    assert.ok(headerText.includes('500'), `Expected cached balance 500 to stay visible, got: ${headerText}`);
+    await ctx.close();
+  });
+
+  // 6. Accessibility: no nested role="status" + aria-label + prefers-reduced-motion
+  await runTest('6. Skeletons have aria-label, no nested role="status", and respect reduced motion', async () => {
+    const ctx = await browser.newContext({
+      viewport: { width: 1280, height: 800 },
+      reducedMotion: 'reduce',
+    });
+    const page = await ctx.newPage();
+    await page.route('**/api/sync/restore*', async (route) => {
+      await delay(4000);
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ success: true, contacts: [], transactions: [], walletCash: 0 }),
+      });
+    });
+    await page.route('**/api/auth/validate-session*', async (route) => {
+      await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ valid: true }) });
+    });
+    await page.addInitScript(
+      seedInitScript,
+      buildSeedScript({ lang: 'en', walletCash: 0 })
+    );
+    await page.goto(TARGET_URL, { waitUntil: 'domcontentloaded' });
+    await page.waitForSelector('[role="status"]', { timeout: 10000 });
+    const a11yReport = await page.evaluate(() => {
+      const statuses = Array.from(document.querySelectorAll('[role="status"]'));
+      const nested = statuses.filter((el) => el.parentElement?.closest('[role="status"]')).length;
+      const unlabeled = statuses.filter((el) => !el.getAttribute('aria-label') && !el.querySelector('.sr-only')).length;
+      const pulsingAnims = Array.from(document.querySelectorAll('.animate-pulse')).map(
+        (el) => getComputedStyle(el).animationName
+      );
+      return { count: statuses.length, nested, unlabeled, pulsingAnims };
+    });
+    assert.ok(a11yReport.count > 0, 'Expected at least one role="status" skeleton');
+    assert.equal(a11yReport.nested, 0, 'Found nested role="status" elements');
+    assert.equal(a11yReport.unlabeled, 0, 'Found unlabeled role="status" skeletons');
+    for (const anim of a11yReport.pulsingAnims) {
+      assert.equal(anim, 'none', `Expected reduced-motion to disable animate-pulse, got ${anim}`);
+    }
+    await ctx.close();
+  });
+
+  // 7. NotificationCenterModal shows empty state when notifications are empty even during slow restore
+  await runTest('7. NotificationCenterModal shows empty state immediately instead of stuck skeleton', async () => {
+    const ctx = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+    const page = await ctx.newPage();
+    await page.route('**/api/sync/restore*', async (route) => {
+      await delay(5000);
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ success: true, contacts: [], transactions: [], walletCash: 0 }),
+      });
+    });
+    await page.route('**/api/auth/validate-session*', async (route) => {
+      await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ valid: true }) });
+    });
+    await page.addInitScript(seedInitScript, buildSeedScript({ lang: 'en' }));
+    await page.goto(TARGET_URL, { waitUntil: 'domcontentloaded' });
+    await page.getByLabel('Notifications & Alerts').click();
+    await page.getByText('No notifications right now').waitFor({ timeout: 5000 });
+    assert.equal(await page.locator('[aria-label="Loading notifications"]').count(), 0);
+    await ctx.close();
+  });
+
+  // 8. Unverified account banner visible even when /api/auth/me is slow/failing
+  await runTest('8. Unverified account banner stays visible when server check fails', async () => {
+    const ctx = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+    const page = await ctx.newPage();
+    await page.route('**/api/sync/restore*', async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ success: true, contacts: [], transactions: [], walletCash: 0 }),
+      });
+    });
+    await page.route('**/api/auth/me*', async (route) => {
+      await route.fulfill({ status: 500, contentType: 'application/json', body: JSON.stringify({ success: false }) });
+    });
+    await page.route('**/api/auth/validate-session*', async (route) => {
+      await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ valid: true }) });
+    });
+    await page.addInitScript(seedInitScript, buildSeedScript({ lang: 'en', emailVerified: false }));
+    await page.goto(TARGET_URL, { waitUntil: 'domcontentloaded' });
+    await page.getByText('Account Not Verified Yet').waitFor({ timeout: 8000 });
+    await ctx.close();
+  });
+
+  // 9. AccountSecurityView shows single real account instead of 2 fake skeletons
+  await runTest('9. AccountSecurityView never hides a single real account behind skeletons', async () => {
+    const ctx = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+    const page = await ctx.newPage();
+    await page.route('**/api/sync/restore*', async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ success: true, contacts: [], transactions: [], walletCash: 0 }),
+      });
+    });
+    await page.route('**/api/sync/get-accounts*', async (route) => {
+      await delay(3000);
+      await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ success: true, accounts: [] }) });
+    });
+    await page.route('**/api/auth/validate-session*', async (route) => {
+      await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ valid: true }) });
+    });
+    await page.addInitScript(seedInitScript, buildSeedScript({ lang: 'en' }));
+    await page.goto(TARGET_URL, { waitUntil: 'domcontentloaded' });
+    await page.locator('aside button').filter({ hasText: /Account|Security/i }).first().click();
+    await page.getByText('@skel_user').first().waitFor({ timeout: 8000 });
+    assert.equal(await page.locator('[aria-label="Loading saved accounts"]').count(), 0);
+    await ctx.close();
+  });
+
+  // 10. FriendRequestsModal partial failure (status fails -> Retry works)
+  await runTest('10. FriendRequestsModal handles status failure with Retry recovery', async () => {
+    const ctx = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+    const page = await ctx.newPage();
+    let statusCalls = 0;
+    await page.route('**/api/sync/restore*', async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ success: true, contacts: [], transactions: [], walletCash: 0 }),
+      });
+    });
+    await page.route('**/api/auth/validate-session*', async (route) => {
+      await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ valid: true }) });
+    });
+    await page.route('**/api/friends/requests*', async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ success: true, incoming: [], friends: [] }),
+      });
+    });
+    await page.route('**/api/friends/status*', async (route) => {
+      statusCalls += 1;
+      if (statusCalls === 1) {
+        await route.fulfill({ status: 500, contentType: 'application/json', body: JSON.stringify({ success: false }) });
+      } else {
+        await route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({ success: true, remainingDailyQuota: 30, dailyQuotaTotal: 30, isBanned: false, emailVerified: true }),
+        });
+      }
+    });
+    await page.addInitScript(seedInitScript, buildSeedScript({ lang: 'en' }));
+    await page.goto(TARGET_URL, { waitUntil: 'domcontentloaded' });
+    await page.getByRole('button', { name: /Friend Requests/i }).first().click();
+    await page.getByRole('button', { name: /Send Request/i }).waitFor({ timeout: 8000 });
+    await page.getByRole('button', { name: /Send Request/i }).click();
+    await page.getByText('Failed to check sending status. Please try again.').waitFor({ timeout: 5000 });
+    await page.getByRole('button', { name: 'Retry' }).click();
+    await page.locator('input[placeholder*="username" i]').waitFor({ timeout: 5000 });
+    await ctx.close();
+  });
+
+  // 11. Built dist/index.html CSS matches dist/sw.js precache
+  await runTest('11. dist/index.html CSS asset exists and is precached in dist/sw.js', async () => {
+    const htmlPath = path.resolve('dist/index.html');
+    const swPath = path.resolve('dist/sw.js');
+    assert.ok(fs.existsSync(htmlPath), 'dist/index.html missing (run npm run build)');
+    assert.ok(fs.existsSync(swPath), 'dist/sw.js missing (run npm run build)');
+    const html = fs.readFileSync(htmlPath, 'utf8');
+    const sw = fs.readFileSync(swPath, 'utf8');
+    const cssMatches = html.match(/\/assets\/[^"']+\.css/g) || [];
+    assert.ok(cssMatches.length > 0, 'No CSS asset found in dist/index.html');
+    for (const cssUrl of cssMatches) {
+      const rel = cssUrl.replace(/^\//, '');
+      assert.ok(fs.existsSync(path.resolve('dist', rel)), `Missing built CSS file: dist/${rel}`);
+      assert.ok(sw.includes(rel), `CSS file not precached in dist/sw.js: ${rel}`);
+    }
+    assert.ok(sw.includes('index.html'), 'index.html not precached in dist/sw.js');
+  });
+
+  await browser.close();
+
+  const failed = results.filter((r) => !r.ok);
+  console.log(`\nSkeleton E2E Summary: ${results.length - failed.length}/${results.length} passed.`);
+  if (failed.length > 0) {
+    throw new Error(`Skeleton E2E failed: ${failed.length} test(s) failed`);
+  }
+}
+
+try {
+  await main();
+} finally {
+  if (__spawnedSrv && __spawnedSrv.pid) {
+    try { process.kill(-__spawnedSrv.pid, "SIGTERM"); } catch {}
+  }
+}
+
+}
+
 const PLAYWRIGHT_SUITES = [
   { id: 'e2e-browser', label: 'Core Chromium E2E (Sections 1-7)', run: __pw_e2eBrowser },
   { id: 'all-12-reload', label: 'All 12 Scenarios + Reload Persistence', run: __pw_all12Reload },
@@ -31015,6 +31714,8 @@ const PLAYWRIGHT_SUITES = [
   { id: 'exhaustive-ui-gaps', label: 'Exhaustive UI Gaps (TabletNav, Archive, ClearAll, DupWarn, Enter/DblClick, Offline, 5xx)', run: __pw_exhaustiveUiGaps },
   { id: 'deep-audit-delta', label: 'Deep Audit Delta E2E (ErrorBoundary Crash, Active Log, PWA Prompt, PatternLock Touch, Escape, OTP Timer, 10 waitForResponse Hooks)', run: __pw_deepAuditDelta },
   { id: 'audit-hardening-delta', label: 'Audit Hardening Delta E2E (AntiBot Auto-Refresh Retry, 5x OTP Lockout, KWD 3-Decimal, Deadline Dedup, fixedRatesFromUSD, Wrong Old Password, Outbox Escape)', run: __pw_auditHardeningDelta },
+  { id: 'idempotency-e2e', label: 'Idempotency, Double-Click Guards, Tab Visibility & BroadcastChannel Debounce E2E', run: __pw_idempotencyE2e },
+  { id: 'skeleton-e2e', label: 'Boot Skeleton, Vault Hydration, A11y & Precache E2E (11 Tests)', run: __pw_skeletonE2e },
 ];
 
 export async function runAllPlaywrightSuites() {
@@ -31061,6 +31762,8 @@ export async function runAllPlaywrightSuites() {
       jobs = [
         { label: 'Audit Gaps & Remaining UI Flows E2E', run: __pw_auditGaps, env: { E2E_FORCE_SPAWN_SERVER: 'true' } },
         { label: 'Deep UI & Browser Vault Gaps E2E', run: __pw_deepUiGaps, env: { E2E_FORCE_SPAWN_SERVER: 'true' } },
+        { label: 'Idempotency & BroadcastChannel Debounce E2E', run: __pw_idempotencyE2e },
+        { label: 'Boot Skeleton, Vault Hydration, A11y & Precache E2E', run: __pw_skeletonE2e },
       ];
     } else {
       throw new Error(`Unknown --part=${partArg}. Valid: 1..7`);

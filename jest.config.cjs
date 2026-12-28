@@ -22,7 +22,7 @@ module.exports = {
     '^(\\.{1,2}/.*)\\.js$': '$1',
     '^@/(.*)$': '<rootDir>/$1',
   },
-  testMatch: ['**/tests/experimental.test.ts', '**/tests/**/*.test.ts', '**/*.spec.ts'],
+  testMatch: ['**/tests/experimental.test.ts'],
   testTimeout: 30000,
   verbose: true,
   reporters: [['default', { summaryThreshold: 0 }], 'github-actions'],

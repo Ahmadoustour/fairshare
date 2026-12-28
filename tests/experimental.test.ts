@@ -61,6 +61,13 @@ import { NegotiateDebtModal } from '../src/components/NegotiateDebtModal';
 import { BottomTabBar } from '../src/components/BottomTabBar';
 import { ErrorBoundary } from '../src/components/ErrorBoundary';
 import { PWAInstallBanner } from '../src/components/PWAInstallButton';
+// --- Imports added for consolidated suites (bloom-filters, client-dedup-retries, idempotency-concurrency, image-upload-validation, tx-id-security, unicode-case-mapping, vault-hydration) ---
+import { BloomFilter, CountingBloomFilter, RotatingBloomFilter, TRUSTED_EMAIL_DOMAINS, bloomFilters, resetAllBloomFilters, normalizeFilterUsername, normalizeFilterId, normalizeFilterPassword } from "../api/bloomFilters";
+import { isDisposableEmail, validatePasswordStrength, base32ToBuffer, asciiToLowerCase as serverAsciiToLowerCase, canonicalizeEmail as serverCanonicalizeEmail, areEmailsEqual as serverAreEmailsEqual, validateEmail as serverValidateEmail, sanitizeUsername, normalizeBackupCode, encodeSplitEntityFilename } from "../api/index";
+import { TRUSTED_EMAIL_DOMAINS_CLIENT } from "../src/utils/authValidation";
+import { isAllowedImageUploadFile, compressImageFileToBase64, MAX_AVATAR_FILE_BYTES } from "../src/utils/imageUtils";
+import { asciiToLowerCase as clientAsciiToLowerCase, canonicalizeEmail as clientCanonicalizeEmail, areEmailsEqual as clientAreEmailsEqual } from "../src/utils/canonicalEmail";
+import { isVaultKeyHydrating, safeProtectedGet, safeProtectedSet } from "../src/services/storageService";
 
 const __TEST_SHARD_TOTAL = Number(process.env.TEST_SHARD_TOTAL || 0);
 const __TEST_SHARD_INDEX = Number(process.env.TEST_SHARD_INDEX || 0);
@@ -85,6 +92,8 @@ function __captureSuiteGlobals() {
   return {
     fetch: globalThis.fetch,
     localStorage: (globalThis as any).localStorage,
+    sessionStorage: (globalThis as any).sessionStorage,
+    customEventDesc: Object.getOwnPropertyDescriptor(globalThis, "CustomEvent"),
     navigatorDesc: Object.getOwnPropertyDescriptor(globalThis, 'navigator'),
     windowDesc: Object.getOwnPropertyDescriptor(globalThis, 'window'),
     indexedDBDesc: Object.getOwnPropertyDescriptor(globalThis, 'indexedDB'),
@@ -123,6 +132,15 @@ function __restoreSuiteGlobals(snap: ReturnType<typeof __captureSuiteGlobals>) {
     }
   } catch {}
   __restoreDesc('navigator', snap.navigatorDesc);
+  try {
+    if ((snap as any).sessionStorage) {
+      (globalThis as any).sessionStorage = (snap as any).sessionStorage;
+      try { (snap as any).sessionStorage.clear(); } catch {}
+    } else {
+      delete (globalThis as any).sessionStorage;
+    }
+  } catch {}
+  __restoreDesc('CustomEvent', (snap as any).customEventDesc);
   __restoreDesc('window', snap.windowDesc);
   __restoreDesc('indexedDB', snap.indexedDBDesc);
   __restoreDesc('PublicKeyCredential', snap.pkcDesc);
@@ -102147,3 +102165,3688 @@ describe('[Suite] Final 7 Security Hardening & Consistency Safeguards', () => {
   });
 });
 
+if (__shouldRunExperimentalSuite(58, 'bloom-filters.test.ts')) {
+  describe('[Suite] bloom-filters.test.ts', () => {
+    let __snap: ReturnType<typeof __captureSuiteGlobals>;
+    beforeAll(() => { __snap = __captureSuiteGlobals(); });
+    afterAll(() => { __restoreSuiteGlobals(__snap); });
+    (() => {
+describe('BloomFilter', () => {
+  test('guarantees zero false negatives and low false positive rate', () => {
+    const expected = 2000;
+    const bf = new BloomFilter(expected, 0.01);
+    for (let i = 0; i < expected; i++) {
+      bf.add(`user_${i}`);
+    }
+    // Zero false negatives
+    for (let i = 0; i < expected; i++) {
+      expect(bf.has(`user_${i}`)).toBe(true);
+    }
+    // Empirical FPR should stay well below a generous 3% ceiling for 1% target
+    let falsePositives = 0;
+    const probes = 3000;
+    for (let i = 0; i < probes; i++) {
+      if (bf.has(`absent_${i}`)) falsePositives++;
+    }
+    expect(falsePositives / probes).toBeLessThan(0.03);
+  });
+
+  test('serializes and deserializes cleanly', () => {
+    const bf = new BloomFilter(500, 0.005);
+    bf.add('usr-alpha');
+    bf.add('usr-beta');
+    const serialized = bf.serialize();
+    const restored = BloomFilter.deserialize(serialized);
+    expect(restored.has('usr-alpha')).toBe(true);
+    expect(restored.has('usr-beta')).toBe(true);
+    expect(restored.size).toBe(2);
+    expect(restored.has('usr-never-added-xyz')).toBe(false);
+  });
+
+  test('clear resets membership and hydrated flag', () => {
+    const bf = new BloomFilter(200, 0.01);
+    bf.add('key-1');
+    bf.setHydrated(true);
+    expect(bf.isHydrated()).toBe(true);
+    bf.clear();
+    expect(bf.has('key-1')).toBe(false);
+    expect(bf.isHydrated()).toBe(false);
+    expect(bf.size).toBe(0);
+  });
+});
+
+describe('CountingBloomFilter', () => {
+  test('supports adding and removing usernames/emails cleanly for immediate reuse', () => {
+    const cbf = new CountingBloomFilter(1000, 0.005);
+    const uname = normalizeFilterUsername('@AhmadTest');
+    const email = 'ahmad.test@example.com';
+
+    cbf.add(uname);
+    cbf.add(email);
+    expect(cbf.has(uname)).toBe(true);
+    expect(cbf.has(email)).toBe(true);
+
+    // Simulate account deletion
+    cbf.remove(uname);
+    cbf.remove(email);
+    expect(cbf.has(uname)).toBe(false);
+    expect(cbf.has(email)).toBe(false);
+
+    // Removing a non-existent key must not corrupt unrelated keys
+    cbf.add('keep-me');
+    cbf.remove('never-existed-12345');
+    expect(cbf.has('keep-me')).toBe(true);
+  });
+
+  test('saturates counters at 255 without wrapping to zero', () => {
+    const cbf = new CountingBloomFilter(128, 0.01);
+    for (let i = 0; i < 300; i++) {
+      cbf.add('hot-key');
+    }
+    expect(cbf.has('hot-key')).toBe(true);
+    // Even after remove attempts on saturated buckets, it must never wrap around to false
+    cbf.remove('hot-key');
+    expect(cbf.has('hot-key')).toBe(true);
+  });
+});
+
+describe('RotatingBloomFilter', () => {
+  test('retains items across one rotation and expires them after two windows', () => {
+    const windowMs = 60_000;
+    const t0 = 1_700_000_000_000;
+    const rbf = new RotatingBloomFilter(500, 0.005, windowMs, t0);
+
+    rbf.add('tok-1', t0);
+    expect(rbf.has('tok-1', t0 + 10_000)).toBe(true);
+
+    // After 1 window: moved to previous generation, still visible
+    expect(rbf.has('tok-1', t0 + windowMs + 5_000)).toBe(true);
+    rbf.add('tok-2', t0 + windowMs + 5_000);
+    expect(rbf.has('tok-2', t0 + windowMs + 6_000)).toBe(true);
+
+    // After 2 windows from t0: tok-1 is rotated out, tok-2 moves to previous and stays visible
+    expect(rbf.has('tok-1', t0 + windowMs * 2 + 10_000)).toBe(false);
+    expect(rbf.has('tok-2', t0 + windowMs * 2 + 10_000)).toBe(true);
+
+    // After 3 windows from t0: both rotated out
+    expect(rbf.has('tok-2', t0 + windowMs * 3 + 20_000)).toBe(false);
+  });
+});
+
+describe('FairShare Bloom filter integration', () => {
+  beforeEach(() => {
+    resetAllBloomFilters();
+  });
+
+  test('normalizes inputs consistently', () => {
+    expect(normalizeFilterUsername('  @User_Name  ')).toBe('user_name');
+    expect(normalizeFilterId('  USR-ABC  ')).toBe('usr-abc');
+    expect(normalizeFilterPassword('  PaSs\uFF11\uFF12 ')).toBe('pass12');
+  });
+
+  test('trusted email domains are whitelisted on both server and client', () => {
+    for (const domain of TRUSTED_EMAIL_DOMAINS) {
+      expect(isDisposableEmail(`user@${domain}`)).toBe(false);
+    }
+    for (const domain of TRUSTED_EMAIL_DOMAINS_CLIENT) {
+      expect(isDisposableEmailClient(`user@${domain}`)).toBe(false);
+    }
+    expect(isDisposableEmail('spam@mailinator.com')).toBe(true);
+    expect(isDisposableEmail('spam@yopmail.com')).toBe(true);
+    expect(isDisposableEmailClient('spam@tempmail.com')).toBe(true);
+  });
+
+  test('password strength checks common passwords Bloom filter without blocking strong passwords', () => {
+    expect(validatePasswordStrength('qwerty123').valid).toBe(false);
+    expect(validatePasswordStrength('password123').valid).toBe(false);
+    expect(validatePasswordStrength('Str0ng!Password123').valid).toBe(true);
+  });
+
+  test('resetAllBloomFilters clears mutable/rotating filters but preserves static filters', () => {
+    bloomFilters.revokedUsers.add('usr-revoked-1');
+    bloomFilters.registeredUsers.add('alice');
+    bloomFilters.retiredEmails.add('old@example.com');
+    bloomFilters.userLedgerKeys.add('usr-ledger-1');
+    bloomFilters.expiredPrepaidRefunds.add('tx-refund-1');
+    bloomFilters.pendingRegistrations.add('pending@example.com');
+    bloomFilters.pendingEmailVerifications.add('verif@example.com');
+    bloomFilters.pendingPasswordResets.add('reset@example.com');
+    bloomFilters.pendingEmailChanges.add('change@example.com');
+    bloomFilters.pendingAccountDeletions.add('del@example.com');
+    bloomFilters.revokedSessionTokens.add('tok-revoked-1');
+    bloomFilters.consumedStepUpTokens.add('stepup-1');
+
+    resetAllBloomFilters();
+
+    expect(bloomFilters.revokedUsers.has('usr-revoked-1')).toBe(false);
+    expect(bloomFilters.registeredUsers.has('alice')).toBe(false);
+    expect(bloomFilters.retiredEmails.has('old@example.com')).toBe(false);
+    expect(bloomFilters.userLedgerKeys.has('usr-ledger-1')).toBe(false);
+    expect(bloomFilters.expiredPrepaidRefunds.has('tx-refund-1')).toBe(false);
+    expect(bloomFilters.pendingRegistrations.has('pending@example.com')).toBe(false);
+    expect(bloomFilters.pendingEmailVerifications.has('verif@example.com')).toBe(false);
+    expect(bloomFilters.pendingPasswordResets.has('reset@example.com')).toBe(false);
+    expect(bloomFilters.pendingEmailChanges.has('change@example.com')).toBe(false);
+    expect(bloomFilters.pendingAccountDeletions.has('del@example.com')).toBe(false);
+    expect(bloomFilters.revokedSessionTokens.has('tok-revoked-1')).toBe(false);
+    expect(bloomFilters.consumedStepUpTokens.has('stepup-1')).toBe(false);
+
+    // Static filters remain hydrated and active
+    expect(bloomFilters.commonPasswords.isHydrated()).toBe(true);
+    expect(bloomFilters.commonPasswords.has('qwerty123')).toBe(true);
+    expect(bloomFilters.disposableDomains.isHydrated()).toBe(true);
+    expect(bloomFilters.disposableDomains.has('mailinator.com')).toBe(true);
+  });
+
+  test('regression: repeated identical saves via set-diff never saturate CountingBloomFilter', () => {
+    const syncIdentity = (
+      prev: { id: string; username: string; email: string } | null,
+      next: { id: string; username: string; email: string }
+    ) => {
+      const prevKeys = new Set<string>();
+      if (prev) {
+        prevKeys.add(normalizeFilterId(prev.id));
+        prevKeys.add(normalizeFilterUsername(prev.username));
+        prevKeys.add(prev.email.trim().toLowerCase());
+      }
+      const nextKeys = new Set<string>([
+        normalizeFilterId(next.id),
+        normalizeFilterUsername(next.username),
+        next.email.trim().toLowerCase(),
+      ]);
+      for (const k of prevKeys) {
+        if (!nextKeys.has(k)) bloomFilters.registeredUsers.remove(k);
+      }
+      for (const k of nextKeys) {
+        if (!prevKeys.has(k)) bloomFilters.registeredUsers.add(k);
+      }
+    };
+
+    const user = { id: 'usr-repeat-1', username: 'RepeatUser', email: 'repeat@example.com' };
+    syncIdentity(null, user);
+    // Simulate 300 wallet/login saves without changing identity fields
+    for (let i = 0; i < 300; i++) {
+      syncIdentity(user, user);
+    }
+    expect(bloomFilters.registeredUsers.has('repeatuser')).toBe(true);
+
+    // Change username & email -> old removed, new added
+    const renamed = { id: 'usr-repeat-1', username: 'RenamedUser', email: 'renamed@example.com' };
+    syncIdentity(user, renamed);
+    expect(bloomFilters.registeredUsers.has('repeatuser')).toBe(false);
+    expect(bloomFilters.registeredUsers.has('repeat@example.com')).toBe(false);
+    expect(bloomFilters.registeredUsers.has('renameduser')).toBe(true);
+    expect(bloomFilters.registeredUsers.has('renamed@example.com')).toBe(true);
+
+    // Delete account -> all keys cleanly drop to false (no saturation / ghost entries)
+    bloomFilters.registeredUsers.remove('usr-repeat-1');
+    bloomFilters.registeredUsers.remove('renameduser');
+    bloomFilters.registeredUsers.remove('renamed@example.com');
+    expect(bloomFilters.registeredUsers.has('usr-repeat-1')).toBe(false);
+    expect(bloomFilters.registeredUsers.has('renameduser')).toBe(false);
+    expect(bloomFilters.registeredUsers.has('renamed@example.com')).toBe(false);
+  });
+
+  test('regression: pending flow filters stay visible across userId, username, and canonical email aliases', () => {
+    const aliases = ['usr-pend-9', 'pending_user', 'pend.user@gmail.com', 'penduser@gmail.com'];
+    for (const a of aliases) {
+      bloomFilters.pendingEmailChanges.add(normalizeFilterId(a));
+      bloomFilters.pendingAccountDeletions.add(normalizeFilterId(a));
+    }
+    for (const a of aliases) {
+      expect(bloomFilters.pendingEmailChanges.has(a)).toBe(true);
+      expect(bloomFilters.pendingAccountDeletions.has(a)).toBe(true);
+    }
+  });
+
+  test('regression: retiredEmails single-add when canonical equals clean allows clean removal', () => {
+    const map = new Map<string, boolean>();
+    const clean = 'retired.same@example.com';
+    const canon = clean; // non-Gmail: canonical equals clean
+    const hadClean = map.has(clean);
+    const hadCanon = canon !== clean && map.has(canon);
+    map.set(clean, true);
+    if (!hadClean) bloomFilters.retiredEmails.add(clean);
+    if (canon !== clean && !hadCanon) bloomFilters.retiredEmails.add(canon);
+
+    expect(bloomFilters.retiredEmails.has(clean)).toBe(true);
+    bloomFilters.retiredEmails.remove(clean);
+    expect(bloomFilters.retiredEmails.has(clean)).toBe(false);
+  });
+
+  test('regression: userLedgerKeys only adds when owner index transitions from empty to non-empty', () => {
+    const owner = 'usr-ledger-dedup';
+    const existingList: string[] = [];
+    const wasEmpty = existingList.length === 0;
+    existingList.push('ledger_1');
+    if (wasEmpty) bloomFilters.userLedgerKeys.add(owner);
+
+    // Subsequent saves do not double-add
+    for (let i = 2; i <= 300; i++) {
+      const stillEmpty = existingList.length === 0;
+      existingList.push(`ledger_${i}`);
+      if (stillEmpty) bloomFilters.userLedgerKeys.add(owner);
+    }
+    expect(bloomFilters.userLedgerKeys.has(owner)).toBe(true);
+    bloomFilters.userLedgerKeys.remove(owner);
+    expect(bloomFilters.userLedgerKeys.has(owner)).toBe(false);
+  });
+});
+
+    })();
+  });
+}
+
+if (__shouldRunExperimentalSuite(59, 'client-dedup-retries.test.ts')) {
+  describe('[Suite] client-dedup-retries.test.ts', () => {
+    let __snap: ReturnType<typeof __captureSuiteGlobals>;
+    beforeAll(() => { __snap = __captureSuiteGlobals(); });
+    afterAll(() => { __restoreSuiteGlobals(__snap); });
+    (() => {
+function createMemoryStorage(): Storage {
+  const store = new Map<string, string>();
+  return {
+    get length() {
+      return store.size;
+    },
+    clear() {
+      store.clear();
+    },
+    getItem(key: string) {
+      return store.has(key) ? store.get(key)! : null;
+    },
+    key(index: number) {
+      return Array.from(store.keys())[index] ?? null;
+    },
+    removeItem(key: string) {
+      store.delete(key);
+    },
+    setItem(key: string, value: string) {
+      store.set(key, String(value));
+    },
+  };
+}
+
+
+const localStorageMock = createMemoryStorage();
+const sessionStorageMock = createMemoryStorage();
+const deferred = <T,>() => {
+  let resolve!: (v: T) => void;
+  let reject!: (e: any) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+};
+
+const jsonResponse = (body: any, status = 200) =>
+  ({
+    ok: status >= 200 && status < 300,
+    status,
+    statusText: status === 200 ? 'OK' : 'Error',
+    headers: { get: (k: string) => (k.toLowerCase() === 'content-type' ? 'application/json' : null) },
+    text: async () => JSON.stringify(body),
+    json: async () => body,
+    clone() {
+      return this;
+    },
+  }) as unknown as Response;
+
+const htmlResponse = (html: string, status = 503) =>
+  ({
+    ok: false,
+    status,
+    statusText: 'Service Unavailable',
+    headers: { get: (k: string) => (k.toLowerCase() === 'content-type' ? 'text/html' : null) },
+    text: async () => html,
+    json: async () => {
+      throw new SyntaxError('Unexpected token < in JSON');
+    },
+    clone() {
+      return this;
+    },
+  }) as unknown as Response;
+
+describe('Client Deduplication, Coalescing, Backup Queue & Retry Caps', () => {
+  let apiService: typeof import('../src/services/apiService').apiService;
+  let flushPendingBackupsNow: typeof import('../src/services/apiService').flushPendingBackupsNow;
+  let cancelPendingBackupsForAccount: typeof import('../src/services/apiService').cancelPendingBackupsForAccount;
+  let syncRealExchangeRates: typeof import('../src/utils/currencyRates').syncRealExchangeRates;
+  let fetchMock: jest.MockedFunction<typeof fetch>;
+
+  beforeAll(async () => {
+    (globalThis as any).localStorage = localStorageMock;
+    (globalThis as any).sessionStorage = sessionStorageMock;
+    (globalThis as any).window = {
+      location: { protocol: "http:", origin: "http://localhost:3000", href: "http://localhost:3000/", hostname: "localhost" },
+      localStorage: localStorageMock,
+      sessionStorage: sessionStorageMock,
+      addEventListener: jest.fn(),
+      removeEventListener: jest.fn(),
+      dispatchEvent: jest.fn(),
+    };
+    if (!(globalThis as any).navigator) {
+      (globalThis as any).navigator = { onLine: true, userAgent: "Mozilla/5.0 JestClientTest" };
+    }
+    const apiMod = await import('../src/services/apiService');
+    apiService = apiMod.apiService;
+    flushPendingBackupsNow = apiMod.flushPendingBackupsNow;
+    cancelPendingBackupsForAccount = apiMod.cancelPendingBackupsForAccount;
+    const fxMod = await import('../src/utils/currencyRates');
+    syncRealExchangeRates = fxMod.syncRealExchangeRates;
+  });
+
+  beforeEach(() => {
+    localStorageMock.clear();
+    sessionStorageMock.clear();
+    localStorageMock.setItem('fairshare_auth_token', 'test-bearer-token');
+    fetchMock = jest.fn() as jest.MockedFunction<typeof fetch>;
+    (globalThis as any).fetch = fetchMock;
+  });
+
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  describe('1. dedupeRead coalesces all 11 read methods & getHandshakeToken', () => {
+    const cases: Array<{ name: string; run: () => Promise<any>; payload: any; runDifferentScope?: () => Promise<any> }> = [
+      {
+        name: 'refreshSessionUser',
+        run: () => apiService.refreshSessionUser(),
+        payload: { success: true, user: { id: 'u1', username: 'alice', email: 'a@b.com', name: 'Alice' } },
+      },
+      {
+        name: 'fetchServerUser',
+        run: () => apiService.fetchServerUser('u1', 'alice'),
+        payload: { success: true, user: { id: 'u1', username: 'alice', email: 'a@b.com', name: 'Alice' } },
+        runDifferentScope: () => apiService.fetchServerUser('u2', 'bob'),
+      },
+      {
+        name: 'resolveIdentifier',
+        run: () => apiService.resolveIdentifier('alice'),
+        payload: { success: true, username: 'alice', email: 'a@b.com' },
+        runDifferentScope: () => apiService.resolveIdentifier('bob'),
+      },
+      {
+        name: 'checkAvailability (no external AbortSignal)',
+        run: () => apiService.checkAvailability({ username: 'alice', email: 'a@b.com', handshakeToken: 'hs1' }),
+        payload: { usernameTaken: false, emailTaken: false, serverVerified: true },
+        runDifferentScope: () => apiService.checkAvailability({ username: 'bob', email: 'b@b.com', handshakeToken: 'hs1' }),
+      },
+      {
+        name: 'restoreLedger',
+        run: () => apiService.restoreLedger({ userId: 'u1', accountId: 'u1', mode: 'ONLINE' }),
+        payload: { success: true, contacts: [], transactions: [], walletCash: 0 },
+        runDifferentScope: () => apiService.restoreLedger({ userId: 'u2', accountId: 'u2', mode: 'ONLINE' }),
+      },
+      {
+        name: 'getUserAccounts',
+        run: () => apiService.getUserAccounts('u1'),
+        payload: { success: true, accounts: [] },
+        runDifferentScope: () => apiService.getUserAccounts('u2'),
+      },
+      {
+        name: 'validateSession',
+        run: () => apiService.validateSession('tok-a'),
+        payload: { valid: true },
+        runDifferentScope: () => apiService.validateSession('tok-b'),
+      },
+      {
+        name: 'getFriendRequests',
+        run: () => apiService.getFriendRequests('alice', 'u1'),
+        payload: { success: true, incoming: [], outgoing: [] },
+        runDifferentScope: () => apiService.getFriendRequests('bob', 'u2'),
+      },
+      {
+        name: 'getFriendStatus',
+        run: () => apiService.getFriendStatus('alice', 'u1'),
+        payload: { success: true, friends: [], pendingUsernames: [] },
+        runDifferentScope: () => apiService.getFriendStatus('bob', 'u2'),
+      },
+      {
+        name: 'getServerNotifications',
+        run: () => apiService.getServerNotifications('alice', 'u1'),
+        payload: { success: true, notifications: [] },
+        runDifferentScope: () => apiService.getServerNotifications('bob', 'u2'),
+      },
+      {
+        name: 'checkAccountDeletionPreflight',
+        run: () => apiService.checkAccountDeletionPreflight({ userId: 'u1', username: 'alice' }),
+        payload: { success: true, canDelete: true },
+        runDifferentScope: () => apiService.checkAccountDeletionPreflight({ userId: 'u2', username: 'bob' }),
+      },
+    ];
+
+    for (const c of cases) {
+      it(`${c.name} coalesces concurrent calls, separates scopes, and cleans up after resolution`, async () => {
+        const d = deferred<Response>();
+        fetchMock.mockReturnValueOnce(d.promise);
+
+        const p1 = c.run();
+        const p2 = c.run();
+        await Promise.resolve();
+        await Promise.resolve();
+        expect(fetchMock).toHaveBeenCalledTimes(1);
+
+        if (c.runDifferentScope) {
+          const d2 = deferred<Response>();
+          fetchMock.mockReturnValueOnce(d2.promise);
+          const pOther = c.runDifferentScope();
+          await Promise.resolve();
+          await Promise.resolve();
+          expect(fetchMock).toHaveBeenCalledTimes(2);
+          d2.resolve(jsonResponse(c.payload));
+          await pOther;
+        }
+
+        d.resolve(jsonResponse(c.payload));
+        await Promise.all([p1, p2]);
+
+        // After completion, a subsequent call MUST issue a fresh fetch (no stale cache lock)
+        const expectedBefore = fetchMock.mock.calls.length;
+        fetchMock.mockResolvedValueOnce(jsonResponse(c.payload));
+        await c.run();
+        expect(fetchMock.mock.calls.length).toBe(expectedBefore + 1);
+      });
+    }
+
+    it('checkAvailability bypasses dedupeRead when caller passes an external AbortSignal', async () => {
+      const d1 = deferred<Response>();
+      const d2 = deferred<Response>();
+      fetchMock.mockReturnValueOnce(d1.promise).mockReturnValueOnce(d2.promise);
+
+      const ac1 = new AbortController();
+      const ac2 = new AbortController();
+      const p1 = apiService.checkAvailability({ username: 'same', handshakeToken: 'hs1' }, ac1.signal);
+      const p2 = apiService.checkAvailability({ username: 'same', handshakeToken: 'hs1' }, ac2.signal);
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+      d1.resolve(jsonResponse({ usernameTaken: false, emailTaken: false, serverVerified: true }));
+      d2.resolve(jsonResponse({ usernameTaken: false, emailTaken: false, serverVerified: true }));
+      await Promise.all([p1, p2]);
+    });
+
+    it('dedupeRead cleans up immediately on rejection so the next call retries cleanly', async () => {
+      fetchMock.mockRejectedValueOnce(new Error('network down'));
+      fetchMock.mockRejectedValueOnce(new Error('network down')); // restoreLedger retry attempt 2
+      const firstBatch = await Promise.all([
+        apiService.restoreLedger({ userId: 'u_err', accountId: 'u_err', mode: 'ONLINE' }),
+        apiService.restoreLedger({ userId: 'u_err', accountId: 'u_err', mode: 'ONLINE' }),
+      ]);
+      expect(firstBatch[0].success).toBe(false);
+      expect(firstBatch[1].success).toBe(false);
+      expect(fetchMock).toHaveBeenCalledTimes(2); // coalesced pair shared the single 2-attempt loop
+
+      fetchMock.mockResolvedValueOnce(jsonResponse({ success: true, contacts: [], transactions: [], walletCash: 10 }));
+      const next = await apiService.restoreLedger({ userId: 'u_err', accountId: 'u_err', mode: 'ONLINE' });
+      expect(next.success).toBe(true);
+      expect(fetchMock).toHaveBeenCalledTimes(3);
+    });
+
+    it('getHandshakeToken coalesces concurrent calls via handshakeFetchPromise and clears on failure', async () => {
+      const d = deferred<Response>();
+      fetchMock.mockReturnValueOnce(d.promise);
+      const [h1, h2] = [apiService.getHandshakeToken(true), apiService.getHandshakeToken(true)];
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      d.resolve(jsonResponse({ success: false }, 500));
+      const [r1, r2] = await Promise.all([h1, h2]);
+      expect(r1).toBeNull();
+      expect(r2).toBeNull();
+
+      fetchMock.mockResolvedValueOnce(jsonResponse({ success: true, token: 'hs-fresh-tok', expiresInSec: 300 }));
+      const r3 = await apiService.getHandshakeToken(true);
+      expect(r3).toBe('hs-fresh-tok');
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+    });
+  });
+
+  describe('2. syncRealExchangeRates coalescing & open.er-api fallback', () => {
+    it('coalesces concurrent rate sync calls into one request, cleans up, and falls back to open.er-api.com', async () => {
+      const d = deferred<Response>();
+      fetchMock.mockReturnValueOnce(d.promise);
+      const p1 = syncRealExchangeRates(false);
+      const p2 = syncRealExchangeRates(false);
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      expect(String(fetchMock.mock.calls[0][0])).toContain('/api/rates/status');
+
+      d.resolve(jsonResponse({ success: true, isStale: false, lastUpdated: Date.now(), rates: { USD: 1, EUR: 0.92, LBP: 89500 } }));
+      const [res1, res2] = await Promise.all([p1, p2]);
+      expect(res1.success).toBe(true);
+      expect(res2.success).toBe(true);
+
+      // Next call falls back to open.er-api.com when server returns stale/failure
+      fetchMock
+        .mockResolvedValueOnce(jsonResponse({ success: false, isStale: true }, 503))
+        .mockResolvedValueOnce(jsonResponse({ rates: { USD: 1, EUR: 0.91, LBP: 89500 }, time_last_update_utc: 'Sat, 01 Jan 2026' }));
+      const fallbackRes = await syncRealExchangeRates(true);
+      expect(fallbackRes.success).toBe(true);
+      expect(String(fetchMock.mock.calls[2][0])).toContain('open.er-api.com');
+    });
+  });
+
+  describe('3. backupLedger sequential draining & flushPendingBackupsNow race guard', () => {
+    it('drains queued backup sequentially while flushPendingBackupsNow skips activeBackupLoops', async () => {
+      const d1 = deferred<Response>();
+      const d2 = deferred<Response>();
+      fetchMock.mockReturnValueOnce(d1.promise).mockReturnValueOnce(d2.promise);
+
+      const baseParams = {
+        userId: 'u_bkp',
+        accountId: 'u_bkp',
+        mode: 'ONLINE' as const,
+        contacts: [],
+        transactions: [],
+        walletCash: 100,
+      };
+
+      const p1 = apiService.backupLedger(baseParams);
+      // Queue a second snapshot while first is still in flight
+      const p2 = apiService.backupLedger({ ...baseParams, walletCash: 200 });
+      // flushPendingBackupsNow MUST skip queueKey because activeBackupLoops holds it
+      flushPendingBackupsNow();
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+
+      d1.resolve(jsonResponse({ success: true, walletCash: 100 }));
+      await p1;
+      // Now loop drains slot #2 sequentially
+      await new Promise((r) => setTimeout(r, 20));
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+      d2.resolve(jsonResponse({ success: true, walletCash: 200 }));
+      await p2;
+
+      // Cancel helper prevents queued backup from firing
+      cancelPendingBackupsForAccount('u_bkp', 'u_bkp');
+    });
+  });
+
+  describe('4. Bounded retries (max 2 attempts), stable x-idempotency-key & registerResendOtp no-fallback', () => {
+    it('registerResendOtp retries once with identical x-idempotency-key on 503 HTML and does NOT fall back on non-404', async () => {
+      fetchMock
+        .mockResolvedValueOnce(htmlResponse('<html>503</html>', 503))
+        .mockResolvedValueOnce(jsonResponse({ success: true, message: 'sent' }, 200));
+
+      const res = await apiService.registerResendOtp('alice@example.com');
+      expect(res.success).toBe(true);
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+      const url1 = String(fetchMock.mock.calls[0][0]);
+      const url2 = String(fetchMock.mock.calls[1][0]);
+      expect(url1).toBe('/api/auth/register-resend-otp');
+      expect(url2).toBe('/api/auth/register-resend-otp');
+      const k1 = (fetchMock.mock.calls[0][1]?.headers as any)?.['x-idempotency-key'];
+      const k2 = (fetchMock.mock.calls[1][1]?.headers as any)?.['x-idempotency-key'];
+      expect(k1).toBeTruthy();
+      expect(k1).toBe(k2);
+
+      // Non-404 JSON error (e.g. 429 cooldown) must NOT fall back to /api/auth/resend-otp
+      fetchMock.mockReset();
+      fetchMock.mockResolvedValueOnce(jsonResponse({ success: false, rateLimitExceeded: true, error: 'cooldown' }, 429));
+      const r429 = await apiService.registerResendOtp('alice@example.com');
+      expect(r429.success).toBe(false);
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      expect(String(fetchMock.mock.calls[0][0])).toBe('/api/auth/register-resend-otp');
+    });
+
+    it('caps transient HTML 503 retries at 2 total attempts and preserves identical x-idempotency-key', async () => {
+      const checkPair = async (fn: () => Promise<any>) => {
+        fetchMock.mockReset();
+        fetchMock
+          .mockResolvedValueOnce(htmlResponse('<html>503</html>', 503))
+          .mockResolvedValueOnce(htmlResponse('<html>503</html>', 503))
+          .mockResolvedValueOnce(jsonResponse({ success: true }, 200)); // must NEVER be reached!
+        await fn();
+        expect(fetchMock).toHaveBeenCalledTimes(2);
+        const h1 = fetchMock.mock.calls[0][1]?.headers as Record<string, string>;
+        const h2 = fetchMock.mock.calls[1][1]?.headers as Record<string, string>;
+        const key1 = h1?.['x-idempotency-key'] || h1?.['X-Idempotency-Key'];
+        const key2 = h2?.['x-idempotency-key'] || h2?.['X-Idempotency-Key'];
+        expect(key1).toBeTruthy();
+        expect(key1).toBe(key2);
+      };
+
+      await checkPair(() =>
+        apiService.syncWalletCash({ userId: 'u1', accountId: 'u1', walletCurrency: 'USD', expectedWalletCashVersion: 2 })
+      );
+      await checkPair(() =>
+        apiService.createDirectTransaction({
+          userId: 'u1',
+          accountId: 'u1',
+          transaction: {
+            id: 'tx-retry-1',
+            originalAmount: 10,
+            signedAmount: -10,
+            originalCurrency: 'USD',
+            flowType: 'EXPENSE',
+            isDirectCashflow: true,
+            date: new Date().toISOString(),
+          } as any,
+        })
+      );
+      await checkPair(() =>
+        apiService.saveUserAccounts('u1', [{ id: 'u1', name: 'Alice', username: 'alice', email: 'a@b.com' } as any])
+      );
+      await checkPair(() =>
+        apiService.sendFriendRequest({ senderUserId: 'u1', senderUsername: 'alice', targetUsername: 'bob' })
+      );
+      await checkPair(() =>
+        apiService.respondFriendRequest({ requestId: 'req-1', action: 'ACCEPT', username: 'bob', userId: 'u2' })
+      );
+      await checkPair(() =>
+        apiService.unfriendPeer({ userId: 'u1', username: 'alice', friendUsername: 'bob' })
+      );
+    });
+  });
+});
+
+    })();
+  });
+}
+
+if (__shouldRunExperimentalSuite(60, 'idempotency-concurrency.test.ts')) {
+  describe('[Suite] idempotency-concurrency.test.ts', () => {
+    const request = __hoistedSupertestRequest;
+    let __snap: ReturnType<typeof __captureSuiteGlobals>;
+    beforeAll(() => { __snap = __captureSuiteGlobals(); });
+    afterAll(() => { __restoreSuiteGlobals(__snap); });
+    (() => {
+const BROWSER_UA = 'Mozilla/5.0 FairShare-IdempotencyConcurrencyTest';
+
+function apiReq() {
+  return request(app);
+}
+
+function clearRateLimitsFor(...ids: string[]) {
+  for (const id of ids) {
+    const key = String(id || '').trim().toLowerCase();
+    if (!key) continue;
+    txWriteRateLimitStore.delete(`txw:sub:${key}`);
+    txCancelRateLimitStore.delete(`txc:sub:${key}`);
+  }
+}
+
+function computeTotpCode(secretBase32: string, stepOffset = 0): string {
+  const key = base32ToBuffer(secretBase32);
+  const counter = Math.floor(Date.now() / 30000) + stepOffset;
+  const counterBuf = Buffer.alloc(8);
+  counterBuf.writeUInt32BE(Math.floor(counter / 0x100000000), 0);
+  counterBuf.writeUInt32BE(counter >>> 0, 4);
+  const hmac = crypto.createHmac('sha1', key).update(counterBuf).digest();
+  const offset = hmac[hmac.length - 1] & 0x0f;
+  const binCode =
+    ((hmac[offset] & 0x7f) << 24) |
+    ((hmac[offset + 1] & 0xff) << 16) |
+    ((hmac[offset + 2] & 0xff) << 8) |
+    (hmac[offset + 3] & 0xff);
+  return String(binCode % 1_000_000).padStart(6, '0');
+}
+
+async function getBotToken(): Promise<string> {
+  const ch = await apiReq().get('/api/auth/bot-challenge').set('User-Agent', BROWSER_UA);
+  expect(ch.status).toBe(200);
+  const [a, b] = String(ch.body.prompt || '2 + 3')
+    .split('+')
+    .map((s) => Number(s.trim()));
+  await new Promise((r) => setTimeout(r, 650));
+  const vr = await apiReq()
+    .post('/api/auth/verify-bot-challenge')
+    .set('User-Agent', BROWSER_UA)
+    .send({
+      challengeId: ch.body.challengeId,
+      answer: String(a + b),
+      telemetry: { isTrusted: true, isHeadless: false, elapsedMs: 700 },
+    });
+  expect(vr.status).toBe(200);
+  return vr.body.token;
+}
+
+async function createVerifiedUser(prefix: string, seed: number, initialCash = 5_000, customEmail?: string) {
+  const username = `${prefix}_${seed}`.toLowerCase();
+  const email = customEmail || `${username}@example.com`;
+  const password = 'Str0ng!Password123';
+  const botToken = await getBotToken();
+
+  const reg = await apiReq()
+    .post('/api/auth/register-init')
+    .set('User-Agent', BROWSER_UA)
+    .send({ name: `User ${username}`, username, email, password, botToken });
+  expect(reg.status).toBe(201);
+  const token = reg.body.token as string;
+  const user = reg.body.user;
+
+  const otpReq = await apiReq()
+    .post('/api/auth/send-verification-otp')
+    .set('Authorization', `Bearer ${token}`)
+    .send({ email, userId: user.id });
+  expect(otpReq.status).toBe(200);
+  const ver = await apiReq()
+    .post('/api/auth/confirm-verify-email-otp')
+    .set('Authorization', `Bearer ${token}`)
+    .send({ email, userId: user.id, otp: otpReq.body.code });
+  expect(ver.status).toBe(200);
+
+  const seedRes = await apiReq()
+    .post('/api/test/seed-wallet-cash')
+    .set('Authorization', `Bearer ${token}`)
+    .send({ userId: user.id, walletCash: initialCash, currency: 'USD', walletCurrency: 'USD' });
+  expect(seedRes.status).toBe(200);
+
+  return { user, token, email, password, username };
+}
+
+type TestUser = Awaited<ReturnType<typeof createVerifiedUser>>;
+
+async function connectFriends(a: TestUser, b: TestUser) {
+  const fr = await apiReq()
+    .post('/api/friends/send-request')
+    .set('Authorization', `Bearer ${a.token}`)
+    .send({
+      senderUserId: a.user.id,
+      senderUsername: a.username,
+      senderName: a.user.name,
+      targetUsername: b.username,
+    });
+  expect(fr.status).toBe(200);
+  const reqId = fr.body?.request?.id;
+  expect(reqId).toBeTruthy();
+
+  const acc = await apiReq()
+    .post('/api/friends/respond')
+    .set('Authorization', `Bearer ${b.token}`)
+    .send({
+      requestId: reqId,
+      responderUsername: b.username,
+      action: 'ACCEPT',
+    });
+  expect(acc.status).toBe(200);
+}
+
+describe('Idempotency, Concurrency Locks, Cache Bounds & Anti-Replay Matrix', () => {
+  const ts = Date.now() % 1_000_000;
+  let alice: TestUser;
+  let bob: TestUser;
+  let charlie: TestUser;
+
+  beforeAll(async () => {
+    await apiReq().post('/api/test/reset').set('x-fairshare-test', 'true');
+    alice = await createVerifiedUser('idalice', ts, 10_000);
+    bob = await createVerifiedUser('idbob', ts, 10_000);
+    charlie = await createVerifiedUser('idchar', ts, 10_000);
+  });
+
+  const pullTransactions = async (u: TestUser): Promise<any[]> => {
+    const res = await apiReq()
+      .post('/api/sync/restore')
+      .set('Authorization', `Bearer ${u.token}`)
+      .send({ userId: u.user.id, accountId: u.user.id, username: u.username, mode: 'ONLINE' });
+    expect(res.status).toBe(200);
+    return Array.isArray(res.body?.transactions) ? res.body.transactions : [];
+  };
+
+  describe('1. consumeStepUpTokenAtomic (/api/security/consume-step-up)', () => {
+    it('allows strictly 1 winner on concurrent step-up token replay and blocks subsequent reuse', async () => {
+      const tok = `stu_conc_${ts}_${Math.random().toString(36).slice(2)}`;
+      stepUpTokens.set(tok, {
+        userId: alice.user.id,
+        action: 'UPDATE_SECURITY_LOCK',
+        expiresAt: Date.now() + 5 * 60 * 1000,
+      });
+
+      const responses = await Promise.all(
+        Array.from({ length: 4 }, () =>
+          apiReq()
+            .post('/api/security/consume-step-up')
+            .set('Authorization', `Bearer ${alice.token}`)
+            .send({ stepUpToken: tok, action: 'UPDATE_SECURITY_LOCK', userId: alice.user.id })
+        )
+      );
+
+      const okCount = responses.filter((r) => r.status === 200 && r.body.consumed === true).length;
+      const consumedCount = responses.filter((r) => r.status === 401 && r.body.tokenAlreadyConsumed === true).length;
+      expect(okCount).toBe(1);
+      expect(consumedCount).toBe(3);
+
+      // Re-using after completion must remain blocked
+      const after = await apiReq()
+        .post('/api/security/consume-step-up')
+        .set('Authorization', `Bearer ${alice.token}`)
+        .send({ stepUpToken: tok, action: 'UPDATE_SECURITY_LOCK', userId: alice.user.id });
+      expect(after.status).toBe(401);
+      expect(after.body.tokenAlreadyConsumed).toBe(true);
+    });
+
+    it('burns step-up token on action mismatch and owner mismatch', async () => {
+      const mismatchTok = `stu_act_${ts}`;
+      stepUpTokens.set(mismatchTok, {
+        userId: alice.user.id,
+        action: 'DELETE_ACCOUNT',
+        expiresAt: Date.now() + 5 * 60 * 1000,
+      });
+
+      const wrongAction = await apiReq()
+        .post('/api/security/consume-step-up')
+        .set('Authorization', `Bearer ${alice.token}`)
+        .send({ stepUpToken: mismatchTok, action: 'UPDATE_SECURITY_LOCK', userId: alice.user.id });
+      expect(wrongAction.status).toBe(403);
+      expect(wrongAction.body.actionMismatch).toBe(true);
+
+      // Token must now be burned even with the originally valid action
+      const rightActionAfterBurn = await apiReq()
+        .post('/api/security/consume-step-up')
+        .set('Authorization', `Bearer ${alice.token}`)
+        .send({ stepUpToken: mismatchTok, action: 'DELETE_ACCOUNT', userId: alice.user.id });
+      expect(rightActionAfterBurn.status).toBe(401);
+      expect(rightActionAfterBurn.body.tokenAlreadyConsumed).toBe(true);
+
+      const ownerTok = `stu_own_${ts}`;
+      stepUpTokens.set(ownerTok, {
+        userId: alice.user.id,
+        action: 'UPDATE_SECURITY_LOCK',
+        expiresAt: Date.now() + 5 * 60 * 1000,
+      });
+      const wrongOwner = await apiReq()
+        .post('/api/security/consume-step-up')
+        .set('Authorization', `Bearer ${bob.token}`)
+        .send({ stepUpToken: ownerTok, action: 'UPDATE_SECURITY_LOCK', userId: bob.user.id });
+      expect(wrongOwner.status).toBe(403);
+      expect(consumedStepUpTokens.has(ownerTok)).toBe(true);
+    });
+  });
+
+  describe('2. register-resend-otp idempotency & reg_pending lock unification', () => {
+    it('replays identical response on same x-idempotency-key without triggering cooldown 429 and serializes with register-verify', async () => {
+      const botToken = await getBotToken();
+      const rawEmail = `reg.race.${ts}@gmail.com`;
+      const aliasEmail = `regrace${ts}@gmail.com`;
+      const uname = `regrace_${ts}`;
+
+      const init = await apiReq()
+        .post('/api/auth/register-init')
+        .set('User-Agent', BROWSER_UA)
+        .send({ name: 'Reg Race', username: uname, email: rawEmail, password: 'Str0ng!Password123', botToken });
+      expect(init.status).toBe(201);
+
+      // Use pending registration if route requires verify or seed pending record directly for resend test
+      pendingRegistrations.set(rawEmail, {
+        name: 'Reg Race',
+        username: uname,
+        email: rawEmail,
+        passwordHash: 'placeholder',
+        otpCode: '123456',
+        expiresAt: Date.now() + 10 * 60 * 1000,
+        attempts: 0,
+        lastSentAt: Date.now() - 120_000,
+        resendCount: 0,
+      } as any);
+
+      const idempKey = `resend-idemp-${ts}`;
+      const r1 = await apiReq()
+        .post('/api/auth/register-resend-otp')
+        .set('User-Agent', BROWSER_UA)
+        .set('x-bypass-cooldown', 'true')
+        .set('x-idempotency-key', idempKey)
+        .send({ email: rawEmail });
+      expect(r1.status).toBe(200);
+
+      // Immediate replay with SAME idempotencyKey (no cooldown bypass header!) must replay cached 200
+      const r2 = await apiReq()
+        .post('/api/auth/register-resend-otp')
+        .set('User-Agent', BROWSER_UA)
+        .set('x-idempotency-key', idempKey)
+        .send({ email: rawEmail });
+      expect(r2.status).toBe(200);
+      expect(r2.body.isIdempotentReplay).toBe(true);
+
+      // Concurrent register-verify (canonical alias) x register-resend-otp must serialize without 500
+      const [verifyRes, resendRes] = await Promise.all([
+        apiReq()
+          .post('/api/auth/register-verify')
+          .set('User-Agent', BROWSER_UA)
+          .send({ email: aliasEmail, otp: '000000' }),
+        apiReq()
+          .post('/api/auth/register-resend-otp')
+          .set('User-Agent', BROWSER_UA)
+          .set('x-bypass-cooldown', 'true')
+          .send({ email: rawEmail }),
+      ]);
+      expect(verifyRes.status).toBeLessThan(500);
+      expect(resendRes.status).toBeLessThan(500);
+      pendingRegistrations.delete(rawEmail);
+      pendingRegistrations.delete(aliasEmail);
+    });
+  });
+
+  describe('3. Concurrent OTP Consumption (verify email / reset password / email change)', () => {
+    it('confirm-verify-email-otp allows strictly 1 success under concurrent valid OTP replay and handles 5 wrong attempts', async () => {
+      const u = await createVerifiedUser('otpev', ts, 1000);
+      const sendRes = await apiReq()
+        .post('/api/auth/send-verify-email-otp')
+        .set('Authorization', `Bearer ${u.token}`)
+        .set('x-bypass-cooldown', 'true')
+        .send({ email: u.email, userId: u.user.id });
+      expect(sendRes.status).toBe(200);
+      const code = sendRes.body.code;
+
+      const concurrent = await Promise.all(
+        Array.from({ length: 3 }, () =>
+          apiReq()
+            .post('/api/auth/confirm-verify-email-otp')
+            .set('Authorization', `Bearer ${u.token}`)
+            .send({ email: u.email, userId: u.user.id, otp: code })
+        )
+      );
+      expect(concurrent.filter((r) => r.status === 200).length).toBe(1);
+      expect(concurrent.every((r) => r.status < 500)).toBe(true);
+
+      const sendRes2 = await apiReq()
+        .post('/api/auth/send-verify-email-otp')
+        .set('Authorization', `Bearer ${u.token}`)
+        .set('x-bypass-cooldown', 'true')
+        .send({ email: u.email, userId: u.user.id });
+      expect(sendRes2.status).toBe(200);
+      const wrongs = await Promise.all(
+        Array.from({ length: 5 }, () =>
+          apiReq()
+            .post('/api/auth/confirm-verify-email-otp')
+            .set('Authorization', `Bearer ${u.token}`)
+            .send({ email: u.email, userId: u.user.id, otp: '999999' })
+        )
+      );
+      expect(wrongs.every((r) => r.status >= 400 && r.status < 500)).toBe(true);
+    });
+
+    it('reset-password-with-otp allows strictly 1 success under concurrent valid OTP replay', async () => {
+      const u = await createVerifiedUser('otprst', ts, 1000);
+      const sendRes = await apiReq()
+        .post('/api/auth/send-reset-otp')
+        .set('User-Agent', BROWSER_UA)
+        .set('x-bypass-cooldown', 'true')
+        .send({ email: u.email, identifier: u.email });
+      expect(sendRes.status).toBe(200);
+      const code = sendRes.body.code;
+
+      const concurrent = await Promise.all(
+        Array.from({ length: 3 }, () =>
+          apiReq()
+            .post('/api/auth/reset-password-with-otp')
+            .set('User-Agent', BROWSER_UA)
+            .send({
+              email: u.email,
+              identifier: u.email,
+              otp: code,
+              newPassword: 'NewStr0ng!Password456',
+              confirmPassword: 'NewStr0ng!Password456',
+            })
+        )
+      );
+      expect(concurrent.filter((r) => r.status === 200).length).toBe(1);
+      expect(concurrent.every((r) => r.status < 500)).toBe(true);
+    });
+
+    it('verify-email-change allows strictly 1 success under concurrent valid OTP replay', async () => {
+      const u = await createVerifiedUser('otpemc', ts, 1000);
+      const newEmail = `otpemc_new_${ts}@example.com`;
+      const sendRes = await apiReq()
+        .post('/api/auth/send-email-change-otp')
+        .set('Authorization', `Bearer ${u.token}`)
+        .set('x-bypass-cooldown', 'true')
+        .send({ userId: u.user.id, currentEmail: u.email, newEmail, password: u.password });
+      expect(sendRes.status).toBe(200);
+      const code = sendRes.body.code;
+
+      const concurrent = await Promise.all(
+        Array.from({ length: 3 }, () =>
+          apiReq()
+            .post('/api/auth/verify-email-change')
+            .set('Authorization', `Bearer ${u.token}`)
+            .send({ userId: u.user.id, newEmail, otp: code })
+        )
+      );
+      expect(concurrent.filter((r) => r.status === 200).length).toBe(1);
+      expect(concurrent.every((r) => r.status < 500)).toBe(true);
+    });
+  });
+
+  describe('4. 2FA Locks & Concurrent Backup Code Anti-Replay', () => {
+    it('serializes setup/enable/regenerate/disable and allows strictly 1 login per single-use backupCode', async () => {
+      const u = await createVerifiedUser('tfausr', ts, 1000);
+
+      const setupRes = await Promise.all([
+        apiReq()
+          .post('/api/auth/2fa/setup')
+          .set('Authorization', `Bearer ${u.token}`)
+          .send({ userId: u.user.id, currentPassword: u.password }),
+        apiReq()
+          .post('/api/auth/2fa/setup')
+          .set('Authorization', `Bearer ${u.token}`)
+          .send({ userId: u.user.id, currentPassword: u.password }),
+      ]);
+      expect(setupRes.every((r) => r.status === 200 && Boolean(r.body.secret))).toBe(true);
+
+      // Re-run single setup to grab deterministic active pending secret
+      const finalSetup = await apiReq()
+        .post('/api/auth/2fa/setup')
+        .set('Authorization', `Bearer ${u.token}`)
+        .send({ userId: u.user.id, currentPassword: u.password });
+      expect(finalSetup.status).toBe(200);
+      const secret = finalSetup.body.secret as string;
+      const validTotp = computeTotpCode(secret);
+
+      const enableRes = await apiReq()
+        .post('/api/auth/2fa/enable')
+        .set('Authorization', `Bearer ${u.token}`)
+        .send({ userId: u.user.id, password: u.password, totpCode: validTotp });
+      expect(enableRes.status).toBe(200);
+      const backupCodes: string[] = enableRes.body.backupCodes;
+      expect(Array.isArray(backupCodes) && backupCodes.length >= 2).toBe(true);
+
+      // Concurrent login using the EXACT same single-use backup code
+      const sharedBackupCode = backupCodes[0];
+      const loginAttempts = await Promise.all([
+        apiReq()
+          .post('/api/auth/login')
+          .set('User-Agent', BROWSER_UA)
+          .send({ identifier: u.email, password: u.password, backupCode: sharedBackupCode }),
+        apiReq()
+          .post('/api/auth/login')
+          .set('User-Agent', BROWSER_UA)
+          .send({ identifier: u.email, password: u.password, backupCode: sharedBackupCode }),
+      ]);
+      expect(loginAttempts.filter((r) => r.status === 200).length).toBe(1);
+      expect(loginAttempts.filter((r) => r.status === 401).length).toBe(1);
+
+      // Concurrent regenerate & disable using remaining backup code must serialize cleanly (no 500)
+      const [regenRes, disableRes] = await Promise.all([
+        apiReq()
+          .post('/api/auth/2fa/backup-codes/regenerate')
+          .set('Authorization', `Bearer ${u.token}`)
+          .send({ userId: u.user.id, password: u.password, backupCode: backupCodes[1] }),
+        apiReq()
+          .post('/api/auth/2fa/disable')
+          .set('Authorization', `Bearer ${u.token}`)
+          .send({ userId: u.user.id, password: u.password, backupCode: backupCodes[1] }),
+      ]);
+      expect(regenRes.status).toBeLessThan(500);
+      expect(disableRes.status).toBeLessThan(500);
+      // At most one can consume backupCodes[1]
+      expect([regenRes, disableRes].filter((r) => r.status === 200).length).toBe(1);
+    });
+  });
+
+  describe('5. /api/sync/wallet-cash & /api/sync/accounts idempotency & version conflict', () => {
+    it('enforces expectedWalletCashVersion 409 staleWalletVersion, idempotency replay, isolation & 403 server authority', async () => {
+      // Trigger currency conversion so walletCashVersion increments above 0
+      const conv1 = await apiReq()
+        .post('/api/sync/wallet-cash')
+        .set('Authorization', `Bearer ${alice.token}`)
+        .send({ userId: alice.user.id, accountId: alice.user.id, walletCurrency: 'EUR', mode: 'ONLINE' });
+      expect(conv1.status).toBe(200);
+      const currentVer = Number(conv1.body.walletCashVersion || 1);
+      expect(currentVer).toBeGreaterThanOrEqual(1);
+
+      // Stale expectedWalletCashVersion must return 409 staleWalletVersion
+      const stale = await apiReq()
+        .post('/api/sync/wallet-cash')
+        .set('Authorization', `Bearer ${alice.token}`)
+        .send({
+          userId: alice.user.id,
+          accountId: alice.user.id,
+          walletCurrency: 'USD',
+          expectedWalletCashVersion: currentVer - 1,
+          mode: 'ONLINE',
+        });
+      expect(stale.status).toBe(409);
+      expect(stale.body.conflict).toBe(true);
+      expect(stale.body.staleWalletVersion).toBe(true);
+
+      // Tampering walletCash directly must still return 403 walletCashServerAuthoritative
+      const tamper = await apiReq()
+        .post('/api/sync/wallet-cash')
+        .set('Authorization', `Bearer ${alice.token}`)
+        .send({ userId: alice.user.id, accountId: alice.user.id, walletCash: 999999, mode: 'ONLINE' });
+      expect(tamper.status).toBe(403);
+      expect(tamper.body.walletCashServerAuthoritative).toBe(true);
+
+      // Valid version + idempotencyKey replay
+      const wcKey = `wc-idemp-${ts}`;
+      const ok1 = await apiReq()
+        .post('/api/sync/wallet-cash')
+        .set('Authorization', `Bearer ${alice.token}`)
+        .set('x-idempotency-key', wcKey)
+        .send({
+          userId: alice.user.id,
+          accountId: alice.user.id,
+          walletCurrency: 'USD',
+          expectedWalletCashVersion: currentVer,
+          mode: 'ONLINE',
+        });
+      expect(ok1.status).toBe(200);
+      expect(ok1.body.isIdempotentReplay).toBeUndefined();
+
+      const ok2 = await apiReq()
+        .post('/api/sync/wallet-cash')
+        .set('Authorization', `Bearer ${alice.token}`)
+        .set('x-idempotency-key', wcKey)
+        .send({
+          userId: alice.user.id,
+          accountId: alice.user.id,
+          walletCurrency: 'USD',
+          expectedWalletCashVersion: currentVer,
+          mode: 'ONLINE',
+        });
+      expect(ok2.status).toBe(200);
+      expect(ok2.body.isIdempotentReplay).toBe(true);
+
+      // Cross-user isolation: Bob using Alice's idempotencyKey must NOT replay Alice's cached response
+      const bobWc = await apiReq()
+        .post('/api/sync/wallet-cash')
+        .set('Authorization', `Bearer ${bob.token}`)
+        .set('x-idempotency-key', wcKey)
+        .send({ userId: bob.user.id, accountId: bob.user.id, walletCurrency: 'USD', mode: 'ONLINE' });
+      expect(bobWc.status).toBe(200);
+      expect(bobWc.body.isIdempotentReplay).toBeUndefined();
+    });
+
+    it('/api/sync/accounts supports idempotencyKey replay, concurrency, and cross-user isolation', async () => {
+      const accKey = `acc-idemp-${ts}`;
+      const payload = {
+        userId: alice.user.id,
+        accounts: [
+          {
+            id: alice.user.id,
+            name: alice.user.name,
+            username: alice.username,
+            email: alice.email,
+            currency: 'USD',
+          },
+        ],
+      };
+
+      const first = await apiReq()
+        .post('/api/sync/accounts')
+        .set('Authorization', `Bearer ${alice.token}`)
+        .set('x-idempotency-key', accKey)
+        .send(payload);
+      expect(first.status).toBe(200);
+
+      const replay = await apiReq()
+        .post('/api/sync/accounts')
+        .set('Authorization', `Bearer ${alice.token}`)
+        .set('x-idempotency-key', accKey)
+        .send(payload);
+      expect(replay.status).toBe(200);
+      expect(replay.body.isIdempotentReplay).toBe(true);
+
+      // Cross-user isolation
+      const bobRes = await apiReq()
+        .post('/api/sync/accounts')
+        .set('Authorization', `Bearer ${bob.token}`)
+        .set('x-idempotency-key', accKey)
+        .send({
+          userId: bob.user.id,
+          accounts: [
+            { id: bob.user.id, name: bob.user.name, username: bob.username, email: bob.email, currency: 'USD' },
+          ],
+        });
+      expect(bobRes.status).toBe(200);
+      expect(bobRes.body.isIdempotentReplay).toBeUndefined();
+
+      // Concurrent sync calls serialize cleanly
+      const conc = await Promise.all([
+        apiReq().post('/api/sync/accounts').set('Authorization', `Bearer ${alice.token}`).send(payload),
+        apiReq().post('/api/sync/accounts').set('Authorization', `Bearer ${alice.token}`).send(payload),
+      ]);
+      expect(conc.every((r) => r.status === 200)).toBe(true);
+    });
+  });
+
+  describe('6. Friends endpoints idempotency & activeUnfriendLocks', () => {
+    it('replays send-request, respond (ACCEPT/REJECT), and remove via idempotencyKey and handles concurrent remove', async () => {
+      const sendKey = `fr-send-${ts}`;
+      const s1 = await apiReq()
+        .post('/api/friends/send-request')
+        .set('Authorization', `Bearer ${alice.token}`)
+        .set('x-idempotency-key', sendKey)
+        .send({
+          senderUserId: alice.user.id,
+          senderUsername: alice.username,
+          senderName: alice.user.name,
+          targetUsername: bob.username,
+        });
+      expect(s1.status).toBe(200);
+      const reqId = s1.body.request.id;
+
+      const s2 = await apiReq()
+        .post('/api/friends/send-request')
+        .set('Authorization', `Bearer ${alice.token}`)
+        .set('x-idempotency-key', sendKey)
+        .send({
+          senderUserId: alice.user.id,
+          senderUsername: alice.username,
+          senderName: alice.user.name,
+          targetUsername: bob.username,
+        });
+      expect(s2.status).toBe(200);
+      expect(s2.body.isIdempotentReplay).toBe(true);
+      expect(s2.body.request.id).toBe(reqId);
+
+      // ACCEPT with idempotencyKey replay
+      const accKey = `fr-acc-${ts}`;
+      const a1 = await apiReq()
+        .post('/api/friends/respond')
+        .set('Authorization', `Bearer ${bob.token}`)
+        .set('x-idempotency-key', accKey)
+        .send({ requestId: reqId, responderUsername: bob.username, action: 'ACCEPT' });
+      expect(a1.status).toBe(200);
+
+      const a2 = await apiReq()
+        .post('/api/friends/respond')
+        .set('Authorization', `Bearer ${bob.token}`)
+        .set('x-idempotency-key', accKey)
+        .send({ requestId: reqId, responderUsername: bob.username, action: 'ACCEPT' });
+      expect(a2.status).toBe(200);
+      expect(a2.body.isIdempotentReplay).toBe(true);
+
+      // Concurrent remove hits 200 + (409 inProgress or 200 idempotent replay)
+      const rmKey = `fr-rm-${ts}`;
+      const rmConc = await Promise.all([
+        apiReq()
+          .post('/api/friends/remove')
+          .set('Authorization', `Bearer ${alice.token}`)
+          .set('x-idempotency-key', rmKey)
+          .send({ userId: alice.user.id, username: alice.username, targetUsername: bob.username }),
+        apiReq()
+          .post('/api/friends/remove')
+          .set('Authorization', `Bearer ${alice.token}`)
+          .set('x-idempotency-key', rmKey)
+          .send({ userId: alice.user.id, username: alice.username, targetUsername: bob.username }),
+      ]);
+      expect(rmConc.every((r) => [200, 409].includes(r.status))).toBe(true);
+      expect(rmConc.some((r) => r.status === 200)).toBe(true);
+
+      const rmReplay = await apiReq()
+        .post('/api/friends/remove')
+        .set('Authorization', `Bearer ${alice.token}`)
+        .set('x-idempotency-key', rmKey)
+        .send({ userId: alice.user.id, username: alice.username, targetUsername: bob.username });
+      expect(rmReplay.status).toBe(200);
+      expect(rmReplay.body.isIdempotentReplay).toBe(true);
+
+      // REJECT with idempotencyKey replay on Alice -> Charlie
+      const sCharlie = await apiReq()
+        .post('/api/friends/send-request')
+        .set('Authorization', `Bearer ${alice.token}`)
+        .send({
+          senderUserId: alice.user.id,
+          senderUsername: alice.username,
+          senderName: alice.user.name,
+          targetUsername: charlie.username,
+        });
+      expect(sCharlie.status).toBe(200);
+      const rejKey = `fr-rej-${ts}`;
+      const rj1 = await apiReq()
+        .post('/api/friends/respond')
+        .set('Authorization', `Bearer ${charlie.token}`)
+        .set('x-idempotency-key', rejKey)
+        .send({ requestId: sCharlie.body.request.id, responderUsername: charlie.username, action: 'REJECT' });
+      expect(rj1.status).toBe(200);
+      const rj2 = await apiReq()
+        .post('/api/friends/respond')
+        .set('Authorization', `Bearer ${charlie.token}`)
+        .set('x-idempotency-key', rejKey)
+        .send({ requestId: sCharlie.body.request.id, responderUsername: charlie.username, action: 'REJECT' });
+      expect(rj2.status).toBe(200);
+      expect(rj2.body.isIdempotentReplay).toBe(true);
+
+      // Mutual auto-accept idempotency replay (Bob -> Charlie, then Charlie -> Bob with idempotencyKey)
+      const bcSend = await apiReq()
+        .post('/api/friends/send-request')
+        .set('Authorization', `Bearer ${bob.token}`)
+        .send({
+          senderUserId: bob.user.id,
+          senderUsername: bob.username,
+          senderName: bob.user.name,
+          targetUsername: charlie.username,
+        });
+      expect(bcSend.status).toBe(200);
+
+      const autoKey = `fr-auto-${ts}`;
+      const cbAuto1 = await apiReq()
+        .post('/api/friends/send-request')
+        .set('Authorization', `Bearer ${charlie.token}`)
+        .set('x-idempotency-key', autoKey)
+        .send({
+          senderUserId: charlie.user.id,
+          senderUsername: charlie.username,
+          senderName: charlie.user.name,
+          targetUsername: bob.username,
+        });
+      expect(cbAuto1.status).toBe(200);
+      expect(cbAuto1.body.autoAccepted).toBe(true);
+
+      const cbAuto2 = await apiReq()
+        .post('/api/friends/send-request')
+        .set('Authorization', `Bearer ${charlie.token}`)
+        .set('x-idempotency-key', autoKey)
+        .send({
+          senderUserId: charlie.user.id,
+          senderUsername: charlie.username,
+          senderName: charlie.user.name,
+          targetUsername: bob.username,
+        });
+      expect(cbAuto2.status).toBe(200);
+      expect(cbAuto2.body.autoAccepted).toBe(true);
+      expect(cbAuto2.body.isIdempotentReplay).toBe(true);
+    });
+  });
+
+  describe('7. /api/transactions/create-direct idempotency, persistence & concurrency', () => {
+    it('replays from memory AND from processedIdempotencyOps after cache clear, isolates users, and does not cache 400 errors', async () => {
+      clearRateLimitsFor(alice.user.id, bob.user.id);
+      const idempKey = `dir-idemp-${ts}`;
+      const txId = `tx-dir-idemp-${ts}`;
+      const body = {
+        userId: alice.user.id,
+        accountId: alice.user.id,
+        username: alice.username,
+        mode: 'ONLINE',
+        transaction: {
+          id: txId,
+          originalAmount: 25,
+          signedAmount: -25,
+          originalCurrency: 'USD',
+          flowType: 'EXPENSE',
+          isDirectCashflow: true,
+          date: new Date().toISOString(),
+        },
+      };
+
+      const first = await apiReq()
+        .post('/api/transactions/create-direct')
+        .set('Authorization', `Bearer ${alice.token}`)
+        .set('x-bypass-cooldown', 'true')
+        .set('x-idempotency-key', idempKey)
+        .send(body);
+      expect(first.status).toBe(200);
+
+      // In-memory replay
+      const memReplay = await apiReq()
+        .post('/api/transactions/create-direct')
+        .set('Authorization', `Bearer ${alice.token}`)
+        .set('x-bypass-cooldown', 'true')
+        .set('x-idempotency-key', idempKey)
+        .send(body);
+      expect(memReplay.status).toBe(200);
+      expect(memReplay.body.isIdempotentReplay).toBe(true);
+
+      // Wipe in-memory idempotencyCache — must still replay from persisted processedIdempotencyOps
+      idempotencyCache.clear();
+      const persistedReplay = await apiReq()
+        .post('/api/transactions/create-direct')
+        .set('Authorization', `Bearer ${alice.token}`)
+        .set('x-bypass-cooldown', 'true')
+        .set('x-idempotency-key', idempKey)
+        .send(body);
+      expect(persistedReplay.status).toBe(200);
+      expect(persistedReplay.body.isIdempotentReplay).toBe(true);
+
+      const aliceTxs = await pullTransactions(alice);
+      expect(aliceTxs.filter((t) => t.id === txId).length).toBe(1);
+
+      // Cross-user isolation: Bob reusing same idempotencyKey creates his own tx
+      const bobBody = {
+        userId: bob.user.id,
+        accountId: bob.user.id,
+        username: bob.username,
+        mode: 'ONLINE',
+        transaction: {
+          id: `tx-dir-bob-${ts}`,
+          originalAmount: 15,
+          signedAmount: -15,
+          originalCurrency: 'USD',
+          flowType: 'EXPENSE',
+          isDirectCashflow: true,
+          date: new Date().toISOString(),
+        },
+      };
+      const bobRes = await apiReq()
+        .post('/api/transactions/create-direct')
+        .set('Authorization', `Bearer ${bob.token}`)
+        .set('x-bypass-cooldown', 'true')
+        .set('x-idempotency-key', idempKey)
+        .send(bobBody);
+      expect(bobRes.status).toBe(200);
+      expect(bobRes.body.isIdempotentReplay).toBeUndefined();
+
+      // Invalid ID (400) must NOT pollute idempotencyCache
+      const badKey = `dir-bad-${ts}`;
+      const badRes = await apiReq()
+        .post('/api/transactions/create-direct')
+        .set('Authorization', `Bearer ${alice.token}`)
+        .set('x-bypass-cooldown', 'true')
+        .set('x-idempotency-key', badKey)
+        .send({
+          ...body,
+          transaction: { ...body.transaction, id: `tx_mirror_bad_${ts}` },
+        });
+      expect(badRes.status).toBe(400);
+      expect(idempotencyCache.has(`create_direct:${alice.user.id.toLowerCase()}:${badKey}`)).toBe(false);
+
+      // Concurrent double-submit with same txId & idempotencyKey
+      clearRateLimitsFor(alice.user.id);
+      const raceKey = `dir-race-${ts}`;
+      const raceTxId = `tx-dir-race-${ts}`;
+      const raceBody = {
+        ...body,
+        transaction: { ...body.transaction, id: raceTxId, originalAmount: 30, signedAmount: -30 },
+      };
+      const raceResponses = await Promise.all([
+        apiReq()
+          .post('/api/transactions/create-direct')
+          .set('Authorization', `Bearer ${alice.token}`)
+          .set('x-bypass-cooldown', 'true')
+          .set('x-idempotency-key', raceKey)
+          .send(raceBody),
+        apiReq()
+          .post('/api/transactions/create-direct')
+          .set('Authorization', `Bearer ${alice.token}`)
+          .set('x-bypass-cooldown', 'true')
+          .set('x-idempotency-key', raceKey)
+          .send(raceBody),
+      ]);
+      expect(raceResponses.every((r) => [200, 409].includes(r.status))).toBe(true);
+      const aliceAfterRace = await pullTransactions(alice);
+      expect(aliceAfterRace.filter((t) => t.id === raceTxId).length).toBe(1);
+    });
+  });
+
+  describe('8. sync-direct-batch replay, notifications idempotency & cache bounds', () => {
+    it('replays sync-direct-batch with identical opIds without duplicating ledger entries', async () => {
+      clearRateLimitsFor(charlie.user.id);
+      const batchTxId = `tx-sbatch-${ts}`;
+      const items = [
+        {
+          opId: `op-sbatch-${ts}`,
+          accountId: charlie.user.id,
+          transaction: {
+            id: batchTxId,
+            originalAmount: 18,
+            signedAmount: -18,
+            originalCurrency: 'USD',
+            flowType: 'EXPENSE',
+            isDirectCashflow: true,
+            date: new Date().toISOString(),
+          },
+        },
+      ];
+      const b1 = await apiReq()
+        .post('/api/transactions/sync-direct-batch')
+        .set('Authorization', `Bearer ${charlie.token}`)
+        .set('x-bypass-cooldown', 'true')
+        .send({ userId: charlie.user.id, accountId: charlie.user.id, username: charlie.username, mode: 'ONLINE', items });
+      expect(b1.status).toBe(200);
+
+      const b2 = await apiReq()
+        .post('/api/transactions/sync-direct-batch')
+        .set('Authorization', `Bearer ${charlie.token}`)
+        .set('x-bypass-cooldown', 'true')
+        .send({ userId: charlie.user.id, accountId: charlie.user.id, username: charlie.username, mode: 'ONLINE', items });
+      expect(b2.status).toBe(200);
+
+      const charlieTxs = await pullTransactions(charlie);
+      expect(charlieTxs.filter((t) => t.id === batchTxId).length).toBe(1);
+    });
+
+    it('delete-direct prevents double refund under concurrent double-delete', async () => {
+      clearRateLimitsFor(charlie.user.id);
+      const delTxId = `tx-ddel-${ts}`;
+      const created = await apiReq()
+        .post('/api/transactions/create-direct')
+        .set('Authorization', `Bearer ${charlie.token}`)
+        .set('x-bypass-cooldown', 'true')
+        .send({
+          userId: charlie.user.id,
+          accountId: charlie.user.id,
+          username: charlie.username,
+          mode: 'ONLINE',
+          transaction: {
+            id: delTxId,
+            originalAmount: 42,
+            signedAmount: -42,
+            originalCurrency: 'USD',
+            flowType: 'EXPENSE',
+            isDirectCashflow: true,
+            date: new Date().toISOString(),
+          },
+        });
+      expect(created.status).toBe(200);
+      const balanceAfterCreate = Number(created.body.walletCash);
+
+      const delResults = await Promise.all([
+        apiReq()
+          .post('/api/transactions/delete-direct')
+          .set('Authorization', `Bearer ${charlie.token}`)
+          .send({ userId: charlie.user.id, accountId: charlie.user.id, username: charlie.username, mode: 'ONLINE', transactionId: delTxId }),
+        apiReq()
+          .post('/api/transactions/delete-direct')
+          .set('Authorization', `Bearer ${charlie.token}`)
+          .send({ userId: charlie.user.id, accountId: charlie.user.id, username: charlie.username, mode: 'ONLINE', transactionId: delTxId }),
+      ]);
+      expect(delResults.every((r) => [200, 404, 409].includes(r.status))).toBe(true);
+
+      const restore = await apiReq()
+        .post('/api/sync/restore')
+        .set('Authorization', `Bearer ${charlie.token}`)
+        .send({ userId: charlie.user.id, accountId: charlie.user.id, username: charlie.username, mode: 'ONLINE' });
+      expect(restore.status).toBe(200);
+      // Refund must be applied at most once (+42, never +84)
+      expect(Number(restore.body.walletCash)).toBeCloseTo(balanceAfterCreate + 42, 1);
+    });
+
+    it('notifications/read and notifications/delete are idempotent under repeated & concurrent calls', async () => {
+      const readRes = await Promise.all([
+        apiReq()
+          .post('/api/notifications/read')
+          .set('Authorization', `Bearer ${alice.token}`)
+          .send({ userId: alice.user.id, username: alice.username, markAll: true }),
+        apiReq()
+          .post('/api/notifications/read')
+          .set('Authorization', `Bearer ${alice.token}`)
+          .send({ userId: alice.user.id, username: alice.username, markAll: true }),
+      ]);
+      expect(readRes.every((r) => r.status === 200)).toBe(true);
+
+      const delRes = await Promise.all([
+        apiReq()
+          .post('/api/notifications/delete')
+          .set('Authorization', `Bearer ${alice.token}`)
+          .send({ userId: alice.user.id, username: alice.username, notificationId: 'nonexistent-notif-id' }),
+        apiReq()
+          .post('/api/notifications/delete')
+          .set('Authorization', `Bearer ${alice.token}`)
+          .send({ userId: alice.user.id, username: alice.username, notificationId: 'nonexistent-notif-id' }),
+      ]);
+      expect(delRes.every((r) => r.status === 200)).toBe(true);
+    });
+
+    it('prunes expired/overflow idempotencyCache entries when exceeding 5000 limit', async () => {
+      idempotencyCache.clear();
+      const expiredKey = `expired-key-${ts}`;
+      idempotencyCache.set(expiredKey, { status: 200, body: { ok: true }, createdAt: Date.now() - 25 * 60 * 60 * 1000 });
+      for (let i = 0; i < 5005; i++) {
+        idempotencyCache.set(`fill-${i}`, { status: 200, body: { i }, createdAt: Date.now() });
+      }
+      expect(idempotencyCache.size).toBeGreaterThan(5000);
+
+      // Trigger setIdempotencyCacheEntry -> pruneIdempotencyAndStepUpCaches via /api/sync/wallet-cash
+      const trigger = await apiReq()
+        .post('/api/sync/wallet-cash')
+        .set('Authorization', `Bearer ${alice.token}`)
+        .set('x-idempotency-key', `prune-trigger-${ts}`)
+        .send({ userId: alice.user.id, accountId: alice.user.id, walletCurrency: 'USD', mode: 'ONLINE' });
+      expect(trigger.status).toBe(200);
+      expect(idempotencyCache.has(expiredKey)).toBe(false);
+      expect(idempotencyCache.size).toBeLessThanOrEqual(5001);
+      idempotencyCache.clear();
+    });
+
+    it('retains >40 persisted idempotency ops (raised to 200 cap) in create-direct', async () => {
+      clearRateLimitsFor(bob.user.id);
+      const firstKey = `cap-op-0-${ts}`;
+      const firstTxId = `tx-cap-0-${ts}`;
+      const r0 = await apiReq()
+        .post('/api/transactions/create-direct')
+        .set('Authorization', `Bearer ${bob.token}`)
+        .set('x-bypass-cooldown', 'true')
+        .set('x-idempotency-key', firstKey)
+        .send({
+          userId: bob.user.id,
+          accountId: bob.user.id,
+          username: bob.username,
+          mode: 'ONLINE',
+          transaction: {
+            id: firstTxId,
+            originalAmount: 1,
+            signedAmount: -1,
+            originalCurrency: 'USD',
+            flowType: 'EXPENSE',
+            isDirectCashflow: true,
+            date: new Date().toISOString(),
+          },
+        });
+      expect(r0.status).toBe(200);
+
+      // Execute 45 distinct create-direct ops (previously slice(-40) would have evicted firstKey!)
+      for (let i = 1; i <= 45; i++) {
+        clearRateLimitsFor(bob.user.id);
+        const ri = await apiReq()
+          .post('/api/transactions/create-direct')
+          .set('Authorization', `Bearer ${bob.token}`)
+          .set('x-bypass-cooldown', 'true')
+          .set('x-idempotency-key', `cap-op-${i}-${ts}`)
+          .send({
+            userId: bob.user.id,
+            accountId: bob.user.id,
+            username: bob.username,
+            mode: 'ONLINE',
+            transaction: {
+              id: `tx-cap-${i}-${ts}`,
+              originalAmount: 1,
+              signedAmount: -1,
+              originalCurrency: 'USD',
+              flowType: 'EXPENSE',
+              isDirectCashflow: true,
+              date: new Date().toISOString(),
+            },
+          });
+        expect(ri.status).toBe(200);
+      }
+
+      // Clear memory cache — op #0 MUST still replay from persisted processedIdempotencyOps (cap 200)
+      idempotencyCache.clear();
+      const replay0 = await apiReq()
+        .post('/api/transactions/create-direct')
+        .set('Authorization', `Bearer ${bob.token}`)
+        .set('x-bypass-cooldown', 'true')
+        .set('x-idempotency-key', firstKey)
+        .send({
+          userId: bob.user.id,
+          accountId: bob.user.id,
+          username: bob.username,
+          mode: 'ONLINE',
+          transaction: {
+            id: firstTxId,
+            originalAmount: 1,
+            signedAmount: -1,
+            originalCurrency: 'USD',
+            flowType: 'EXPENSE',
+            isDirectCashflow: true,
+            date: new Date().toISOString(),
+          },
+        });
+      expect(replay0.status).toBe(200);
+      expect(replay0.body.isIdempotentReplay).toBe(true);
+    }, 60000);
+
+    it('delete-account serializes concurrent deletion requests via activeAccountDeletionLocks', async () => {
+      const victim = await createVerifiedUser('delrace', ts, 500);
+      const otpReq = await apiReq()
+        .post('/api/auth/delete-account/request-otp')
+        .set('Authorization', `Bearer ${victim.token}`)
+        .set('x-bypass-cooldown', 'true')
+        .send({ userId: victim.user.id, email: victim.email, password: victim.password });
+      expect(otpReq.status).toBe(200);
+      const code = otpReq.body.code;
+
+      const conc = await Promise.all([
+        apiReq()
+          .post('/api/auth/delete-account')
+          .set('Authorization', `Bearer ${victim.token}`)
+          .send({ userId: victim.user.id, email: victim.email, password: victim.password, otp: code }),
+        apiReq()
+          .post('/api/auth/delete-account')
+          .set('Authorization', `Bearer ${victim.token}`)
+          .send({ userId: victim.user.id, email: victim.email, password: victim.password, otp: code }),
+      ]);
+      expect(conc.every((r) => [200, 400, 401, 404, 409].includes(r.status))).toBe(true);
+      expect(conc.filter((r) => r.status === 200).length).toBe(1);
+    });
+  });
+});
+
+    })();
+  });
+}
+
+if (__shouldRunExperimentalSuite(61, 'image-upload-validation.test.ts')) {
+  describe('[Suite] image-upload-validation.test.ts', () => {
+    const request = __hoistedSupertestRequest;
+    let __snap: ReturnType<typeof __captureSuiteGlobals>;
+    beforeAll(() => { __snap = __captureSuiteGlobals(); });
+    afterAll(() => { __restoreSuiteGlobals(__snap); });
+    (() => {
+const UA = 'Mozilla/5.0 FairShare-ImageValidationTest';
+
+const INVALID_IMAGE_AR = 'يرجى اختيار صورة صالحة (JPEG, PNG, WebP, AVIF)';
+const INVALID_IMAGE_EN = 'Please select a valid image file (JPEG, PNG, WebP, AVIF)';
+
+function makeValidWebpUri(): string {
+  const buf = Buffer.concat([
+    Buffer.from('RIFF'),
+    Buffer.from([0x10, 0x00, 0x00, 0x00]),
+    Buffer.from('WEBP'),
+    Buffer.from('VP8 '),
+    Buffer.alloc(8),
+  ]);
+  return `data:image/webp;base64,${buf.toString('base64')}`;
+}
+
+function makeAvifUri(
+  boxSize: number,
+  majorBrand: string,
+  compatibleBrands: string[] = []
+): string {
+  const header = Buffer.alloc(16);
+  header.writeUInt32BE(boxSize >>> 0, 0);
+  header.write('ftyp', 4, 4, 'ascii');
+  header.write(majorBrand.padEnd(4, ' ').slice(0, 4), 8, 4, 'ascii');
+  header.writeUInt32BE(0, 12);
+  const compatBuf = Buffer.concat(
+    compatibleBrands.map((b) => Buffer.from(b.padEnd(4, ' ').slice(0, 4), 'ascii'))
+  );
+  return `data:image/avif;base64,${Buffer.concat([header, compatBuf]).toString('base64')}`;
+}
+
+function makeValidPngUri(extraBytes = 0): string {
+  const header = Buffer.from([
+    0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a,
+    0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52,
+  ]);
+  const buf = extraBytes > 0 ? Buffer.concat([header, Buffer.alloc(extraBytes, 0x2a)]) : header;
+  return `data:image/png;base64,${buf.toString('base64')}`;
+}
+
+function makeValidJpgUriWithJpgMime(): string {
+  const buf = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46]);
+  return `data:image/jpg;base64,${buf.toString('base64')}`;
+}
+
+async function getBotToken(): Promise<string> {
+  const ch = await request(app).get('/api/auth/bot-challenge').set('User-Agent', UA);
+  expect(ch.status).toBe(200);
+  const [a, b] = String(ch.body.prompt || '2 + 3')
+    .split('+')
+    .map((s) => Number(s.trim()));
+  await new Promise((r) => setTimeout(r, 650));
+  const vr = await request(app)
+    .post('/api/auth/verify-bot-challenge')
+    .set('User-Agent', UA)
+    .send({
+      challengeId: ch.body.challengeId,
+      answer: String(a + b),
+      telemetry: { isTrusted: true, isHeadless: false, elapsedMs: 700 },
+    });
+  expect(vr.status).toBe(200);
+  return vr.body.token as string;
+}
+
+async function registerUser(
+  tag: string,
+  opts: { avatarImage?: string; lang?: 'ar' | 'en' } = {}
+) {
+  const rand = `${Math.floor(Math.random() * 1e6)}`;
+  const username = `im${tag.slice(0, 6)}${rand}`.toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 18);
+  const email = `${username}@example.com`;
+  const password = 'Str0ng!Password123';
+  const botToken = await getBotToken();
+
+  const req = request(app)
+    .post('/api/auth/register-init')
+    .set('User-Agent', UA);
+  if (opts.lang) req.set('x-lang', opts.lang);
+
+  const payload: Record<string, any> = {
+    name: `Img User ${tag}`,
+    username,
+    email,
+    password,
+    botToken,
+  };
+  if (opts.avatarImage !== undefined) payload.avatarImage = opts.avatarImage;
+  const res = await req.send(payload);
+  return { res, username, email, password };
+}
+
+describe('WebP / AVIF / Magic Bytes — Server API Tests', () => {
+  let sharedUser: { id: string; token: string; username: string };
+
+  beforeAll(async () => {
+    const { res, username } = await registerUser('shared');
+    expect(res.status).toBe(201);
+    sharedUser = {
+      id: res.body.user.id,
+      token: res.body.token,
+      username,
+    };
+  }, 30000);
+
+  test('register-init accepts valid WebP and preserves format', async () => {
+    const webp = makeValidWebpUri();
+    const { res } = await registerUser('webp', { avatarImage: webp });
+    expect([200, 201]).toContain(res.status);
+    expect(res.body.user.avatarImage).toBe(webp);
+  }, 20000);
+
+  test('register-init accepts valid AVIF with major_brand=avif and compatible_brand=avif (mif1)', async () => {
+    const avifMajor = makeAvifUri(0x14, 'avif', ['avif']);
+    const r1 = await registerUser('avifmaj', { avatarImage: avifMajor });
+    expect([200, 201]).toContain(r1.res.status);
+    expect(r1.res.body.user.avatarImage).toMatch(/^data:image\/avif;base64,/);
+
+    const avifMif1 = makeAvifUri(0x18, 'mif1', ['mif1', 'avif']);
+    const r2 = await registerUser('avifmif', { avatarImage: avifMif1 });
+    expect([200, 201]).toContain(r2.res.status);
+    expect(r2.res.body.user.avatarImage).toMatch(/^data:image\/avif;base64,/);
+  }, 30000);
+
+  test('register-init normalizes data:image/jpg to data:image/jpeg', async () => {
+    const jpg = makeValidJpgUriWithJpgMime();
+    const { res } = await registerUser('jpgnorm', { avatarImage: jpg });
+    expect([200, 201]).toContain(res.status);
+    expect(res.body.user.avatarImage).toMatch(/^data:image\/jpeg;base64,/);
+  }, 20000);
+
+  test('register-init rejects forged magic bytes and SVG with exact AR and EN messages', async () => {
+    const forgedWebp = `data:image/webp;base64,${Buffer.from('not-a-real-webp').toString('base64')}`;
+    const svgUri = `data:image/svg+xml;base64,${Buffer.from('<svg></svg>').toString('base64')}`;
+
+    const arForged = await registerUser('arforged', { avatarImage: forgedWebp, lang: 'ar' });
+    expect(arForged.res.status).toBe(400);
+    expect(arForged.res.body.error).toBe(INVALID_IMAGE_AR);
+
+    const enForged = await registerUser('enforged', { avatarImage: forgedWebp, lang: 'en' });
+    expect(enForged.res.status).toBe(400);
+    expect(enForged.res.body.error).toBe(INVALID_IMAGE_EN);
+
+    const arSvg = await registerUser('arsvg', { avatarImage: svgUri, lang: 'ar' });
+    expect(arSvg.res.status).toBe(400);
+    expect(arSvg.res.body.error).toBe(INVALID_IMAGE_AR);
+
+    const enSvg = await registerUser('ensvg', { avatarImage: svgUri, lang: 'en' });
+    expect(enSvg.res.status).toBe(400);
+    expect(enSvg.res.body.error).toBe(INVALID_IMAGE_EN);
+  }, 40000);
+
+  test('register-init accepts valid PNG between 1MB and 2MB (verifying 5MB body limit, not 413)', async () => {
+    const largePng = makeValidPngUri(1_400_000);
+    const { res } = await registerUser('bigpng', { avatarImage: largePng });
+    expect(res.status).not.toBe(413);
+    expect([200, 201]).toContain(res.status);
+    expect(res.body.user.avatarImage).toMatch(/^data:image\/png;base64,/);
+  }, 20000);
+
+  test('AVIF critical boxSize boundary rules on /api/auth/update-profile', async () => {
+    // boxSize = 0 (extends to end of buffer) with compatible_brand = avif -> 200
+    const boxSizeZero = makeAvifUri(0, 'mif1', ['mif1', 'avif']);
+    const r0 = await request(app)
+      .post('/api/auth/update-profile')
+      .set('Authorization', `Bearer ${sharedUser.token}`)
+      .send({ userId: sharedUser.id, avatarImage: boxSizeZero });
+    expect(r0.status).toBe(200);
+    expect(r0.body.user.avatarImage).toMatch(/^data:image\/avif;base64,/);
+
+    // major_brand = 'avis' -> 200
+    const avisMajor = makeAvifUri(0x14, 'avis', ['avis']);
+    const rAvis = await request(app)
+      .post('/api/auth/update-profile')
+      .set('Authorization', `Bearer ${sharedUser.token}`)
+      .send({ userId: sharedUser.id, avatarImage: avisMajor });
+    expect(rAvis.status).toBe(200);
+    expect(rAvis.body.user.avatarImage).toMatch(/^data:image\/avif;base64,/);
+
+    // boxSize = 1 (unsupported largesize) -> 400
+    const boxSizeOne = makeAvifUri(1, 'avif', ['avif']);
+    const r1 = await request(app)
+      .post('/api/auth/update-profile')
+      .set('Authorization', `Bearer ${sharedUser.token}`)
+      .send({ userId: sharedUser.id, avatarImage: boxSizeOne });
+    expect(r1.status).toBe(400);
+
+    // boxSize < 12 (8 and 11) -> 400
+    for (const smallBox of [8, 11]) {
+      const rSmall = await request(app)
+        .post('/api/auth/update-profile')
+        .set('Authorization', `Bearer ${sharedUser.token}`)
+        .send({ userId: sharedUser.id, avatarImage: makeAvifUri(smallBox, 'avif', ['avif']) });
+      expect(rSmall.status).toBe(400);
+    }
+
+    // compatible_brand=avif outside declared boxSize -> 400
+    const outsideBox = makeAvifUri(16, 'mif1', ['avif']);
+    const rOut = await request(app)
+      .post('/api/auth/update-profile')
+      .set('Authorization', `Bearer ${sharedUser.token}`)
+      .send({ userId: sharedUser.id, avatarImage: outsideBox });
+    expect(rOut.status).toBe(400);
+
+    // Non-AVIF ftyp (mp42) -> 400
+    const mp4 = makeAvifUri(20, 'mp42', ['isom']);
+    const rMp4 = await request(app)
+      .post('/api/auth/update-profile')
+      .set('Authorization', `Bearer ${sharedUser.token}`)
+      .send({ userId: sharedUser.id, avatarImage: mp4 });
+    expect(rMp4.status).toBe(400);
+  });
+
+  test('rejects empty or whitespace-only base64 payloads after comma', async () => {
+    const emptyCases = [
+      'data:image/png;base64,',
+      'data:image/webp;base64,   ',
+      'data:image/avif;base64,\t\n ',
+      'data:image/jpeg;base64,====',
+    ];
+    for (const uri of emptyCases) {
+      const res = await request(app)
+        .post('/api/auth/update-profile')
+        .set('Authorization', `Bearer ${sharedUser.token}`)
+        .set('x-lang', 'en')
+        .send({ userId: sharedUser.id, avatarImage: uri });
+      expect(res.status).toBe(400);
+      expect(res.body.error).toBe(INVALID_IMAGE_EN);
+    }
+  });
+
+  test('/api/sync/backup -> /api/sync/restore keeps valid WebP & AVIF avatars and drops forged avatar', async () => {
+    const webp = makeValidWebpUri();
+    const avif = makeAvifUri(0x18, 'mif1', ['mif1', 'avif']);
+    const forged = `data:image/webp;base64,${Buffer.from('fake-webp-bytes').toString('base64')}`;
+
+    const backupRes = await request(app)
+      .post('/api/sync/backup')
+      .set('Authorization', `Bearer ${sharedUser.token}`)
+      .send({
+        userId: sharedUser.id,
+        mode: 'ONLINE',
+        walletCash: 100,
+        currency: 'USD',
+        contacts: [
+          { id: 'c_webp', name: 'WebP Friend', avatarImage: webp },
+          { id: 'c_avif', name: 'AVIF Friend', avatarImage: avif },
+          { id: 'c_forged', name: 'Forged Friend', avatarImage: forged },
+        ],
+        transactions: [],
+      });
+    expect(backupRes.status).toBe(200);
+
+    const restoreRes = await request(app)
+      .get(`/api/sync/restore?userId=${encodeURIComponent(sharedUser.id)}&mode=ONLINE`)
+      .set('Authorization', `Bearer ${sharedUser.token}`);
+    expect(restoreRes.status).toBe(200);
+
+    const contacts = restoreRes.body.contacts as Array<{ id: string; avatarImage?: string }>;
+    expect(contacts.find((c) => c.id === 'c_webp')?.avatarImage).toBe(webp);
+    expect(contacts.find((c) => c.id === 'c_avif')?.avatarImage).toBe(avif);
+    const forgedSaved = contacts.find((c) => c.id === 'c_forged');
+    expect(forgedSaved).toBeTruthy();
+    expect(forgedSaved?.avatarImage).toBeUndefined();
+  });
+
+  test('server AR & EN invalid-image error strings match src/utils/translations.ts', async () => {
+    const translationsSrc = fs.readFileSync(
+      path.join(process.cwd(), 'src/utils/translations.ts'),
+      'utf8'
+    );
+    expect(translationsSrc).toContain(`'${INVALID_IMAGE_AR}': '${INVALID_IMAGE_EN}'`);
+    expect(translateServerMessage(INVALID_IMAGE_AR, 'en')).toBe(INVALID_IMAGE_EN);
+    expect(translateServerMessage(INVALID_IMAGE_AR, 'ar')).toBe(INVALID_IMAGE_AR);
+
+    const resAr = await request(app)
+      .post('/api/auth/update-profile')
+      .set('Authorization', `Bearer ${sharedUser.token}`)
+      .set('x-lang', 'ar')
+      .send({ userId: sharedUser.id, avatarImage: 'data:text/html;base64,PGgxPmg8L2gxPg==' });
+    expect(resAr.status).toBe(400);
+    expect(resAr.body.error).toBe(INVALID_IMAGE_AR);
+
+    const resEn = await request(app)
+      .post('/api/auth/update-profile')
+      .set('Authorization', `Bearer ${sharedUser.token}`)
+      .set('x-lang', 'en')
+      .send({ userId: sharedUser.id, avatarImage: 'data:text/html;base64,PGgxPmg8L2gxPg==' });
+    expect(resEn.status).toBe(400);
+    expect(resEn.body.error).toBe(INVALID_IMAGE_EN);
+  });
+});
+
+describe('imageUtils — Compression & File Allowlist Unit Tests', () => {
+  const origWin = (globalThis as any).window;
+  const origDoc = (globalThis as any).document;
+  const origFileReader = (globalThis as any).FileReader;
+
+  afterEach(() => {
+    (globalThis as any).window = origWin;
+    (globalThis as any).document = origDoc;
+    (globalThis as any).FileReader = origFileReader;
+  });
+
+  function setupCanvasMocks(opts: {
+    width: number;
+    height: number;
+    responses: Partial<Record<'image/avif' | 'image/webp' | 'image/jpeg', string>>;
+  }) {
+    const canvases: Array<{ width: number; height: number; fillRects: string[] }> = [];
+
+    class MockFileReader {
+      result: string | null = null;
+      onload: ((ev: any) => void) | null = null;
+      onerror: (() => void) | null = null;
+      readAsDataURL() {
+        this.result = 'data:image/png;base64,iVBORw0KGgo=';
+        this.onload?.({ target: { result: this.result } });
+      }
+    }
+
+    class MockImage {
+      width = opts.width;
+      height = opts.height;
+      onload: (() => void) | null = null;
+      onerror: (() => void) | null = null;
+      set src(_v: string) {
+        queueMicrotask(() => this.onload?.());
+      }
+    }
+
+    (globalThis as any).FileReader = MockFileReader;
+    (globalThis as any).window = { ...(origWin || {}), Image: MockImage };
+    (globalThis as any).document = {
+      ...(origDoc || {}),
+      createElement: (tag: string) => {
+        if (tag !== 'canvas') return {};
+        const tracker = { width: 0, height: 0, fillRects: [] as string[] };
+        canvases.push(tracker);
+        const ctx = {
+          fillStyle: '',
+          fillRect: () => {
+            tracker.fillRects.push(String(ctx.fillStyle));
+          },
+          drawImage: () => {},
+        };
+        return {
+          get width() {
+            return tracker.width;
+          },
+          set width(v: number) {
+            tracker.width = v;
+          },
+          get height() {
+            return tracker.height;
+          },
+          set height(v: number) {
+            tracker.height = v;
+          },
+          getContext: () => ctx,
+          toDataURL: (mime: string) =>
+            (opts.responses as Record<string, string>)[mime] ??
+            'data:image/png;base64,SILENT_PNG_FALLBACK',
+        };
+      },
+    };
+
+    return canvases;
+  }
+
+  test('MAX_AVATAR_FILE_BYTES is 10MB', () => {
+    expect(MAX_AVATAR_FILE_BYTES).toBe(10 * 1024 * 1024);
+  });
+
+  test('isAllowedImageUploadFile allows GIF and prioritizes MIME over file extension', () => {
+    expect(isAllowedImageUploadFile({ type: 'image/gif', name: 'anim.gif' })).toBe(true);
+    expect(isAllowedImageUploadFile({ type: '', name: 'anim.gif' })).toBe(true);
+    expect(isAllowedImageUploadFile({ type: 'image/svg+xml', name: 'disguised.png' })).toBe(false);
+    expect(isAllowedImageUploadFile({ type: 'text/html', name: 'evil.webp' })).toBe(false);
+    expect(isAllowedImageUploadFile({ type: 'text/plain', name: 'fake.avif' })).toBe(false);
+  });
+
+  test('rejects empty toDataURL output (data:image/avif;base64,) so it never wins as smallest', async () => {
+    setupCanvasMocks({
+      width: 100,
+      height: 100,
+      responses: {
+        'image/avif': 'data:image/avif;base64,',
+        'image/webp': 'data:image/webp;base64,VALID_WEBP_BYTES',
+        'image/jpeg': 'data:image/jpeg;base64,MUCH_BIGGER_JPEG_BYTES_PAYLOAD',
+      },
+    });
+    const out = await compressImageFileToBase64({ type: 'image/png', name: 'a.png' } as File);
+    expect(out).toBe('data:image/webp;base64,VALID_WEBP_BYTES');
+  });
+
+  test('rejects zero, negative, or non-finite dimensions with IMAGE_DECODE_ERROR', async () => {
+    for (const [w, h] of [
+      [0, 100],
+      [100, 0],
+      [-50, 100],
+      [100, -1],
+      [NaN, 100],
+      [100, Infinity],
+    ]) {
+      setupCanvasMocks({
+        width: w,
+        height: h,
+        responses: { 'image/webp': 'data:image/webp;base64,OK' },
+      });
+      await expect(
+        compressImageFileToBase64({ type: 'image/png', name: 'bad.png' } as File)
+      ).rejects.toThrow('IMAGE_DECODE_ERROR');
+    }
+  });
+
+  test('throws CANVAS_UNAVAILABLE when all toDataURL formats silently fall back to PNG', async () => {
+    setupCanvasMocks({
+      width: 200,
+      height: 200,
+      responses: {
+        'image/avif': 'data:image/png;base64,SILENT1',
+        'image/webp': 'data:image/png;base64,SILENT2',
+        'image/jpeg': 'data:image/png;base64,SILENT3',
+      },
+    });
+    await expect(
+      compressImageFileToBase64({ type: 'image/png', name: 'allfail.png' } as File)
+    ).rejects.toThrow('CANVAS_UNAVAILABLE');
+  });
+
+  test('proportionally scales landscape and portrait images to fit maxDim', async () => {
+    const landscapeCanvases = setupCanvasMocks({
+      width: 800,
+      height: 400,
+      responses: { 'image/webp': 'data:image/webp;base64,LAND' },
+    });
+    await compressImageFileToBase64({ type: 'image/png', name: 'land.png' } as File, 200, 0.8);
+    expect(landscapeCanvases[0].width).toBe(200);
+    expect(landscapeCanvases[0].height).toBe(100);
+    expect(landscapeCanvases[0].fillRects).toEqual([]);
+    expect(landscapeCanvases[1].fillRects).toEqual(['#FFFFFF']);
+
+    const portraitCanvases = setupCanvasMocks({
+      width: 300,
+      height: 600,
+      responses: { 'image/webp': 'data:image/webp;base64,PORT' },
+    });
+    await compressImageFileToBase64({ type: 'image/png', name: 'port.png' } as File, 200, 0.8);
+    expect(portraitCanvases[0].width).toBe(100);
+    expect(portraitCanvases[0].height).toBe(200);
+
+    const panoCanvases = setupCanvasMocks({
+      width: 10000,
+      height: 1,
+      responses: { 'image/webp': 'data:image/webp;base64,PANO' },
+    });
+    await compressImageFileToBase64({ type: 'image/png', name: 'pano.png' } as File, 200, 0.8);
+    expect(panoCanvases[0].width).toBe(200);
+    expect(panoCanvases[0].height).toBe(1);
+  });
+});
+
+describe('Build, PWA Workbox, CSP & Component <img> Performance Checks', () => {
+  test('vite.config.ts Workbox globPatterns includes webp and avif', () => {
+    const cfg =
+      typeof viteConfigExport === 'function'
+        ? viteConfigExport({ command: 'build', mode: 'production' })
+        : viteConfigExport;
+    const rawVite = fs.readFileSync(path.join(process.cwd(), 'vite.config.ts'), 'utf8');
+    expect(rawVite).toMatch(/globPatterns:\s*\[[^\]]*webp[^\]]*\]/);
+    expect(rawVite).toMatch(/globPatterns:\s*\[[^\]]*avif[^\]]*\]/);
+    expect(cfg).toBeTruthy();
+  });
+
+  test('CSP headers in vercel.json and api/index.ts allow img-src self/data/blob/https', () => {
+    const vercelCfg = JSON.parse(fs.readFileSync(path.join(process.cwd(), 'vercel.json'), 'utf8'));
+    const headersList = vercelCfg.headers[0].headers as Array<{ key: string; value: string }>;
+    const vercelCsp = headersList.find((h) => h.key === 'Content-Security-Policy')?.value || '';
+    expect(vercelCsp).toContain("img-src 'self' data: blob: https:");
+
+    const apiIndexSrc = fs.readFileSync(path.join(process.cwd(), 'api/index.ts'), 'utf8');
+    const matches = apiIndexSrc.match(/img-src 'self' data: blob: https:/g) || [];
+    expect(matches.length).toBeGreaterThanOrEqual(2);
+  });
+
+  test('avatar <img> tags have decoding="async" and list/banner <img> tags have loading="lazy"', () => {
+    const componentsDir = path.join(process.cwd(), 'src/components');
+    const files = fs.readdirSync(componentsDir).filter((f) => f.endsWith('.tsx'));
+    const lazyRequired = new Set([
+      'ContactCardList.tsx',
+      'ArchiveView.tsx',
+      'FriendRequestsModal.tsx',
+      'QuickInputModal.tsx',
+      'PendingOnlineBanner.tsx',
+      'UnifiedExpensesAndGroups.tsx',
+    ]);
+
+    for (const file of files) {
+      if (file === 'AntiBotChallenge.tsx') continue; // SVG challenge excluded
+      const src = fs.readFileSync(path.join(componentsDir, file), 'utf8');
+      const imgTags = src.match(/<img\b[\s\S]*?\/>/g) || [];
+      for (const tag of imgTags) {
+        expect({ file, tag, hasAsync: /decoding="async"/.test(tag) }).toEqual({
+          file,
+          tag,
+          hasAsync: true,
+        });
+        if (lazyRequired.has(file)) {
+          expect({ file, tag, hasLazy: /loading="lazy"/.test(tag) }).toEqual({
+            file,
+            tag,
+            hasLazy: true,
+          });
+        }
+      }
+    }
+
+    // AccountSecurityView saved-accounts list img also has loading="lazy"
+    const accSecSrc = fs.readFileSync(path.join(componentsDir, 'AccountSecurityView.tsx'), 'utf8');
+    const accImgs = accSecSrc.match(/<img\b[\s\S]*?\/>/g) || [];
+    expect(accImgs.some((t) => /loading="lazy"/.test(t))).toBe(true);
+  });
+
+  test('AddContactModal, EditContactModal, and AccountSecurityView use consistent AR/EN error copy and handle CANVAS_UNAVAILABLE', () => {
+    const componentsDir = path.join(process.cwd(), 'src/components');
+    for (const file of ['AddContactModal.tsx', 'EditContactModal.tsx', 'AccountSecurityView.tsx']) {
+      const src = fs.readFileSync(path.join(componentsDir, file), 'utf8');
+      expect(src).toContain(INVALID_IMAGE_AR);
+      expect(src).toContain(INVALID_IMAGE_EN);
+      expect(src).not.toContain('يرجى اختيار ملف صورة صالح');
+    }
+    const accSrc = fs.readFileSync(path.join(componentsDir, 'AccountSecurityView.tsx'), 'utf8');
+    expect(accSrc).toContain("msg === 'IMAGE_DECODE_ERROR' || msg === 'CANVAS_UNAVAILABLE'");
+    expect(accSrc).toContain('const savedAvatar = res.user?.avatarImage ?? compressed;');
+  });
+});
+
+    })();
+  });
+}
+
+if (__shouldRunExperimentalSuite(62, 'tx-id-security.test.ts')) {
+  describe('[Suite] tx-id-security.test.ts', () => {
+    const request = __hoistedSupertestRequest;
+    let __snap: ReturnType<typeof __captureSuiteGlobals>;
+    beforeAll(() => { __snap = __captureSuiteGlobals(); });
+    afterAll(() => { __restoreSuiteGlobals(__snap); });
+    (() => {
+const BROWSER_UA = 'Mozilla/5.0 FairShare-TxIdSecurityTest';
+const UUID_V4_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+const TX_UUID_RE = new RegExp(`^tx-${UUID_V4_RE.source.slice(1, -1)}$`, 'i');
+const SETTLE_UUID_RE = new RegExp(`^tx-settle-${UUID_V4_RE.source.slice(1, -1)}$`, 'i');
+const WAIVER_UUID_RE = new RegExp(`^tx-waiver-${UUID_V4_RE.source.slice(1, -1)}$`, 'i');
+
+function apiReq() {
+  return request(app);
+}
+
+function clearRateLimitFor(userId: string) {
+  const key = String(userId || '').trim().toLowerCase();
+  txWriteRateLimitStore.delete(`txw:sub:${key}`);
+  txCancelRateLimitStore.delete(`txc:sub:${key}`);
+}
+
+async function getBotToken(): Promise<string> {
+  const ch = await apiReq().get('/api/auth/bot-challenge').set('User-Agent', BROWSER_UA);
+  expect(ch.status).toBe(200);
+  const [a, b] = String(ch.body.prompt || '2 + 3')
+    .split('+')
+    .map((s) => Number(s.trim()));
+  await new Promise((r) => setTimeout(r, 650));
+  const vr = await apiReq()
+    .post('/api/auth/verify-bot-challenge')
+    .set('User-Agent', BROWSER_UA)
+    .send({
+      challengeId: ch.body.challengeId,
+      answer: String(a + b),
+      telemetry: { isTrusted: true, isHeadless: false, elapsedMs: 700 },
+    });
+  expect(vr.status).toBe(200);
+  return vr.body.token;
+}
+
+async function createVerifiedUser(prefix: string, seed: number, initialCash = 5_000) {
+  const username = `${prefix}_${seed}`.toLowerCase();
+  const email = `${username}@example.com`;
+  const password = 'Str0ng!Password123';
+  const botToken = await getBotToken();
+
+  const reg = await apiReq()
+    .post('/api/auth/register-init')
+    .set('User-Agent', BROWSER_UA)
+    .send({ name: `User ${username}`, username, email, password, botToken });
+  expect(reg.status).toBe(201);
+  const token = reg.body.token as string;
+  const user = reg.body.user;
+
+  const otpReq = await apiReq()
+    .post('/api/auth/send-verification-otp')
+    .set('Authorization', `Bearer ${token}`)
+    .send({ email, userId: user.id });
+  expect(otpReq.status).toBe(200);
+  const ver = await apiReq()
+    .post('/api/auth/confirm-verify-email-otp')
+    .set('Authorization', `Bearer ${token}`)
+    .send({ email, userId: user.id, otp: otpReq.body.code });
+  expect(ver.status).toBe(200);
+
+  const seedRes = await apiReq()
+    .post('/api/test/seed-wallet-cash')
+    .set('Authorization', `Bearer ${token}`)
+    .send({ userId: user.id, walletCash: initialCash, currency: 'USD', walletCurrency: 'USD' });
+  expect(seedRes.status).toBe(200);
+
+  return { user, token, email, password, username };
+}
+
+type TestUser = Awaited<ReturnType<typeof createVerifiedUser>>;
+
+async function connectFriends(a: TestUser, b: TestUser) {
+  const fr = await apiReq()
+    .post('/api/friends/send-request')
+    .set('Authorization', `Bearer ${a.token}`)
+    .send({
+      senderUserId: a.user.id,
+      senderUsername: a.username,
+      senderName: a.user.name,
+      targetUsername: b.username,
+    });
+  expect(fr.status).toBe(200);
+  const reqId = fr.body?.request?.id;
+  expect(reqId).toBeTruthy();
+
+  const acc = await apiReq()
+    .post('/api/friends/respond')
+    .set('Authorization', `Bearer ${b.token}`)
+    .send({
+      requestId: reqId,
+      responderUsername: b.username,
+      action: 'ACCEPT',
+    });
+  expect(acc.status).toBe(200);
+}
+
+describe('Transaction ID & UUID security hardening', () => {
+  const ts = Date.now() % 1_000_000;
+  let alice: TestUser;
+  let bob: TestUser;
+  let charlie: TestUser;
+
+  beforeAll(async () => {
+    await apiReq().post('/api/test/reset').set('x-fairshare-test', 'true');
+    alice = await createVerifiedUser('uidalice', ts, 10_000);
+    bob = await createVerifiedUser('uidbob', ts, 10_000);
+    charlie = await createVerifiedUser('uidchar', ts, 10_000);
+    await connectFriends(alice, bob);
+    await connectFriends(alice, charlie);
+  });
+
+  const pullTransactions = async (u: TestUser): Promise<any[]> => {
+    const res = await apiReq()
+      .post('/api/sync/restore')
+      .set('Authorization', `Bearer ${u.token}`)
+      .send({ userId: u.user.id, accountId: u.user.id, username: u.username, mode: 'ONLINE' });
+    expect(res.status).toBe(200);
+    return Array.isArray(res.body?.transactions) ? res.body.transactions : [];
+  };
+
+  const makeOnlineTx = (sender: TestUser, target: TestUser, overrides: Record<string, any> = {}) => ({
+    id: `tx-base-${Date.now()}-${Math.floor(Math.random() * 1e6)}`,
+    contactName: `@${target.username}`,
+    senderUsername: sender.username,
+    targetUsername: target.username,
+    originalAmount: 25,
+    signedAmount: -25,
+    originalCurrency: 'USD',
+    flowType: 'YOU_PAID_THEM',
+    category: 'General',
+    mode: 'ONLINE',
+    status: 'PENDING_APPROVAL',
+    date: new Date().toISOString(),
+    ...overrides,
+  });
+
+  it('create-online replaces empty, oversized (>128), tx_mirror_-prefixed, and colliding IDs with fresh UUID v4 IDs and strips spoofed tx_mirror_ originalTxId', async () => {
+    clearRateLimitFor(alice.user.id);
+    clearRateLimitFor(bob.user.id);
+    clearRateLimitFor(charlie.user.id);
+
+    // 1. Seed a legitimate transaction between Alice and Charlie
+    const charlieTxId = `tx-charlie-seed-${ts}`;
+    const seedRes = await apiReq()
+      .post('/api/transactions/create-online')
+      .set('Authorization', `Bearer ${alice.token}`)
+      .set('x-bypass-cooldown', 'true')
+      .send({
+        senderUserId: alice.user.id,
+        senderUsername: alice.username,
+        senderName: alice.user.name,
+        targetUsername: charlie.username,
+        transaction: makeOnlineTx(alice, charlie, { id: charlieTxId, originalAmount: 10, signedAmount: -10 }),
+      });
+    expect(seedRes.status).toBe(200);
+    expect(seedRes.body.transaction.id).toBe(charlieTxId);
+
+    // 2. Colliding ID sent by Bob to Alice (cross-ledger collision with Charlie's existing tx)
+    const collideRes = await apiReq()
+      .post('/api/transactions/create-online')
+      .set('Authorization', `Bearer ${bob.token}`)
+      .set('x-bypass-cooldown', 'true')
+      .send({
+        senderUserId: bob.user.id,
+        senderUsername: bob.username,
+        senderName: bob.user.name,
+        targetUsername: alice.username,
+        transaction: makeOnlineTx(bob, alice, { id: charlieTxId, originalAmount: 11, signedAmount: -11 }),
+      });
+    expect(collideRes.status).toBe(200);
+    expect(collideRes.body.transaction.id).not.toBe(charlieTxId);
+    expect(collideRes.body.transaction.id).toMatch(TX_UUID_RE);
+
+    // 3. Empty ID
+    const emptyRes = await apiReq()
+      .post('/api/transactions/create-online')
+      .set('Authorization', `Bearer ${bob.token}`)
+      .set('x-bypass-cooldown', 'true')
+      .send({
+        senderUserId: bob.user.id,
+        senderUsername: bob.username,
+        senderName: bob.user.name,
+        targetUsername: alice.username,
+        transaction: makeOnlineTx(bob, alice, { id: '   ', originalAmount: 12, signedAmount: -12 }),
+      });
+    expect(emptyRes.status).toBe(200);
+    expect(emptyRes.body.transaction.id).toMatch(TX_UUID_RE);
+
+    // 4. Oversized ID (129 chars — must be replaced because unified cap is 128)
+    const oversizedId = `tx-${'a'.repeat(126)}`;
+    expect(oversizedId.length).toBe(129);
+    const overRes = await apiReq()
+      .post('/api/transactions/create-online')
+      .set('Authorization', `Bearer ${bob.token}`)
+      .set('x-bypass-cooldown', 'true')
+      .send({
+        senderUserId: bob.user.id,
+        senderUsername: bob.username,
+        senderName: bob.user.name,
+        targetUsername: alice.username,
+        transaction: makeOnlineTx(bob, alice, { id: oversizedId, originalAmount: 13, signedAmount: -13 }),
+      });
+    expect(overRes.status).toBe(200);
+    expect(overRes.body.transaction.id).not.toBe(oversizedId);
+    expect(overRes.body.transaction.id).toMatch(TX_UUID_RE);
+
+    // 5. tx_mirror_ prefix on both id and originalTxId (including uppercase TX_MIRROR_)
+    const mirrorRes = await apiReq()
+      .post('/api/transactions/create-online')
+      .set('Authorization', `Bearer ${bob.token}`)
+      .set('x-bypass-cooldown', 'true')
+      .send({
+        senderUserId: bob.user.id,
+        senderUsername: bob.username,
+        senderName: bob.user.name,
+        targetUsername: alice.username,
+        transaction: makeOnlineTx(bob, alice, {
+          id: `TX_MIRROR_spoof_${ts}`,
+          originalTxId: `TX_MIRROR_fake_orig_${ts}`,
+          originalAmount: 14,
+          signedAmount: -14,
+        }),
+      });
+    expect(mirrorRes.status).toBe(200);
+    expect(mirrorRes.body.transaction.id).toMatch(TX_UUID_RE);
+    expect(mirrorRes.body.transaction.originalTxId).toBeUndefined();
+
+    // 6. Case-variant collision with Charlie's existing tx ID
+    const caseCollideRes = await apiReq()
+      .post('/api/transactions/create-online')
+      .set('Authorization', `Bearer ${bob.token}`)
+      .set('x-bypass-cooldown', 'true')
+      .send({
+        senderUserId: bob.user.id,
+        senderUsername: bob.username,
+        senderName: bob.user.name,
+        targetUsername: alice.username,
+        transaction: makeOnlineTx(bob, alice, {
+          id: charlieTxId.toUpperCase(),
+          originalAmount: 15,
+          signedAmount: -15,
+        }),
+      });
+    expect(caseCollideRes.status).toBe(200);
+    expect(caseCollideRes.body.transaction.id.toLowerCase()).not.toBe(charlieTxId.toLowerCase());
+    expect(caseCollideRes.body.transaction.id).toMatch(TX_UUID_RE);
+
+    // 7. Spoofed non-tx_mirror_ originalTxId on non-settlement request must be stripped
+    const spoofOrigRes = await apiReq()
+      .post('/api/transactions/create-online')
+      .set('Authorization', `Bearer ${bob.token}`)
+      .set('x-bypass-cooldown', 'true')
+      .send({
+        senderUserId: bob.user.id,
+        senderUsername: bob.username,
+        senderName: bob.user.name,
+        targetUsername: alice.username,
+        transaction: makeOnlineTx(bob, alice, {
+          id: `tx-spoof-orig-${ts}`,
+          originalTxId: charlieTxId,
+          originalAmount: 16,
+          signedAmount: -16,
+        }),
+      });
+    expect(spoofOrigRes.status).toBe(200);
+    expect(spoofOrigRes.body.transaction.originalTxId).toBeUndefined();
+  });
+
+  it('create-online preserves original transaction.id on idempotencyKey replay', async () => {
+    clearRateLimitFor(alice.user.id);
+    clearRateLimitFor(charlie.user.id);
+    const idempKey = `idemp-replay-${ts}`;
+    const originalId = `tx-idemp-${ts}`;
+
+    const first = await apiReq()
+      .post('/api/transactions/create-online')
+      .set('Authorization', `Bearer ${alice.token}`)
+      .set('x-bypass-cooldown', 'true')
+      .set('x-idempotency-key', idempKey)
+      .send({
+        senderUserId: alice.user.id,
+        senderUsername: alice.username,
+        senderName: alice.user.name,
+        targetUsername: charlie.username,
+        transaction: makeOnlineTx(alice, charlie, { id: originalId, originalAmount: 19, signedAmount: -19 }),
+      });
+    expect(first.status).toBe(200);
+    expect(first.body.transaction.id).toBe(originalId);
+
+    const replay = await apiReq()
+      .post('/api/transactions/create-online')
+      .set('Authorization', `Bearer ${alice.token}`)
+      .set('x-bypass-cooldown', 'true')
+      .set('x-idempotency-key', idempKey)
+      .send({
+        senderUserId: alice.user.id,
+        senderUsername: alice.username,
+        senderName: alice.user.name,
+        targetUsername: charlie.username,
+        transaction: makeOnlineTx(alice, charlie, { id: originalId, originalAmount: 19, signedAmount: -19 }),
+      });
+    expect(replay.status).toBe(200);
+    expect(replay.body.isIdempotentReplay).toBe(true);
+    expect(replay.body.transaction.id).toBe(originalId);
+  });
+
+  it('create-online prevents bypassing 409 active-settlement conflict by reusing pending settlement ID', async () => {
+    clearRateLimitFor(alice.user.id);
+    clearRateLimitFor(bob.user.id);
+
+    const debtId = `tx-debt-settle-${ts}`;
+    const debtCreate = await apiReq()
+      .post('/api/transactions/create-online')
+      .set('Authorization', `Bearer ${alice.token}`)
+      .set('x-bypass-cooldown', 'true')
+      .send({
+        senderUserId: alice.user.id,
+        senderUsername: alice.username,
+        senderName: alice.user.name,
+        targetUsername: bob.username,
+        transaction: makeOnlineTx(alice, bob, { id: debtId, originalAmount: 100, signedAmount: -100, remainingAmount: 100 }),
+      });
+    expect(debtCreate.status).toBe(200);
+
+    const confirmDebt = await apiReq()
+      .post('/api/transactions/respond-online')
+      .set('Authorization', `Bearer ${bob.token}`)
+      .send({ responderUsername: bob.username, senderUsername: alice.username, actionType: 'CONFIRM', transactionId: debtId });
+    expect(confirmDebt.status).toBe(200);
+
+    // Bob submits a pending settlement request
+    const pendingSettleId = `tx-settle-pend-${ts}`;
+    const settleReq = await apiReq()
+      .post('/api/transactions/create-online')
+      .set('Authorization', `Bearer ${bob.token}`)
+      .set('x-bypass-cooldown', 'true')
+      .send({
+        senderUserId: bob.user.id,
+        senderUsername: bob.username,
+        senderName: bob.user.name,
+        targetUsername: alice.username,
+        transaction: makeOnlineTx(bob, alice, {
+          id: pendingSettleId,
+          subType: 'SETTLEMENT',
+          type: 'SETTLEMENT',
+          isSettlementClaim: true,
+          debtTransactionId: debtId,
+          originalAmount: 40,
+          signedAmount: -40,
+        }),
+      });
+    expect(settleReq.status).toBe(200);
+    expect(settleReq.body.transaction.id).toBe(pendingSettleId);
+
+    // Reusing pendingSettleId MUST still hit 409 active settlement conflict!
+    const bypassAttempt = await apiReq()
+      .post('/api/transactions/create-online')
+      .set('Authorization', `Bearer ${bob.token}`)
+      .set('x-bypass-cooldown', 'true')
+      .send({
+        senderUserId: bob.user.id,
+        senderUsername: bob.username,
+        senderName: bob.user.name,
+        targetUsername: alice.username,
+        transaction: makeOnlineTx(bob, alice, {
+          id: pendingSettleId,
+          subType: 'SETTLEMENT',
+          type: 'SETTLEMENT',
+          isSettlementClaim: true,
+          debtTransactionId: debtId,
+          originalAmount: 40,
+          signedAmount: -40,
+        }),
+      });
+    expect(bypassAttempt.status).toBe(409);
+    expect(bypassAttempt.body.conflict).toBe(true);
+
+    // Clean up pending settlement so subsequent tests are unaffected
+    await apiReq()
+      .post('/api/transactions/respond-online')
+      .set('Authorization', `Bearer ${alice.token}`)
+      .send({ responderUsername: alice.username, senderUsername: bob.username, actionType: 'REJECT', transactionId: pendingSettleId });
+
+    // Confirm oversized tx-settle- ID generates a fresh tx-settle-<uuidv4>
+    const overSettleRes = await apiReq()
+      .post('/api/transactions/create-online')
+      .set('Authorization', `Bearer ${bob.token}`)
+      .set('x-bypass-cooldown', 'true')
+      .send({
+        senderUserId: bob.user.id,
+        senderUsername: bob.username,
+        senderName: bob.user.name,
+        targetUsername: alice.username,
+        transaction: makeOnlineTx(bob, alice, {
+          id: `tx-settle-${'s'.repeat(130)}`,
+          subType: 'SETTLEMENT',
+          type: 'SETTLEMENT',
+          isSettlementClaim: true,
+          debtTransactionId: debtId,
+          originalAmount: 20,
+          signedAmount: -20,
+        }),
+      });
+    expect(overSettleRes.status).toBe(200);
+    expect(overSettleRes.body.transaction.id).toMatch(SETTLE_UUID_RE);
+
+    // Reject so Alice can perform a creditor waiver in the next test
+    await apiReq()
+      .post('/api/transactions/respond-online')
+      .set('Authorization', `Bearer ${alice.token}`)
+      .send({
+        responderUsername: alice.username,
+        senderUsername: bob.username,
+        actionType: 'REJECT',
+        transactionId: overSettleRes.body.transaction.id,
+      });
+  });
+
+  it('partial-repayment replaces oversized or colliding tx-waiver- IDs with fresh server tx-waiver-<uuidv4>', async () => {
+    clearRateLimitFor(alice.user.id);
+    const aliceTxs = await pullTransactions(alice);
+    const debt = aliceTxs.find((t: any) => t.id === `tx-debt-settle-${ts}`);
+    expect(debt).toBeTruthy();
+
+    // 1. Oversized waiver ID (>128 chars) must be replaced
+    const overWaiverId = `tx-waiver-${'w'.repeat(130)}`;
+    const waive1 = await apiReq()
+      .post('/api/transactions/partial-repayment')
+      .set('Authorization', `Bearer ${alice.token}`)
+      .send({
+        debtTransactionId: debt.id,
+        payerUsername: alice.username,
+        actorUsername: alice.username,
+        paymentAmount: 5,
+        paymentCurrency: 'USD',
+        isCreditorWaiver: true,
+        clientRepaymentId: `rep-waive-1-${ts}`,
+        waiverTransaction: {
+          id: overWaiverId,
+          originalAmount: 5,
+          signedAmount: 0,
+          originalCurrency: 'USD',
+          flowType: 'YOU_PAID_THEM',
+        },
+      });
+    expect(waive1.status).toBe(200);
+    const afterWaive1 = await pullTransactions(alice);
+    const createdWaiver1 = afterWaive1.find((t: any) => t.repaymentId === `rep-waive-1-${ts}`);
+    expect(createdWaiver1).toBeTruthy();
+    expect(createdWaiver1.id).not.toBe(overWaiverId);
+    expect(createdWaiver1.id).toMatch(WAIVER_UUID_RE);
+
+    // 2. Colliding waiver ID reusing createdWaiver1.id must be replaced with a distinct server tx-waiver-<uuidv4>
+    const waive2 = await apiReq()
+      .post('/api/transactions/partial-repayment')
+      .set('Authorization', `Bearer ${alice.token}`)
+      .send({
+        debtTransactionId: debt.id,
+        payerUsername: alice.username,
+        actorUsername: alice.username,
+        paymentAmount: 5,
+        paymentCurrency: 'USD',
+        isCreditorWaiver: true,
+        clientRepaymentId: `rep-waive-2-${ts}`,
+        waiverTransaction: {
+          id: createdWaiver1.id,
+          originalAmount: 5,
+          signedAmount: 0,
+          originalCurrency: 'USD',
+          flowType: 'YOU_PAID_THEM',
+        },
+      });
+    expect(waive2.status).toBe(200);
+    const afterWaive2 = await pullTransactions(alice);
+    const createdWaiver2 = afterWaive2.find((t: any) => t.repaymentId === `rep-waive-2-${ts}`);
+    expect(createdWaiver2).toBeTruthy();
+    expect(createdWaiver2.id).not.toBe(createdWaiver1.id);
+    expect(createdWaiver2.id).toMatch(WAIVER_UUID_RE);
+  });
+
+  it('create-direct & sync-direct-batch reject empty, >128, tx-settle-, and tx_mirror_ IDs (case-insensitive)', async () => {
+    const badIds = [
+      '',
+      `tx-${'x'.repeat(126)}`,
+      `tx-settle-bad-${ts}`,
+      `TX-SETTLE-bad-${ts}`,
+      `tx_mirror_bad_${ts}`,
+      `TX_MIRROR_bad_${ts}`,
+    ];
+    for (const badId of badIds) {
+      clearRateLimitFor(charlie.user.id);
+      const res = await apiReq()
+        .post('/api/transactions/create-direct')
+        .set('Authorization', `Bearer ${charlie.token}`)
+        .set('x-bypass-cooldown', 'true')
+        .send({
+          userId: charlie.user.id,
+          accountId: charlie.user.id,
+          username: charlie.username,
+          mode: 'ONLINE',
+          transaction: {
+            id: badId,
+            originalAmount: 10,
+            signedAmount: -10,
+            originalCurrency: 'USD',
+            flowType: 'EXPENSE',
+            isDirectCashflow: true,
+            date: new Date().toISOString(),
+          },
+        });
+      expect(res.status).toBe(400);
+      expect(res.body.invalidTransactionId).toBe(true);
+    }
+
+    clearRateLimitFor(charlie.user.id);
+    const batchRes = await apiReq()
+      .post('/api/transactions/sync-direct-batch')
+      .set('Authorization', `Bearer ${charlie.token}`)
+      .set('x-bypass-cooldown', 'true')
+      .send({
+        userId: charlie.user.id,
+        accountId: charlie.user.id,
+        username: charlie.username,
+        mode: 'ONLINE',
+        items: badIds.map((badId, idx) => ({
+          opId: `op-bad-${idx}-${ts}`,
+          accountId: charlie.user.id,
+          transaction: {
+            id: badId,
+            originalAmount: 10 + idx,
+            signedAmount: -(10 + idx),
+            originalCurrency: 'USD',
+            flowType: 'EXPENSE',
+            isDirectCashflow: true,
+            date: new Date().toISOString(),
+          },
+        })),
+      });
+    expect(batchRes.status).toBe(200);
+    expect(batchRes.body.rejectedCount).toBe(badIds.length);
+    expect(Array.isArray(batchRes.body.results)).toBe(true);
+    expect(batchRes.body.results.length).toBe(badIds.length);
+    for (const r of batchRes.body.results) {
+      expect(r.status).toBe('REJECTED');
+      expect(r.reasonCode).toBe('INVALID_TRANSACTION_ID');
+    }
+  });
+
+  it('sync/backup, sync/backup-merge, and sync-batch drop invalid direct tx IDs while accepting valid direct UUID IDs', async () => {
+    clearRateLimitFor(charlie.user.id);
+    const mkDirect = (id: string, amt: number, originalTxId?: string) => ({
+      id,
+      ...(originalTxId ? { originalTxId } : {}),
+      originalAmount: amt,
+      signedAmount: -amt,
+      originalCurrency: 'USD',
+      flowType: 'EXPENSE',
+      isDirectCashflow: true,
+      mode: 'ONLINE',
+      status: 'CONFIRMED',
+      settled: true,
+      date: new Date().toISOString(),
+      category: 'Test',
+    });
+
+    const validBackupId = `tx-valid-bkp-${ts}`;
+    const badBackupMirror = `tx_mirror_bkp_${ts}`;
+    const badBackupMirrorUpper = `TX_MIRROR_bkp_${ts}`;
+    const badBackupSettle = `tx-settle-bkp-${ts}`;
+    const badBackupSettleUpper = `TX-SETTLE-bkp_${ts}`;
+    const badBackupOver = `tx-${'b'.repeat(130)}`;
+
+    const bkpRes = await apiReq()
+      .post('/api/sync/backup')
+      .set('Authorization', `Bearer ${charlie.token}`)
+      .set('x-bypass-cooldown', 'true')
+      .send({
+        userId: charlie.user.id,
+        accountId: charlie.user.id,
+        username: charlie.username,
+        mode: 'ONLINE',
+        contacts: [],
+        transactions: [
+          mkDirect(validBackupId, 11),
+          mkDirect(badBackupMirror, 12),
+          mkDirect(badBackupMirrorUpper, 12),
+          mkDirect(badBackupSettle, 13),
+          mkDirect(badBackupSettleUpper, 13),
+          mkDirect(badBackupOver, 14),
+        ],
+      });
+    expect(bkpRes.status).toBe(200);
+
+    // Without x-bypass-cooldown, two duplicate invalid direct txs must NOT trigger 429 duplicateBlocked
+    const bkpInvalidOnlyRes = await apiReq()
+      .post('/api/sync/backup')
+      .set('Authorization', `Bearer ${charlie.token}`)
+      .send({
+        userId: charlie.user.id,
+        accountId: charlie.user.id,
+        username: charlie.username,
+        mode: 'ONLINE',
+        contacts: [],
+        transactions: [
+          mkDirect(`TX_MIRROR_dup_a_${ts}`, 77),
+          mkDirect(`TX-SETTLE-dup_b_${ts}`, 77),
+        ],
+      });
+    expect(bkpInvalidOnlyRes.status).toBe(200);
+
+    const validMergeId = `tx-valid-mrg-${ts}`;
+    const badMergeMirror = `tx_mirror_mrg_${ts}`;
+    const badMergeSettle = `tx-settle-mrg-${ts}`;
+    const mrgRes = await apiReq()
+      .post('/api/sync/backup-merge')
+      .set('Authorization', `Bearer ${charlie.token}`)
+      .set('x-bypass-cooldown', 'true')
+      .send({
+        userId: charlie.user.id,
+        accountId: charlie.user.id,
+        username: charlie.username,
+        mode: 'ONLINE',
+        contacts: [],
+        transactions: [
+          mkDirect(validMergeId, 21),
+          mkDirect(badMergeMirror, 22),
+          mkDirect(badMergeSettle, 23),
+        ],
+      });
+    expect(mrgRes.status).toBe(200);
+
+    const validBatchId = `tx-valid-bat-${ts}`;
+    const badBatchMirror = `tx_mirror_bat_${ts}`;
+    const badBatchSettle = `tx-settle-bat-${ts}`;
+    const badBatchOrig = `tx-orig-bat-${ts}`;
+    const batRes = await apiReq()
+      .post('/api/transactions/sync-batch')
+      .set('Authorization', `Bearer ${charlie.token}`)
+      .set('x-bypass-cooldown', 'true')
+      .send({
+        batchId: `batch-id-sec-${ts}`,
+        chunkIndex: 0,
+        totalChunks: 1,
+        userId: charlie.user.id,
+        accountId: charlie.user.id,
+        transactionsChunk: [
+          mkDirect(validBatchId, 31),
+          mkDirect(badBatchMirror, 32),
+          mkDirect(badBatchSettle, 33),
+          mkDirect(badBatchOrig, 34, `tx_mirror_bad_orig_${ts}`),
+        ],
+      });
+    expect(batRes.status).toBe(200);
+
+    // Sending the same validBatchId with surrounding whitespace must NOT create a duplicate entry
+    const batTrimRes = await apiReq()
+      .post('/api/transactions/sync-batch')
+      .set('Authorization', `Bearer ${charlie.token}`)
+      .set('x-bypass-cooldown', 'true')
+      .send({
+        batchId: `batch-id-trim-${ts}`,
+        chunkIndex: 0,
+        totalChunks: 1,
+        userId: charlie.user.id,
+        accountId: charlie.user.id,
+        transactionsChunk: [mkDirect(`  ${validBatchId}  `, 31)],
+      });
+    expect(batTrimRes.status).toBe(200);
+
+    const charlieTxs = await pullTransactions(charlie);
+    const ids = new Set(charlieTxs.map((t: any) => t.id));
+    expect(ids.has(validBackupId)).toBe(true);
+    expect(ids.has(validMergeId)).toBe(true);
+    expect(ids.has(validBatchId)).toBe(true);
+    expect(charlieTxs.filter((t: any) => String(t.id || '').trim() === validBatchId).length).toBe(1);
+    for (const forbidden of [
+      badBackupMirror,
+      badBackupMirrorUpper,
+      badBackupSettle,
+      badBackupSettleUpper,
+      badBackupOver,
+      badBackupOver.slice(0, 128),
+      badMergeMirror,
+      badMergeSettle,
+      badBatchMirror,
+      badBatchSettle,
+      badBatchOrig,
+      `TX_MIRROR_dup_a_${ts}`,
+      `TX-SETTLE-dup_b_${ts}`,
+    ]) {
+      expect(ids.has(forbidden)).toBe(false);
+    }
+  });
+});
+
+    })();
+  });
+}
+
+if (__shouldRunExperimentalSuite(63, 'unicode-case-mapping.test.ts')) {
+  describe('[Suite] unicode-case-mapping.test.ts', () => {
+    const request = __hoistedSupertestRequest;
+    let __snap: ReturnType<typeof __captureSuiteGlobals>;
+    beforeAll(() => { __snap = __captureSuiteGlobals(); });
+    afterAll(() => { __restoreSuiteGlobals(__snap); });
+    (() => {
+const BROWSER_UA = 'Mozilla/5.0 FairShare-UnicodeAuditTest';
+
+function installMockLocalStorage() {
+  const store = new Map<string, string>();
+  const orig = (globalThis as any).localStorage;
+  (globalThis as any).localStorage = {
+    getItem: (k: string) => (store.has(k) ? store.get(k)! : null),
+    setItem: (k: string, v: string) => {
+      store.set(k, String(v));
+    },
+    removeItem: (k: string) => {
+      store.delete(k);
+    },
+    clear: () => store.clear(),
+    key: (i: number) => Array.from(store.keys())[i] ?? null,
+    get length() {
+      return store.size;
+    },
+  };
+  clearVaultCacheForTest();
+  return {
+    store,
+    restore: () => {
+      (globalThis as any).localStorage = orig;
+      clearVaultCacheForTest();
+    },
+  };
+}
+
+async function getBotToken(ua = BROWSER_UA): Promise<string> {
+  const ch = await request(app).get('/api/auth/bot-challenge').set('User-Agent', ua);
+  expect(ch.status).toBe(200);
+  const [a, b] = String(ch.body.prompt || '2 + 3')
+    .split('+')
+    .map((s) => Number(s.trim()));
+  await new Promise((r) => setTimeout(r, 650));
+  const vr = await request(app)
+    .post('/api/auth/verify-bot-challenge')
+    .set('User-Agent', ua)
+    .send({
+      challengeId: ch.body.challengeId,
+      answer: String(a + b),
+      telemetry: { isTrusted: true, isHeadless: false, elapsedMs: 700 },
+    });
+  expect(vr.status).toBe(200);
+  return vr.body.token;
+}
+
+describe('Unicode Case Mapping, Normalization & Casing Audit Suite', () => {
+  const createdUsers: Array<{ id?: string; email?: string; username?: string; token?: string }> = [];
+
+  async function registerUser(opts: {
+    name?: string;
+    username: string;
+    email: string;
+    password?: string;
+    phone?: string;
+  }) {
+    const botToken = await getBotToken();
+    const res = await request(app)
+      .post('/api/auth/register-init')
+      .set('User-Agent', BROWSER_UA)
+      .send({
+        name: opts.name || `User ${opts.username}`,
+        username: opts.username,
+        email: opts.email,
+        password: opts.password || 'Str0ng!Password123',
+        phone: opts.phone,
+        botToken,
+      });
+    if (res.status === 201 && res.body?.user) {
+      createdUsers.push({
+        id: res.body.user.id,
+        email: res.body.user.email,
+        username: res.body.user.username,
+        token: res.body.token,
+      });
+    }
+    return res;
+  }
+
+  afterAll(async () => {
+    for (const u of createdUsers) {
+      await request(app)
+        .post('/api/auth/delete-account')
+        .set('x-bypass-cooldown', 'true')
+        .send({ userId: u.id, email: u.email, username: u.username })
+        .catch(() => {});
+    }
+    pendingRegistrations.clear();
+  });
+
+  // --------------------------------------------------------------------------
+  // Items #4 & #5: Email validation & canonicalization (ASCII-only folding)
+  // --------------------------------------------------------------------------
+  describe('Items #4 & #5: Email validation & ASCII-only canonicalization', () => {
+    it('rejects Kelvin sign (U+212A) and dotted I (U+0130) on both client and server validators', () => {
+      for (const bad of ['\u212Aevin@gmail.com', 'user@fa\u212Aemail.com', 'user@gma\u0130l.com']) {
+        expect(isValidEmailFormat(bad)).toBe(false);
+        expect(serverValidateEmail(bad).valid).toBe(false);
+      }
+      expect(isValidEmailFormat('User.Name+Tag@Gmail.COM')).toBe(true);
+      expect(serverValidateEmail('User.Name+Tag@Gmail.COM').valid).toBe(true);
+    });
+
+    it('preserves non-ASCII characters in asciiToLowerCase across full BMP', () => {
+      expect(clientAsciiToLowerCase('\u212AELVIN@EX.COM')).toBe('\u212aelvin@ex.com');
+      expect(serverAsciiToLowerCase('\u212AELVIN@EX.COM')).toBe('\u212aelvin@ex.com');
+      for (let cp = 0x80; cp <= 0xffff; cp++) {
+        const ch = String.fromCharCode(cp);
+        const out = clientAsciiToLowerCase(ch);
+        expect(out).toBe(ch);
+        expect(serverAsciiToLowerCase(ch)).toBe(ch);
+      }
+    });
+
+    it('prevents Kelvin sign collision and dotted-I expansion in canonicalizeEmail/areEmailsEqual', () => {
+      expect(clientAreEmailsEqual('\u212Aelvin@example.com', 'kelvin@example.com')).toBe(false);
+      expect(serverAreEmailsEqual('\u212Aelvin@example.com', 'kelvin@example.com')).toBe(false);
+      expect(clientCanonicalizeEmail('\u0130@example.com')).toBe('\u0130@example.com');
+      expect(serverCanonicalizeEmail('\u0130@example.com')).toBe('\u0130@example.com');
+      expect(clientAreEmailsEqual('u.s.e.r+tag@googlemail.com', 'USER@gmail.com')).toBe(true);
+      expect(serverAreEmailsEqual('u.s.e.r+tag@googlemail.com', 'USER@gmail.com')).toBe(true);
+    });
+
+    it('does not fold Kelvin sign in disposable email checks and sanitizeUsername', () => {
+      expect(isDisposableEmailClient('a@TEMPMAIL.COM')).toBe(true);
+      expect(isDisposableEmail('a@TEMPMAIL.COM')).toBe(true);
+      expect(isDisposableEmailClient('a@temp\u212Aail.com')).toBe(false);
+      expect(isDisposableEmail('a@temp\u212Aail.com')).toBe(false);
+      expect(sanitizeUsername('@\u212Aelvin')).toBe('\u212aelvin');
+    });
+  });
+
+  // --------------------------------------------------------------------------
+  // Item #8: normalizeBackupCode & base32ToBuffer
+  // --------------------------------------------------------------------------
+  describe('Item #8: 2FA Base32 & backup code ASCII filtering before uppercasing', () => {
+    const expandingChars = ['\u00DF', '\u0131', '\u017F', '\uFB00', '\uFB01', '\uFB02', '\uFB03', '\uFB04', '\uFB05', '\uFB06'];
+
+    it('strips all 10 Unicode uppercase-expanding characters before uppercasing backup codes', () => {
+      expect(normalizeBackupCode('AB\u0131\u017F-2345')).toBe('AB2345');
+      expect(normalizeBackupCode('\u00DF-2345')).toBe('2345');
+      expect(normalizeBackupCode('\uFB03-2345')).toBe('2345');
+      expect(normalizeBackupCode('ab-cd 1234')).toBe('ABCD1234');
+      for (const ch of expandingChars) {
+        expect(normalizeBackupCode(ch)).toBe('');
+      }
+    });
+
+    it('ignores all 10 Unicode uppercase-expanding characters in base32ToBuffer', () => {
+      for (const ch of expandingChars) {
+        expect(base32ToBuffer(ch).length).toBe(0);
+      }
+      expect(base32ToBuffer('JBSWY3DP').toString('ascii')).toBe('Hello');
+    });
+  });
+
+  // --------------------------------------------------------------------------
+  // Item #10: Password policy (NFKC + visible symbols) & sanitizeSafeText
+  // --------------------------------------------------------------------------
+  describe('Item #10: Password policy & zero-width character handling', () => {
+    it('rejects invisible format/whitespace chars and Unicode letters as password symbols', () => {
+      for (const pwd of ['a\u200B123456', 'a\u200D123456', 'a\u00A0123456', 'a\u0131123456']) {
+        const res = validatePasswordClient(pwd);
+        expect(res.hasSymbol).toBe(false);
+        expect(res.valid).toBe(false);
+        expect(validatePasswordStrength(pwd).valid).toBe(false);
+      }
+      expect(validatePasswordClient('ab\u20AC12345').hasSymbol).toBe(true);
+      expect(validatePasswordClient('ab 12345').hasSymbol).toBe(true);
+      expect(validatePasswordClient('Str0ng!Password123').valid).toBe(true);
+      expect(validatePasswordStrength('Str0ng!Password123').valid).toBe(true);
+    });
+
+    it('catches NFKC-equivalent username and common passwords without mutating input', () => {
+      expect(validatePasswordClient('\u212Aelvin!123', 'kelvin').noUserOrEmail).toBe(false);
+      expect(validatePasswordStrength('\u212Aelvin!123', 'kelvin').valid).toBe(false);
+      expect(validatePasswordClient('\u212Aelv_1234!1', 'kelv_1234').noUserOrEmail).toBe(false);
+      expect(validatePasswordStrength('\u212Aelv_1234!1', 'kelv_1234').valid).toBe(false);
+      expect(validatePasswordClient('John.Doe!1', undefined, 'john.doe@gmail.com').noUserOrEmail).toBe(false);
+      expect(validatePasswordStrength('John.Doe!1', undefined, 'john.doe@gmail.com').valid).toBe(false);
+      expect(validatePasswordClient('\uFF21\uFF44\uFF4D\uFF49\uFF4E!123', 'admin').noUserOrEmail).toBe(false);
+      expect(validatePasswordStrength('\uFF30\uFF41\uFF53\uFF53\uFF57\uFF4F\uFF52\uFF44').valid).toBe(false);
+    });
+
+    it('strips zero-width/bidi/BOM controls while preserving ZWJ emojis and ZWNJ scripts', () => {
+      expect(sanitizeSafeText('a\u200Bb\u200Ec\u200Fd\u202Ae\u202Ef\u2060g\u2066h\u2069i\uFEFF')).toBe('abcdefghi');
+      const familyEmoji = '\u{1F468}\u200D\u{1F469}\u200D\u{1F467}';
+      expect(sanitizeSafeText(familyEmoji)).toBe(familyEmoji);
+      expect(sanitizeSafeText('\u0645\u06CC\u200C\u0631\u0648\u0645')).toBe('\u0645\u06CC\u200C\u0631\u0648\u0645');
+    });
+  });
+
+  // --------------------------------------------------------------------------
+  // Item #3: findLocalRegisteredUser removes display-name fallback
+  // --------------------------------------------------------------------------
+  describe('Item #3: findLocalRegisteredUser strict unique-identifier lookup', () => {
+    it('does not match by display name or Kelvin-folded username, while matching id case-insensitively', () => {
+      const ls = installMockLocalStorage();
+      try {
+        saveRegisteredUser({
+          id: 'USR_Disp_One',
+          username: 'alpha_one',
+          email: 'alpha_one@example.com',
+          name: 'Ahmed Ali',
+          createdAt: new Date().toISOString(),
+        });
+        saveRegisteredUser({
+          id: 'USR_Disp_Two',
+          username: 'kelvin',
+          email: 'kelvin_local@example.com',
+          name: 'Ahmed Ali',
+          createdAt: new Date().toISOString(),
+        });
+        expect(findLocalRegisteredUser('Ahmed Ali')).toBeNull();
+        expect(findLocalRegisteredUser('ahmed ali')).toBeNull();
+        expect(findLocalRegisteredUser('\u212Aelvin')).toBeNull();
+        expect(findLocalRegisteredUser('usr_disp_one')?.user.username).toBe('alpha_one');
+        expect(findLocalRegisteredUser('kelvin')?.user.id).toBe('USR_Disp_Two');
+        freeEmailFromLocalRegistries('alpha_one@example.com');
+        freeEmailFromLocalRegistries('kelvin_local@example.com');
+      } finally {
+        ls.restore();
+      }
+    });
+  });
+
+  // --------------------------------------------------------------------------
+  // Item #12: smartParser & optimisticSync contactId guard
+  // --------------------------------------------------------------------------
+  describe('Item #12: contactName fallback guarded behind missing contactId', () => {
+    const baseTx: Transaction = {
+      id: 'tx_1',
+      contactId: 'c1',
+      contactName: 'Ali',
+      signedAmount: 100,
+      originalAmount: 100,
+      originalCurrency: 'USD',
+      note: 'test',
+      createdAt: new Date().toISOString(),
+      dueDate: new Date(Date.now() + 86400_000).toISOString(),
+      settled: false,
+      status: 'CONFIRMED',
+    };
+    const otherTx: Transaction = {
+      ...baseTx,
+      id: 'tx_2',
+      contactId: 'c2',
+      signedAmount: -777,
+      originalAmount: 777,
+      note: 'other-contact-note',
+    };
+    const orphanTx: Transaction = {
+      ...baseTx,
+      id: 'tx_3',
+      contactId: '',
+      signedAmount: 25,
+      originalAmount: 25,
+      note: 'orphan-note',
+    };
+
+    it('isolates calculateNetBalance and generateWhatsAppSummary by contactId when present', () => {
+      const nb = calculateNetBalance('c1', 'Ali', [baseTx, otherTx, orphanTx], 'USD', false);
+      expect(nb.transactionCount).toBe(2);
+      expect(nb.netAmount).toBe(125);
+
+      const contact: Contact = {
+        id: 'c1',
+        name: 'Ali',
+        createdAt: new Date().toISOString(),
+        mode: 'OFFLINE',
+      };
+      const summary = generateWhatsAppSummary(contact, [baseTx, otherTx], nb, 'USD', false);
+      expect(summary).toContain('$100');
+      expect(summary).toContain('Transaction Count: 2');
+      expect(summary).toContain('$125');
+      expect(summary).not.toContain('$777');
+    });
+
+    it('does not tie c2 transactions to c1 inside canDeleteOfflineLocalContactSafely', () => {
+      const contact: Contact = {
+        id: 'c1',
+        name: 'Ali',
+        createdAt: new Date().toISOString(),
+        mode: 'OFFLINE',
+        offlinePendingSync: true,
+      };
+      const res = canDeleteOfflineLocalContactSafely({
+        isOfflineMode: true,
+        targetContact: contact,
+        currentTxs: [otherTx],
+        authUserId: 'u1',
+        isTxQueuedOffline: () => false,
+      });
+      expect(res.canDeleteOfflineLocalContact).toBe(true);
+    });
+  });
+
+  // --------------------------------------------------------------------------
+  // Item #9: extractThreatContext & Middleware path casing / trailing slash
+  // --------------------------------------------------------------------------
+  describe('Item #9: Threat signature casing & middleware path normalization', () => {
+    it('normalizes User-Agent casing in extractThreatContext signature', () => {
+      const makeReq = (ua: string) =>
+        ({
+          headers: { 'user-agent': ua, 'x-device-id': 'dev_abc' },
+          body: {},
+          socket: { remoteAddress: '10.0.0.5' },
+        }) as any;
+      expect(extractThreatContext(makeReq('Mozilla/5.0 Chrome/120')).signature).toBe(
+        extractThreatContext(makeReq('MOZILLA/5.0 CHROME/120')).signature
+      );
+    });
+
+    it('handles uppercase paths and trailing slashes cleanly', async () => {
+      const h1 = await request(app).get('/api/health/');
+      expect(h1.status).toBe(200);
+      const h2 = await request(app).get('/API/HEALTH/');
+      expect(h2.status).toBe(200);
+      const loginBypass = await request(app).post('/api/auth/login/').set('User-Agent', BROWSER_UA).send({});
+      expect(loginBypass.status).toBe(400);
+    });
+  });
+
+  // --------------------------------------------------------------------------
+  // Items #1, #2, #4, #6, #10, #13: Live Supertest API flows
+  // --------------------------------------------------------------------------
+  describe('API Integration: Items #1, #2, #4, #6, #10, #13', () => {
+    const seed = Date.now();
+    let mainUser: { id: string; token: string; email: string; username: string };
+
+    beforeAll(async () => {
+      const username = `uni_main_${seed}`;
+      const email = `uni.main.${seed}@gmail.com`;
+      const reg = await registerUser({ username, email, name: 'Uni Main' });
+      expect(reg.status).toBe(201);
+      mainUser = {
+        id: reg.body.user.id,
+        token: reg.body.token,
+        email: reg.body.user.email,
+        username: reg.body.user.username,
+      };
+    });
+
+    it('Item #4 & #10: rejects Kelvin emails, Kelvin usernames, ZWSP passwords, and NFKC username passwords at API layer', async () => {
+      const bot1 = await getBotToken();
+      const badEmail = await request(app)
+        .post('/api/auth/register-init')
+        .set('User-Agent', BROWSER_UA)
+        .send({ name: 'Test', username: `u_k1_${seed}`, email: `\u212Aelvin_${seed}@example.com`, password: 'Str0ng!Password123', botToken: bot1 });
+      expect(badEmail.status).toBe(400);
+
+      const bot2 = await getBotToken();
+      const badUser = await request(app)
+        .post('/api/auth/register-init')
+        .set('User-Agent', BROWSER_UA)
+        .send({ name: 'Test', username: `\u212Aelvin_${seed}`, email: `u_k2_${seed}@example.com`, password: 'Str0ng!Password123', botToken: bot2 });
+      expect(badUser.status).toBe(400);
+
+      const bot3 = await getBotToken();
+      const zwspPwd = await request(app)
+        .post('/api/auth/register-init')
+        .set('User-Agent', BROWSER_UA)
+        .send({ name: 'Test', username: `u_zw_${seed}`, email: `u_zw_${seed}@example.com`, password: 'a\u200B123456', botToken: bot3 });
+      expect(zwspPwd.status).toBe(400);
+
+      const bot4 = await getBotToken();
+      const nfkcPwd = await request(app)
+        .post('/api/auth/register-init')
+        .set('User-Agent', BROWSER_UA)
+        .send({ name: 'Test', username: `kelv${seed}`, email: `u_nf_${seed}@example.com`, password: `\u212Aelv${seed}!1`, botToken: bot4 });
+      expect(nfkcPwd.status).toBe(400);
+
+      const resetBad = await request(app)
+        .post('/api/auth/send-reset-otp')
+        .set('User-Agent', BROWSER_UA)
+        .send({ email: `\u212Aelvin_${seed}@example.com` });
+      expect(resetBad.status).toBe(400);
+
+      const loginBad = await request(app)
+        .post('/api/auth/login')
+        .set('User-Agent', BROWSER_UA)
+        .send({ identifier: `\u212A${mainUser.email.slice(1)}`, password: 'Str0ng!Password123' });
+      expect(loginBad.status).toBe(401);
+    });
+
+    it('Item #1: send-verify-email-otp blocks invalid/disposable/Kelvin emails and detects verified Gmail alias', async () => {
+      // Unowned/invalid/non-ASCII/disposable emails are blocked early by ownership check (403)
+      const invalidRes = await request(app)
+        .post('/api/auth/send-verify-email-otp')
+        .set('Authorization', `Bearer ${mainUser.token}`)
+        .send({ userId: mainUser.id, email: 'not-an-email' });
+      expect(invalidRes.status).toBe(403);
+
+      const kelvinRes = await request(app)
+        .post('/api/auth/send-verify-email-otp')
+        .set('Authorization', `Bearer ${mainUser.token}`)
+        .send({ userId: mainUser.id, email: `\u212Aelvin_${seed}@example.com` });
+      expect(kelvinRes.status).toBe(403);
+
+      const dispRes = await request(app)
+        .post('/api/auth/send-verify-email-otp')
+        .set('Authorization', `Bearer ${mainUser.token}`)
+        .send({ userId: mainUser.id, email: `tmp_${seed}@tempmail.com` });
+      expect(dispRes.status).toBe(403);
+
+      // Verify user via OTP with mixed-case userId (covers Item #6 too)
+      const sendOk = await request(app)
+        .post('/api/auth/send-verify-email-otp')
+        .set('Authorization', `Bearer ${mainUser.token}`)
+        .set('x-bypass-cooldown', 'true')
+        .send({ userId: mainUser.id.toUpperCase(), email: mainUser.email });
+      expect(sendOk.status).toBe(200);
+      expect(sendOk.body.code).toBeTruthy();
+
+      const confirmOk = await request(app)
+        .post('/api/auth/confirm-verify-email-otp')
+        .set('Authorization', `Bearer ${mainUser.token}`)
+        .send({ userId: mainUser.id.toLowerCase(), email: mainUser.email, otp: sendOk.body.code });
+      expect(confirmOk.status).toBe(200);
+
+      // Verified Gmail alias must trigger alreadyVerified=true
+      const aliasEmail = `${mainUser.email.split('@')[0].replace(/\./g, '')}+alias@googlemail.com`;
+      const aliasCheck = await request(app)
+        .post('/api/auth/send-verify-email-otp')
+        .set('Authorization', `Bearer ${mainUser.token}`)
+        .set('x-bypass-cooldown', 'true')
+        .send({ userId: mainUser.id, email: aliasEmail });
+      expect(aliasCheck.status).toBe(200);
+      expect(aliasCheck.body.alreadyVerified).toBe(true);
+    });
+
+    it('Item #1 & #4: send-email-change-otp rejects Kelvin email before lowercasing', async () => {
+      const chgBad = await request(app)
+        .post('/api/auth/send-email-change-otp')
+        .set('Authorization', `Bearer ${mainUser.token}`)
+        .set('User-Agent', BROWSER_UA)
+        .send({ userId: mainUser.id, newEmail: `\u212Achange_${seed}@example.com` });
+      expect(chgBad.status).toBe(400);
+    });
+
+    it('Item #2: register-resend-otp syncs OTP across cleanEmail, canonEmail, and original pending key', async () => {
+      const origEmail = `ali.resend.${seed}@gmail.com`;
+      const aliasEmail = `aliresend${seed}+tag@googlemail.com`;
+      const canonEmail = serverCanonicalizeEmail(origEmail);
+      pendingRegistrations.set(origEmail, {
+        userData: { name: 'Resend Test', username: `resend_${seed}`, email: origEmail, passwordHash: 'x' } as any,
+        otp: '111111',
+        expiresAt: Date.now() + 15 * 60 * 1000,
+        lastSentAt: Date.now() - 120_000,
+        resendCount: 0,
+      });
+      pendingRegistrations.set(canonEmail, pendingRegistrations.get(origEmail)!);
+
+      const resend = await request(app)
+        .post('/api/auth/register-resend-otp')
+        .set('User-Agent', BROWSER_UA)
+        .set('x-bypass-cooldown', 'true')
+        .send({ email: aliasEmail });
+      expect(resend.status).toBe(200);
+      expect(resend.body.success).toBe(true);
+
+      const byAlias = pendingRegistrations.get(serverAsciiToLowerCase(aliasEmail));
+      const byCanon = pendingRegistrations.get(canonEmail);
+      const byOrig = pendingRegistrations.get(origEmail);
+      expect(byAlias?.otp).toBeTruthy();
+      expect(byAlias?.otp).not.toBe('111111');
+      expect(byCanon?.otp).toBe(byAlias?.otp);
+      expect(byOrig?.otp).toBe(byAlias?.otp);
+
+      pendingRegistrations.delete(origEmail);
+      pendingRegistrations.delete(aliasEmail);
+      pendingRegistrations.delete(canonEmail);
+    });
+
+    it('Item #6: reset-password-with-otp and sync/get-accounts work with mixed-case userId', async () => {
+      const sendReset = await request(app)
+        .post('/api/auth/send-reset-otp')
+        .set('User-Agent', BROWSER_UA)
+        .set('x-bypass-cooldown', 'true')
+        .send({ userId: mainUser.id.toUpperCase(), email: mainUser.email });
+      expect(sendReset.status).toBe(200);
+      expect(sendReset.body.code).toBeTruthy();
+
+      const resetOk = await request(app)
+        .post('/api/auth/reset-password-with-otp')
+        .set('User-Agent', BROWSER_UA)
+        .send({
+          userId: mainUser.id.toLowerCase(),
+          email: mainUser.email,
+          otp: sendReset.body.code,
+          newPassword: 'NewStr0ng!Password123',
+          confirmPassword: 'NewStr0ng!Password123',
+        });
+      expect(resetOk.status).toBe(200);
+      expect(resetOk.body.success).toBe(true);
+
+      const activeToken = resetOk.body.token || mainUser.token;
+      const accs = await request(app)
+        .post('/api/sync/get-accounts')
+        .set('Authorization', `Bearer ${activeToken}`)
+        .send({ userId: mainUser.id.toUpperCase() });
+      expect(accs.status).toBe(200);
+
+      // Document known behavior: encodeSplitEntityFilename remains case-sensitive for legacy Linux compatibility
+      expect(encodeSplitEntityFilename('USER_1')).not.toBe(encodeSplitEntityFilename('user_1'));
+    });
+
+    it('Item #7: users/search handles mixed-case and Unicode display names', async () => {
+      const uRes = await registerUser({
+        username: `uni_srch_${seed}`,
+        email: `uni.srch.${seed}@gmail.com`,
+        name: '\u0130brahim \u212Aelvin',
+      });
+      expect(uRes.status).toBe(201);
+      const token = uRes.body.token;
+
+      const byExactUnicode = await request(app)
+        .get('/api/users/search')
+        .set('Authorization', `Bearer ${token}`)
+        .query({ q: '\u0130brahim' });
+      expect(byExactUnicode.status).toBe(200);
+      expect(byExactUnicode.body.users.some((u: any) => u.username === `uni_srch_${seed}`)).toBe(true);
+
+      const byAsciiUser = await request(app)
+        .get('/api/users/search')
+        .set('Authorization', `Bearer ${token}`)
+        .query({ q: `UNI_SRCH_${seed}` });
+      expect(byAsciiUser.status).toBe(200);
+      expect(byAsciiUser.body.users.some((u: any) => u.username === `uni_srch_${seed}`)).toBe(true);
+    });
+
+    it('Item #13: delete-account/request-otp shares rate limit bucket across casing and Gmail alias', async () => {
+      const delEmail = `uni.del.${seed}@gmail.com`;
+      const delReg = await registerUser({
+        username: `uni_del_${seed}`,
+        email: delEmail,
+        name: 'Uni Del',
+        password: 'Str0ng!Password123',
+      });
+      expect(delReg.status).toBe(201);
+      const delUser = delReg.body.user;
+      const delToken = delReg.body.token;
+
+      const del1 = await request(app)
+        .post('/api/auth/delete-account/request-otp')
+        .set('Authorization', `Bearer ${delToken}`)
+        .send({ userId: delUser.id.toUpperCase(), email: delUser.email, password: 'Str0ng!Password123' });
+      expect(del1.status).toBe(200);
+      expect(del1.body.success).toBe(true);
+
+      const aliasEmail = `${delUser.email.split('@')[0].replace(/\./g, '')}+del@googlemail.com`;
+      const del2 = await request(app)
+        .post('/api/auth/delete-account/request-otp')
+        .set('Authorization', `Bearer ${delToken}`)
+        .send({ userId: delUser.id.toLowerCase(), email: aliasEmail, password: 'Str0ng!Password123' });
+      expect(del2.status).toBe(200);
+      expect(del2.body.rateLimitExceeded).toBe(true);
+    });
+
+    it('Item #13: preserves phone-number login after removing duplicate lookup regression', async () => {
+      const phone = `+1555${String(seed).slice(-7)}`;
+      const phReg = await registerUser({
+        username: `uni_ph_${seed}`,
+        email: `uni.ph.${seed}@gmail.com`,
+        name: 'Uni Phone',
+        password: 'Str0ng!Password123',
+        phone,
+      });
+      expect(phReg.status).toBe(201);
+
+      const loginByPhone = await request(app)
+        .post('/api/auth/login')
+        .set('User-Agent', BROWSER_UA)
+        .send({ identifier: phone, password: 'Str0ng!Password123' });
+      expect(loginByPhone.status).toBe(200);
+      expect(loginByPhone.body.success).toBe(true);
+      expect(loginByPhone.body.user?.username).toBe(`uni_ph_${seed}`);
+    });
+  });
+});
+
+    })();
+  });
+}
+
+if (__shouldRunExperimentalSuite(64, 'vault-hydration.test.ts')) {
+  describe('[Suite] vault-hydration.test.ts', () => {
+    let __snap: ReturnType<typeof __captureSuiteGlobals>;
+    beforeAll(() => { __snap = __captureSuiteGlobals(); });
+    afterAll(() => { __restoreSuiteGlobals(__snap); });
+    (() => {
+describe('Vault hydration failure guards (no infinite skeleton)', () => {
+  const originalLocalStorage = (globalThis as any).localStorage;
+  const originalWindow = (globalThis as any).window;
+  const originalCustomEvent = (globalThis as any).CustomEvent;
+  const dispatchedEvents: Array<{ type: string; detail?: any }> = [];
+  const store = new Map<string, string>();
+
+  beforeEach(() => {
+    store.clear();
+    dispatchedEvents.length = 0;
+
+    (globalThis as any).localStorage = {
+      getItem: (k: string) => store.get(k) ?? null,
+      setItem: (k: string, v: string) => {
+        store.set(k, String(v));
+      },
+      removeItem: (k: string) => {
+        store.delete(k);
+      },
+      key: (i: number) => Array.from(store.keys())[i] ?? null,
+      get length() {
+        return store.size;
+      },
+    };
+
+    class MockCustomEvent {
+      type: string;
+      detail: any;
+      constructor(type: string, init?: { detail?: any }) {
+        this.type = type;
+        this.detail = init?.detail;
+      }
+    }
+    (globalThis as any).CustomEvent = MockCustomEvent;
+    (globalThis as any).window = {
+      dispatchEvent: (ev: { type: string; detail?: any }) => {
+        dispatchedEvents.push({ type: ev.type, detail: ev.detail });
+        return true;
+      },
+    };
+
+    resetVaultModuleStateForTest();
+  });
+
+  afterAll(() => {
+    (globalThis as any).localStorage = originalLocalStorage;
+    (globalThis as any).window = originalWindow;
+    (globalThis as any).CustomEvent = originalCustomEvent;
+  });
+
+  test('dispatches fairshare:vault-hydrated on failed decryption and never loops indefinitely', async () => {
+    const key = 'fairshare_contacts_acc_test_ONLINE';
+    const corruptCipher = 'fs_aes_v1:invalid_iv:invalid_payload';
+    safeLocalStorageSet(key, corruptCipher);
+
+    expect(safeProtectedGet(key)).toBeNull();
+    expect(isVaultKeyHydrating(key)).toBe(true);
+
+    await flushPendingVaultEncryption();
+
+    expect(isVaultKeyHydrating(key)).toBe(false);
+    expect(dispatchedEvents.some((e) => e.type === 'fairshare:vault-hydrated' && e.detail?.key === key && e.detail?.failed === true)).toBe(true);
+
+    // Subsequent reads of the same corrupt cipher must NOT re-enter hydrating state
+    expect(safeProtectedGet(key)).toBeNull();
+    expect(isVaultKeyHydrating(key)).toBe(false);
+    expect(storageService.isSliceHydrating('fairshare_contacts', 'acc_test')).toBe(false);
+  });
+
+  test('corrupt or hydrating acc_main alias does not keep explicit acc_current slice hydrating', async () => {
+    const mainKey = 'fairshare_contacts_acc_main_ONLINE';
+    safeLocalStorageSet(mainKey, 'fs_aes_v1:bad_iv:bad_cipher');
+
+    safeProtectedGet(mainKey);
+    expect(isVaultKeyHydrating(mainKey)).toBe(true);
+    expect(storageService.isSliceHydrating('fairshare_contacts', 'acc_current')).toBe(false);
+
+    await flushPendingVaultEncryption();
+    expect(isVaultKeyHydrating(mainKey)).toBe(false);
+  });
+
+  test('overwriting a failed key with safeProtectedSet clears the failure state', async () => {
+    const key = 'fairshare_contacts_acc_recover_ONLINE';
+    safeLocalStorageSet(key, 'fs_aes_v1:bad_iv:bad_cipher');
+
+    safeProtectedGet(key);
+    await flushPendingVaultEncryption();
+    expect(safeProtectedGet(key)).toBeNull();
+    expect(isVaultKeyHydrating(key)).toBe(false);
+
+    expect(safeProtectedSet(key, JSON.stringify([{ id: 'c1', name: 'Sara' }]))).toBe(true);
+    expect(safeProtectedGet(key)).toBe(JSON.stringify([{ id: 'c1', name: 'Sara' }]));
+    await flushPendingVaultEncryption();
+  });
+});
+
+    })();
+  });
+}
