@@ -11590,6 +11590,7 @@ async function runSuite() {
         await page.waitForTimeout(200);
         assert((await page.getByText('حسابك مقفل بأمان').count()) === 0, 'M9: __FAIRSHARE_BIOMETRIC_AUTH_IN_PROGRESS__ prevents window.blur from falsely re-locking');
 
+        const bioCallsBeforeBlur = await page.evaluate(() => Number(window.__MIGRATED_BIO_CALLED__ || 0));
         await page.evaluate(() => {
           window.__FAIRSHARE_BIOMETRIC_AUTH_IN_PROGRESS__ = false;
           localStorage.setItem('__mig_bio_outcome', 'REJECT');
@@ -11599,12 +11600,23 @@ async function runSuite() {
         await page.getByText('حسابك مقفل بأمان').first().waitFor({ state: 'visible', timeout: 5000 });
         assert(await page.getByText('حسابك مقفل بأمان').first().isVisible(), 'M9: Clearing biometric flag allows window.blur to lock SecurityLockScreen');
 
+        // Wait for the automatic biometric attempt triggered on mount (REJECT) to finish so it cannot race with ALLOW or detach the button
+        await page.waitForFunction(
+          (prev) => Number(window.__MIGRATED_BIO_CALLED__ || 0) > prev,
+          bioCallsBeforeBlur,
+          { timeout: 5000 }
+        );
+        const fingerprintBtn = page.getByTitle('بصمة الإصبع').first();
+        await fingerprintBtn.waitFor({ state: 'visible', timeout: 5000 });
+        await page.waitForTimeout(300);
+        assert(await page.getByText('حسابك مقفل بأمان').first().isVisible(), 'M9: Lock screen remains locked after automatic REJECT biometric attempt');
+
         const bioCallsBeforeAllow = await page.evaluate(() => Number(window.__MIGRATED_BIO_CALLED__ || 0));
         await page.evaluate(() => {
           localStorage.setItem('__mig_bio_outcome', 'ALLOW');
           window.__MIGRATED_BIO_OUTCOME__ = 'ALLOW';
         });
-        await page.getByTitle('بصمة الإصبع').first().click();
+        await fingerprintBtn.click();
         await page.getByText('حسابك مقفل بأمان').waitFor({ state: 'hidden', timeout: 6000 });
         const bioCallsAfterAllow = await page.evaluate(() => Number(window.__MIGRATED_BIO_CALLED__ || 0));
         assert(bioCallsAfterAllow > bioCallsBeforeAllow, 'M9: WebAuthn biometric approval invoked promptBiometricAuth and unlocked visible SecurityLockScreen');
