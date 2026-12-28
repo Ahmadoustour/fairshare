@@ -23,6 +23,7 @@ import {
 } from './utils/currencyRates';
 import { TRANSLATIONS, translateServerMessage } from './utils/translations';
 import { mergeServerAndLocalContacts, reconcileEmptyLedgerCash } from './utils/ledgerMerge';
+import { createThrottleGate } from './utils/timing';
 import {
   resolveMountRestoreWalletCash,
   canDeleteOfflineLocalContactSafely,
@@ -1487,8 +1488,10 @@ export default function App() {
 
     syncFriends();
     const friendInterval = setInterval(syncFriends, 3000);
+    const friendVisibilityThrottle = createThrottleGate(1500);
     const handleFriendVisibility = () => {
       if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
+        if (!friendVisibilityThrottle.shouldRun()) return;
         syncFriends();
       }
     };
@@ -4782,9 +4785,14 @@ export default function App() {
     // Fast polling: 1500ms when tab is active/visible
     const interval = setInterval(pollLedger, 1500);
 
-    const handleFocus = () => { pollLedger(); };
+    const ledgerFocusThrottle = createThrottleGate(1500);
+    const handleFocus = () => {
+      if (!ledgerFocusThrottle.shouldRun()) return;
+      pollLedger();
+    };
     const handleVisibility = () => {
       if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
+        if (!ledgerFocusThrottle.shouldRun()) return;
         pollLedger();
       }
     };

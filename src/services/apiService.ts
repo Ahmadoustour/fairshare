@@ -1509,94 +1509,108 @@ export const apiService = {
     }
 
     const runCheck = async () => {
-    try {
-      let hsToken = params.handshakeToken;
-      if (!hsToken && typeof window !== 'undefined') {
-        hsToken = (await this.getHandshakeToken().catch(() => null)) || undefined;
+      if (signal?.aborted) {
+        return { usernameTaken: false, emailTaken: false, serverVerified: false };
       }
+      let internalTimeout: ReturnType<typeof setTimeout> | undefined;
+      let onExternalAbort: (() => void) | undefined;
+      let controller: AbortController | undefined;
+      try {
+        let hsToken = params.handshakeToken;
+        if (!hsToken && typeof window !== 'undefined') {
+          hsToken = (await this.getHandshakeToken().catch(() => null)) || undefined;
+        }
+        if (signal?.aborted) {
+          return { usernameTaken: false, emailTaken: false, serverVerified: false };
+        }
 
-      const q = new URLSearchParams();
-      if (cleanUser) q.set('username', cleanUser);
-      if (cleanEmail) q.set('email', cleanEmail);
-      if (cleanUserId) q.set('userId', cleanUserId);
-      if (cleanExEmail) q.set('excludeEmail', cleanExEmail);
-      if (cleanExUser) q.set('excludeUsername', cleanExUser);
+        const q = new URLSearchParams();
+        if (cleanUser) q.set('username', cleanUser);
+        if (cleanEmail) q.set('email', cleanEmail);
+        if (cleanUserId) q.set('userId', cleanUserId);
+        if (cleanExEmail) q.set('excludeEmail', cleanExEmail);
+        if (cleanExUser) q.set('excludeUsername', cleanExUser);
 
-      const controller = new AbortController();
-      const internalTimeout = setTimeout(() => controller.abort(), 5000);
+        controller = new AbortController();
+        internalTimeout = setTimeout(() => controller?.abort(), 5000);
 
-      if (signal) {
-        signal.addEventListener('abort', () => controller.abort(), { once: true });
-      }
+        if (signal) {
+          onExternalAbort = () => controller?.abort();
+          signal.addEventListener('abort', onExternalAbort, { once: true });
+        }
 
-      const reqHeaders: Record<string, string> = {
-        'Content-Type': 'application/json',
-        'Accept': 'application/json',
-        'Cache-Control': 'no-cache',
-      };
-      if (hsToken) {
-        reqHeaders['x-registration-session-token'] = hsToken;
-      }
-      if (params.botToken) {
-        reqHeaders['x-bot-token'] = params.botToken;
-      }
+        const reqHeaders: Record<string, string> = {
+          'Content-Type': 'application/json',
+          'Accept': 'application/json',
+          'Cache-Control': 'no-cache',
+        };
+        if (hsToken) {
+          reqHeaders['x-registration-session-token'] = hsToken;
+        }
+        if (params.botToken) {
+          reqHeaders['x-bot-token'] = params.botToken;
+        }
 
-      const res = await fetch(`/api/auth/check-availability?${q.toString()}`, {
-        method: 'POST',
-        headers: reqHeaders,
-        credentials: 'include',
-        body: JSON.stringify({
-          username: cleanUser,
-          email: cleanEmail,
-          userId: cleanUserId,
-          excludeUserId: cleanUserId,
-          excludeEmail: cleanExEmail,
-          currentEmail: cleanExEmail,
-          excludeUsername: cleanExUser || undefined,
-          currentUsername: cleanExUser || undefined,
-          handshakeToken: hsToken,
-          botToken: params.botToken,
-        }),
-        signal: controller.signal,
-      });
-      clearTimeout(internalTimeout);
+        const res = await fetch(`/api/auth/check-availability?${q.toString()}`, {
+          method: 'POST',
+          headers: reqHeaders,
+          credentials: 'include',
+          body: JSON.stringify({
+            username: cleanUser,
+            email: cleanEmail,
+            userId: cleanUserId,
+            excludeUserId: cleanUserId,
+            excludeEmail: cleanExEmail,
+            currentEmail: cleanExEmail,
+            excludeUsername: cleanExUser || undefined,
+            currentUsername: cleanExUser || undefined,
+            handshakeToken: hsToken,
+            botToken: params.botToken,
+          }),
+          signal: controller.signal,
+        });
 
-      if (res.ok) {
-        const { data } = await safeParseJsonResponse(res);
-        if (data && data.success && data.serverVerified) {
-          const usernameTaken = Boolean(cleanUser && data.usernameChecked && data.usernameTaken);
-          const emailTaken = Boolean(cleanEmail && data.emailChecked && data.emailTaken);
+        if (res.ok) {
+          const { data } = await safeParseJsonResponse(res);
+          if (data && data.success && data.serverVerified) {
+            const usernameTaken = Boolean(cleanUser && data.usernameChecked && data.usernameTaken);
+            const emailTaken = Boolean(cleanEmail && data.emailChecked && data.emailTaken);
 
-          // Silently sync local cache if server confirms the email is free, without ever letting localStorage influence availability
-          if (cleanEmail && data.emailChecked && data.emailTaken === false) {
-            try {
-              freeEmailFromLocalRegistries(cleanEmail);
-            } catch {}
+            // Silently sync local cache if server confirms the email is free, without ever letting localStorage influence availability
+            if (cleanEmail && data.emailChecked && data.emailTaken === false) {
+              try {
+                freeEmailFromLocalRegistries(cleanEmail);
+              } catch {}
+            }
+
+            return {
+              usernameTaken,
+              emailTaken,
+              serverVerified: true,
+            };
           }
-
-          return {
-            usernameTaken,
-            emailTaken,
-            serverVerified: true,
-          };
+        } else {
+          const { data: errData } = await safeParseJsonResponse(res);
+          if (res.status === 403 && (errData?.botBlocked || errData?.isBot || errData?.tokenExpired)) {
+            this.clearHandshakeToken();
+            return {
+              usernameTaken: false,
+              emailTaken: false,
+              serverVerified: false,
+              botBlocked: Boolean(errData?.botBlocked || errData?.isBot),
+              tokenExpired: Boolean(errData?.tokenExpired),
+              errorMessage: errData?.error,
+            };
+          }
         }
-      } else {
-        const { data: errData } = await safeParseJsonResponse(res);
-        if (res.status === 403 && (errData?.botBlocked || errData?.isBot || errData?.tokenExpired)) {
-          this.clearHandshakeToken();
-          return {
-            usernameTaken: false,
-            emailTaken: false,
-            serverVerified: false,
-            botBlocked: Boolean(errData?.botBlocked || errData?.isBot),
-            tokenExpired: Boolean(errData?.tokenExpired),
-            errorMessage: errData?.error,
-          };
+      } catch {} finally {
+        if (internalTimeout !== undefined) clearTimeout(internalTimeout);
+        if (signal && onExternalAbort) {
+          signal.removeEventListener('abort', onExternalAbort);
         }
       }
-    } catch {}
 
-    return { usernameTaken: false, emailTaken: false, serverVerified: false };
+      return { usernameTaken: false, emailTaken: false, serverVerified: false };
     };
     if (signal) {
       return runCheck();

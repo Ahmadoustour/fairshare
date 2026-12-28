@@ -53,6 +53,7 @@ import { DebtReductionModal } from '../src/components/DebtReductionModal';
 import viteConfigExport, { PWA_NAVIGATE_FALLBACK_DENYLIST } from '../vite.config';
 import App from '../src/App';
 import { AntiBotChallenge } from '../src/components/AntiBotChallenge';
+import { createDebouncedScheduler, createLatestRequestGuard, createThrottleGate } from '../src/utils/timing';
 import { runBotChallengeVerification, BotChallengeControllerDeps, BotChallengeStatePatch, runBotChallengeFetch } from '../src/utils/botChallengeController';
 import express from 'express';
 import vm from 'vm';
@@ -105847,6 +105848,199 @@ describe('Vault hydration failure guards (no infinite skeleton)', () => {
   });
 });
 
+    })();
+  });
+}
+
+
+if (__shouldRunExperimentalSuite(65, 'debounce-throttle-search-guards.test.ts')) {
+  describe('debounce-throttle-search-guards.test.ts', () => {
+    const __origGlobals = __captureSuiteGlobals();
+    afterAll(() => { __restoreSuiteGlobals(__origGlobals); });
+    (() => {
+      describe('Timing Helpers: Debounce, LatestRequestGuard & Throttle', () => {
+        afterEach(() => {
+          jest.useRealTimers();
+        });
+
+        test('createDebouncedScheduler coalesces rapid writes into a single save after delay', () => {
+          jest.useFakeTimers();
+          const scheduler = createDebouncedScheduler(400);
+          const writes: string[] = [];
+
+          scheduler.schedule(() => writes.push('a'));
+          jest.advanceTimersByTime(250);
+          scheduler.schedule(() => writes.push('ab'));
+          jest.advanceTimersByTime(250);
+          scheduler.schedule(() => writes.push('abc'));
+
+          expect(writes).toEqual([]);
+          expect(scheduler.hasPending()).toBe(true);
+
+          jest.advanceTimersByTime(399);
+          expect(writes).toEqual([]);
+
+          jest.advanceTimersByTime(1);
+          expect(writes).toEqual(['abc']);
+          expect(scheduler.hasPending()).toBe(false);
+        });
+
+        test('createDebouncedScheduler flush saves immediately on close/unmount and cancel prevents resurrection', () => {
+          jest.useFakeTimers();
+          const scheduler = createDebouncedScheduler(400);
+          const writes: string[] = [];
+
+          scheduler.schedule(() => writes.push('draft-1'));
+          scheduler.flush();
+          expect(writes).toEqual(['draft-1']);
+          expect(scheduler.hasPending()).toBe(false);
+
+          jest.advanceTimersByTime(1000);
+          expect(writes).toEqual(['draft-1']);
+
+          // Cancel simulates clearDraft() or successful submit before modal closes
+          scheduler.schedule(() => writes.push('stale-draft'));
+          scheduler.cancel();
+          scheduler.flush();
+          jest.advanceTimersByTime(1000);
+          expect(writes).toEqual(['draft-1']);
+        });
+
+        test('createLatestRequestGuard aborts previous request and rejects stale out-of-order responses', async () => {
+          const guard = createLatestRequestGuard();
+          const results: string[] = [];
+
+          const req1 = guard.next();
+          expect(req1.signal?.aborted).toBe(false);
+          expect(guard.isCurrent(req1.reqId, req1.signal)).toBe(true);
+
+          const req2 = guard.next();
+          expect(req1.signal?.aborted).toBe(true);
+          expect(guard.isCurrent(req1.reqId, req1.signal)).toBe(false);
+          expect(req2.signal?.aborted).toBe(false);
+          expect(guard.isCurrent(req2.reqId, req2.signal)).toBe(true);
+
+          // Simulate req2 resolving fast and req1 resolving late out-of-order
+          const apply = (tok: { reqId: number; signal: AbortSignal | undefined }, label: string) => {
+            if (!guard.isCurrent(tok.reqId, tok.signal)) return;
+            results.push(label);
+          };
+
+          apply(req2, 'req2-available');
+          apply(req1, 'req1-taken-stale');
+          expect(results).toEqual(['req2-available']);
+
+          // Abort simulates unmount or clearing input below 3 chars
+          guard.abort();
+          expect(req2.signal?.aborted).toBe(true);
+          expect(guard.isCurrent(req2.reqId, req2.signal)).toBe(false);
+          apply(req2, 'req2-after-unmount');
+          expect(results).toEqual(['req2-available']);
+        });
+
+        test('createThrottleGate limits focus/visibility triggers to minIntervalMs', () => {
+          const gate = createThrottleGate(1500);
+          expect(gate.shouldRun(1000)).toBe(true);
+          expect(gate.shouldRun(1200)).toBe(false);
+          expect(gate.shouldRun(2499)).toBe(false);
+          expect(gate.shouldRun(2500)).toBe(true);
+          expect(gate.shouldRun(2600)).toBe(false);
+          gate.reset();
+          expect(gate.shouldRun(2601)).toBe(true);
+        });
+      });
+
+      describe('Wiring & Non-Regression Guards Across Components', () => {
+        const readSrc = (rel: string) => fs.readFileSync(path.join(process.cwd(), rel), 'utf8');
+
+        test('AuthScreen guards both debounced check and AntiBot callback with AbortController + sequence ID', () => {
+          const src = readSrc('src/components/AuthScreen.tsx');
+          expect(src).toContain('createLatestRequestGuard');
+          expect(src).toContain('apiService.checkAvailability({ username: clean }, signal)');
+          expect(src).toContain('apiService.checkAvailability({ username: cleanU }, signal)');
+          expect(src).toContain('usernameGuardRef.current.isCurrent(reqId, signal)');
+          expect(src).toContain('usernameGuardRef.current.abort()');
+        });
+
+        test('QuickInputModal debounces draft auto-save (400ms), flushes on close/unmount, and cancels on clear/submit/empty', () => {
+          const src = readSrc('src/components/QuickInputModal.tsx');
+          expect(src).toContain('createDebouncedScheduler(400)');
+          expect(src).toContain('draftSchedulerRef.current.schedule(');
+          expect(src).toContain('draftSchedulerRef.current.flush()');
+          expect(src.match(/draftSchedulerRef\.current\.cancel\(\)/g)?.length || 0).toBeGreaterThanOrEqual(3);
+        });
+
+        test('apiService.checkAvailability skips fetch on already-aborted signal and cleans up abort listener', async () => {
+          const apiSrc = readSrc('src/services/apiService.ts');
+          expect(apiSrc).toContain('if (signal?.aborted)');
+          expect(apiSrc).toContain("signal.removeEventListener('abort', onExternalAbort)");
+          const origFetch = globalThis.fetch;
+          let fetchCalls = 0;
+          globalThis.fetch = (async () => { fetchCalls += 1; return {} as any; }) as any;
+          try {
+            const ac = new AbortController();
+            ac.abort();
+            const res = await apiService.checkAvailability({ username: 'aborted_user' }, ac.signal);
+            expect(res.serverVerified).toBe(false);
+            expect(fetchCalls).toBe(0);
+          } finally {
+            globalThis.fetch = origFetch;
+          }
+        });
+
+        test('UnifiedExpensesAndGroups and ArchiveView defer heavy search passes while keeping input immediate', () => {
+          const ledgerSrc = readSrc('src/components/UnifiedExpensesAndGroups.tsx');
+          expect(ledgerSrc).toContain('useDeferredValue(searchQuery)');
+          expect(ledgerSrc).toContain('matchesTransaction(t, deferredSearchQuery, lang)');
+          expect(ledgerSrc).toContain('searchQuery: deferredSearchQuery');
+          expect(ledgerSrc).toContain('value={searchQuery}');
+
+          const archiveSrc = readSrc('src/components/ArchiveView.tsx');
+          expect(archiveSrc).toContain('useDeferredValue(searchQuery)');
+          expect(archiveSrc).toContain('matchesContact(c, deferredSearchQuery)');
+          expect(archiveSrc).toContain('value={searchQuery}');
+        });
+
+        test('ContactCardList pre-computes balances independently of search query and renders cleanly', () => {
+          const src = readSrc('src/components/ContactCardList.tsx');
+          expect(src).toContain('useDeferredValue(contactSearchQuery)');
+          expect(src).toContain('allContactsWithBalancesById');
+          expect(src).toContain('filterContactsForTab(activeContacts, viewCategory, deferredContactSearchQuery, matchesContact)');
+
+          const sampleContacts: Contact[] = [
+            { id: 'c_1', name: 'أحمد علي', netBalanceUSD: 50, totalGivenUSD: 50, totalPaidUSD: 0, avatarColor: 'emerald', createdAt: new Date().toISOString() },
+            { id: 'c_2', name: 'سارة محمد', netBalanceUSD: -25, totalGivenUSD: 0, totalPaidUSD: 25, avatarColor: 'blue', createdAt: new Date().toISOString() },
+          ];
+          const html = renderToStaticMarkup(
+            React.createElement(ContactCardList, {
+              contacts: sampleContacts,
+              transactions: [],
+              currencyCode: 'USD',
+              lang: 'ar',
+              onSettleContact: () => {},
+              onDeleteContact: () => {},
+              viewCategory: 'CONTACTS',
+              onAddTransactionForContact: () => {},
+            })
+          );
+          expect(html).toContain('أحمد علي');
+          expect(html).toContain('سارة محمد');
+        });
+
+        test('App.tsx throttles focus/visibility polling while keeping BroadcastChannel debounce and in-flight guards', () => {
+          const src = readSrc('src/App.tsx');
+          expect(src).toContain('createThrottleGate(1500)');
+          expect(src).toContain('friendVisibilityThrottle.shouldRun()');
+          expect(src).toContain('ledgerFocusThrottle.shouldRun()');
+          expect(src).toContain('broadcastDebounceTimer = setTimeout(');
+        });
+
+        test('Untouched components remain free of unnecessary debounce', () => {
+          const frSrc = readSrc('src/components/FriendRequestsModal.tsx');
+          expect(frSrc).not.toContain('useDeferredValue');
+          expect(frSrc).not.toContain('createDebouncedScheduler');
+        });
+      });
     })();
   });
 }

@@ -15,6 +15,7 @@ import {
   Loader2,
 } from 'lucide-react';
 import { Contact, Transaction, CurrencyCode, FlowType, AppSyncMode } from '../types';
+import { createDebouncedScheduler } from '../utils/timing';
 import {
   CURRENCY_CONFIG,
   convertToBase,
@@ -256,6 +257,7 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
 
   const [hasDraftLoaded, setHasDraftLoaded] = useState(false);
   const prevIsOpenRef = useRef<boolean>(false);
+  const draftSchedulerRef = useRef(createDebouncedScheduler(400));
 
   useEffect(() => {
     if (!isOpen) {
@@ -406,32 +408,50 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
     }
   }, [isOpen, effectiveNetworkOnline, onlineCashflowType, onlineDebtType, initialIsFriend, selectedContact]);
 
-  // Point 10: Auto-Save Draft on input change
+  // Flush any pending debounced draft write when modal unmounts
   useEffect(() => {
-    if (!isOpen) return;
+    const scheduler = draftSchedulerRef.current;
+    return () => {
+      scheduler.flush();
+    };
+  }, []);
+
+  // Point 10: Auto-Save Draft on input change (debounced 400ms, flushed immediately on close)
+  useEffect(() => {
+    if (!isOpen) {
+      draftSchedulerRef.current.flush();
+      return;
+    }
     const draftKey = `fairshare_draft_${activeSyncMode || 'GLOBAL'}`;
     if (rawAmountValue.trim() || contactInput.trim() || note.trim()) {
-      try {
-        localStorage.setItem(
-          draftKey,
-          JSON.stringify({
-            ownerUsername: cleanUsername(currentUsername || currentAccountName),
-            entryMode,
-            onlineCashflowType,
-            onlineDebtType,
-            contactInput,
-            rawAmountValue,
-            amountSign,
-            txCurrency,
-            note,
-            selectedCategoryKeys,
-            customCategoryText,
-            debtDueDate,
-            settlementRateType,
-            savedAt: Date.now(),
-          })
-        );
-      } catch {}
+      const payload = {
+        ownerUsername: cleanUsername(currentUsername || currentAccountName),
+        entryMode,
+        onlineCashflowType,
+        onlineDebtType,
+        contactInput,
+        rawAmountValue,
+        amountSign,
+        txCurrency,
+        note,
+        selectedCategoryKeys,
+        customCategoryText,
+        debtDueDate,
+        settlementRateType,
+      };
+      draftSchedulerRef.current.schedule(() => {
+        try {
+          localStorage.setItem(
+            draftKey,
+            JSON.stringify({
+              ...payload,
+              savedAt: Date.now(),
+            })
+          );
+        } catch {}
+      });
+    } else {
+      draftSchedulerRef.current.cancel();
     }
   }, [
     isOpen,
@@ -453,6 +473,7 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
   ]);
 
   const clearDraft = () => {
+    draftSchedulerRef.current.cancel();
     const draftKey = `fairshare_draft_${activeSyncMode || 'GLOBAL'}`;
     try {
       localStorage.removeItem(draftKey);
@@ -1045,7 +1066,8 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
         setAntiSpamVersion((v) => v + 1);
       }
 
-      // Point 10: Clear draft on successful submit
+      // Point 10: Clear draft on successful submit (cancel any queued debounced write first)
+      draftSchedulerRef.current.cancel();
       const draftKey = `fairshare_draft_${activeSyncMode || 'GLOBAL'}`;
       try {
         localStorage.removeItem(draftKey);

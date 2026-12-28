@@ -23,6 +23,7 @@ import { apiService, AuthUser } from '../services/apiService';
 import { Language, translateServerMessage } from '../utils/translations';
 import { safeString } from '../utils/safeString';
 import { CooldownStorage } from '../utils/cooldown';
+import { createLatestRequestGuard } from '../utils/timing';
 import { AntiBotChallenge } from './AntiBotChallenge';
 import { UserAccount } from '../types';
 import { getAvatarBgClass } from '../utils/avatarColors';
@@ -107,34 +108,45 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
   const [usernameCheckStatus, setUsernameCheckStatus] = useState<'IDLE' | 'CHECKING' | 'AVAILABLE' | 'TAKEN'>('IDLE');
   const [usernameCheckMsg, setUsernameCheckMsg] = useState<string | null>(null);
   const usernameDebounceRef = useRef<NodeJS.Timeout | null>(null);
+  const usernameGuardRef = useRef(createLatestRequestGuard());
   const resendInFlightRef = useRef(false);
 
-
-  // 1-second debounce live server verification for username
+  // Abort any in-flight username availability check on unmount
   useEffect(() => {
-    if (authMode !== 'REGISTER') return;
+    const guard = usernameGuardRef.current;
+    return () => {
+      if (usernameDebounceRef.current) {
+        clearTimeout(usernameDebounceRef.current);
+      }
+      guard.abort();
+    };
+  }, []);
+
+  // 1-second debounce live server verification for username (with AbortController + latest-request guard)
+  useEffect(() => {
+    if (authMode !== 'REGISTER') {
+      usernameGuardRef.current.abort();
+      return;
+    }
     const clean = username.trim().toLowerCase().replace(/^@+/, '');
 
     if (usernameDebounceRef.current) {
       clearTimeout(usernameDebounceRef.current);
     }
 
-    if (!clean) {
-      setUsernameCheckStatus('IDLE');
-      setUsernameCheckMsg(null);
-      return;
-    }
-
-    if (clean.length < 3) {
+    if (!clean || clean.length < 3) {
+      usernameGuardRef.current.abort();
       setUsernameCheckStatus('IDLE');
       setUsernameCheckMsg(null);
       return;
     }
 
     usernameDebounceRef.current = setTimeout(async () => {
+      const { reqId, signal } = usernameGuardRef.current.next();
       setUsernameCheckStatus('CHECKING');
       try {
-        const avail = await apiService.checkAvailability({ username: clean });
+        const avail = await apiService.checkAvailability({ username: clean }, signal);
+        if (!usernameGuardRef.current.isCurrent(reqId, signal)) return;
         if (!avail.serverVerified || avail.botBlocked || avail.tokenExpired) {
           setUsernameCheckStatus('IDLE');
           setUsernameCheckMsg(null);
@@ -156,6 +168,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
           setRegisterFieldErrors((prev) => ({ ...prev, username: undefined }));
         }
       } catch {
+        if (!usernameGuardRef.current.isCurrent(reqId, signal)) return;
         setUsernameCheckStatus('IDLE');
       }
     }, 1000);
@@ -164,6 +177,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
       if (usernameDebounceRef.current) {
         clearTimeout(usernameDebounceRef.current);
       }
+      usernameGuardRef.current.abort();
     };
   }, [username, authMode, isArabic]);
 
@@ -1694,10 +1708,16 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                   setIsRegBotVerified(ok);
                   setRegBotToken(ok ? token : undefined);
                   if (ok) {
+                    if (usernameDebounceRef.current) {
+                      clearTimeout(usernameDebounceRef.current);
+                    }
+                    const { reqId, signal } = usernameGuardRef.current.next();
                     apiService.getHandshakeToken(true).then(() => {
+                      if (!usernameGuardRef.current.isCurrent(reqId, signal)) return;
                       const cleanU = username.trim().toLowerCase().replace(/^@+/, '');
                       if (cleanU.length >= 3) {
-                        apiService.checkAvailability({ username: cleanU }).then((res) => {
+                        apiService.checkAvailability({ username: cleanU }, signal).then((res) => {
+                          if (!usernameGuardRef.current.isCurrent(reqId, signal)) return;
                           if (res.serverVerified && !res.usernameTaken && !res.botBlocked) {
                             setUsernameCheckStatus('AVAILABLE');
                             setUsernameCheckMsg(isArabic ? 'اسم المستخدم متاح' : 'Username is available');

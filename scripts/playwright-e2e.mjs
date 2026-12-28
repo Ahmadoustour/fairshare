@@ -10543,7 +10543,50 @@ async function runSuite() {
         form = page.locator('form').last();
         await page.getByText('📝 تم استعادة مسودة غير مكتملة').first().waitFor({ state: 'visible', timeout: 5000 });
         assert((await form.getByPlaceholder('0.00').inputValue()) === '50,5', 'M3: QuickInput draft auto-saved & restored across page.reload()');
+
+        // 1b. Real-browser debounce cancel (clearDraft before 400ms must not resurrect draft) & flush on close (Escape)
+        await form.getByPlaceholder(/حساب العشاء/).fill('DraftNoResurrect_M3');
         await page.getByRole('button', { name: 'مسح المسودة' }).click();
+        await page.waitForTimeout(600);
+        const afterClearVal = await page.evaluate(() => localStorage.getItem('fairshare_draft_ONLINE'));
+        assert(!afterClearVal || !afterClearVal.includes('DraftNoResurrect_M3'), `M3: Cleared debounced draft must not resurrect, got ${afterClearVal}`);
+
+        await form.getByPlaceholder(/حساب العشاء/).fill('FlushOnClose_M3');
+        await page.keyboard.press('Escape');
+        await page.waitForTimeout(150);
+        const flushedVal = await page.evaluate(() => localStorage.getItem('fairshare_draft_ONLINE') || '');
+        assert(flushedVal.includes('FlushOnClose_M3'), `M3: Closing modal before 400ms debounce must flush draft immediately, got ${flushedVal}`);
+        await openDesktopQuickInput(page);
+        form = page.locator('form').last();
+        await page.getByRole('button', { name: 'مسح المسودة' }).click();
+
+        // 1c. Authenticated focus/visibilitychange 1500ms throttle burst check (real active pollLedger + syncFriends)
+        await page.keyboard.press('Escape');
+        await page.waitForResponse((r) => r.url().includes('/api/sync/restore'), { timeout: 6000 }).catch(() => {});
+        await page.waitForTimeout(100);
+        let throttleRestoreCount = 0;
+        let throttleFriendsCount = 0;
+        const onThrottleReq = (req) => {
+          const u = req.url();
+          if (u.includes('/api/sync/restore')) throttleRestoreCount += 1;
+          else if (u.includes('/api/friends/requests')) throttleFriendsCount += 1;
+        };
+        page.on('request', onThrottleReq);
+        try {
+          await page.evaluate(() => {
+            for (let i = 0; i < 5; i++) {
+              window.dispatchEvent(new Event('focus'));
+              document.dispatchEvent(new Event('visibilitychange'));
+            }
+          });
+          await page.waitForTimeout(180);
+        } finally {
+          page.off('request', onThrottleReq);
+        }
+        assert(throttleRestoreCount <= 1, `M3: Expected 5x focus/visibility burst to throttle /api/sync/restore to <= 1, got ${throttleRestoreCount}`);
+        assert(throttleFriendsCount <= 1, `M3: Expected 5x visibility burst to throttle /api/friends/requests to <= 1, got ${throttleFriendsCount}`);
+        await openDesktopQuickInput(page);
+        form = page.locator('form').last();
 
         // 2. Multi-Tags & Custom Category persistence (both inside QuickInput across reload & on saved transaction)
         await selectQuickInputType(form, 'دين لك');
@@ -31105,7 +31148,7 @@ function assert(cond, msg) {
 }
 
 function loadPlaywright() {
-  for (const modName of ['playwright', 'playwright-core']) {
+  for (const modName of ['playwright', 'playwright-core', '/usr/local/share/bun-global/node_modules/playwright/index.mjs']) {
     try {
       return require(modName);
     } catch {}
@@ -31214,6 +31257,67 @@ async function main() {
       console.log('PASS [5/5]: AuthScreen resend OTP double-click coalesced cleanly');
     } else {
       console.log('INFO [5/5]: AuthScreen resend OTP button not visible on initial route (run after register step to exercise full click path).');
+    }
+
+    // 6. AuthScreen username availability 1000ms debounce + AbortController out-of-order response guard
+    // (Note: authenticated focus/visibility 1500ms throttle burst runs in M3 where pollLedger & syncFriends are active.)
+    const registerTabBtn = page.getByRole('button', { name: /حساب جديد|New Account/i }).first();
+    if (await registerTabBtn.isVisible().catch(() => false)) {
+      const seenUsernames = [];
+      let resolveStaleStarted = null;
+      const staleStarted = new Promise((res) => { resolveStaleStarted = res; });
+      await page.route('**/api/auth/check-availability**', async (route) => {
+        const reqUrl = new URL(route.request().url());
+        const qUser = (reqUrl.searchParams.get('username') || '').trim().toLowerCase();
+        seenUsernames.push(qUser);
+        if (qUser === 'stale_name_1') {
+          if (resolveStaleStarted) resolveStaleStarted();
+          await new Promise((r) => setTimeout(r, 700));
+          await route.fulfill({
+            status: 200,
+            contentType: 'application/json',
+            body: JSON.stringify({ success: true, usernameChecked: true, usernameTaken: true, emailTaken: false, serverVerified: true }),
+          }).catch(() => {});
+          return;
+        }
+        await route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({ success: true, usernameChecked: true, usernameTaken: false, emailTaken: false, serverVerified: true }),
+        }).catch(() => {});
+      });
+
+      try {
+        await registerTabBtn.click();
+        const userInput = page.locator('input[placeholder="user_2026"]').first();
+        await userInput.waitFor({ state: 'visible', timeout: 5000 });
+
+        // Rapid typing must coalesce into exactly 1 request after 1000ms debounce
+        for (const partial of ['a', 'ah', 'ahm', 'ahma', 'ahmad']) {
+          await userInput.fill(partial);
+          await page.waitForTimeout(40);
+        }
+        await page.waitForTimeout(1350);
+        assert(
+          seenUsernames.length === 1 && seenUsernames[0] === 'ahmad',
+          `Expected 1 debounced check-availability call for "ahmad", got ${JSON.stringify(seenUsernames)}`
+        );
+
+        // Out-of-order race: slow taken response for stale_name_1 must NOT overwrite fresh_name_2 available state
+        await userInput.fill('stale_name_1');
+        await Promise.race([staleStarted, page.waitForTimeout(3000)]);
+        assert(seenUsernames.includes('stale_name_1'), `Expected stale_name_1 request to start, got ${JSON.stringify(seenUsernames)}`);
+        await userInput.fill('fresh_name_2');
+        await page.waitForTimeout(1600);
+        const availText = await page.getByText(/اسم المستخدم متاح|Username is available/i).first().isVisible().catch(() => false);
+        const takenText = await page.getByText(/اسم المستخدم مستخدم بالفعل|Username is already taken/i).first().isVisible().catch(() => false);
+        assert(availText && !takenText, `Stale response overwrote newer username status (avail=${availText}, taken=${takenText}, seen=${JSON.stringify(seenUsernames)})`);
+        console.log(`PASS [6/6]: AuthScreen username debounce & out-of-order guard verified (calls=${JSON.stringify(seenUsernames)})`);
+      } finally {
+        await page.unroute('**/api/auth/check-availability**').catch(() => {});
+      }
+    } else {
+      console.log('INFO [6/6]: Register tab not visible on initial route.');
     }
   } finally {
     await browser.close();
@@ -31729,7 +31833,7 @@ const PLAYWRIGHT_SUITES = [
   { id: 'exhaustive-ui-gaps', label: 'Exhaustive UI Gaps (TabletNav, Archive, ClearAll, DupWarn, Enter/DblClick, Offline, 5xx)', run: __pw_exhaustiveUiGaps },
   { id: 'deep-audit-delta', label: 'Deep Audit Delta E2E (ErrorBoundary Crash, Active Log, PWA Prompt, PatternLock Touch, Escape, OTP Timer, 10 waitForResponse Hooks)', run: __pw_deepAuditDelta },
   { id: 'audit-hardening-delta', label: 'Audit Hardening Delta E2E (AntiBot Auto-Refresh Retry, 5x OTP Lockout, KWD 3-Decimal, Deadline Dedup, fixedRatesFromUSD, Wrong Old Password, Outbox Escape)', run: __pw_auditHardeningDelta },
-  { id: 'idempotency-e2e', label: 'Idempotency, Double-Click Guards, Tab Visibility & BroadcastChannel Debounce E2E', run: __pw_idempotencyE2e },
+  { id: 'idempotency-e2e', label: 'Idempotency, Double-Click Guards, Tab Visibility, BroadcastChannel & AuthScreen Debounce/Race E2E', run: __pw_idempotencyE2e },
   { id: 'skeleton-e2e', label: 'Boot Skeleton, Vault Hydration, A11y & Precache E2E (11 Tests)', run: __pw_skeletonE2e },
 ];
 

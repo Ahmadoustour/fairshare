@@ -140,6 +140,7 @@ const KNOWN_DESCRIPTIONS = {
   'src/utils/canonicalEmail.ts': 'دوال مساعدة لتوحيد وتدقيق صيغ البريد الإلكتروني وفق معايير Canonical Gmail لمنع الازدواجية.',
   'src/utils/biometrics.ts': 'أدوات التحقق الحيوي عبر WebAuthn للبصمة والتعرف على الوجه مع دعم التراجع التلقائي.',
   'src/utils/cooldown.ts': 'إدارة أوقات الانتظار ومنع تكرار طلبات إرسال رموز OTP ومكافحة الإغراق والتخمين.',
+  'src/utils/timing.ts': 'أدوات debounce وthrottle وحارس أحدث طلب (AbortController + عداد تسلسل) لتحسين الأداء ومنع سباقات الاستجابات.',
   'src/utils/dateUtils.ts': 'دوال معالجة وتثبيت التواريخ المحلية عند وقت الظهيرة لمنع انزياح اليوم في توقيت UTC.',
   'src/utils/safeString.ts': 'دوال مساعدة لتنظيف ومعالجة النصوص وتفادي ثغرات الحقن XSS وأحرف التحكم الاتجاهي RTL.',
   'public/icon.svg': 'الأيقونة المتجهة الأساسية لشعار التطبيق.',

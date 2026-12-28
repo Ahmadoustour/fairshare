@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useDeferredValue } from 'react';
 import {
   Archive,
   RotateCcw,
@@ -87,6 +87,7 @@ export const ArchiveView: React.FC<ArchiveViewProps> = ({
   const isArabic = lang === 'ar';
 
   const [searchQuery, setSearchQuery] = useState('');
+  const deferredSearchQuery = useDeferredValue(searchQuery);
   const [expandedContactId, setExpandedContactId] = useState<string | null>(initialExpandedGroupKey);
   const [expandedTxId, setExpandedTxId] = useState<string | null>(initialExpandedTxId);
   const [restoringKey, setRestoringKey] = useState<string | null>(null);
@@ -152,7 +153,7 @@ export const ArchiveView: React.FC<ArchiveViewProps> = ({
 
   const filteredDeletedPeerGroups = useMemo(() => {
     if (viewCategory !== 'FRIENDS') return [];
-    const q = searchQuery.trim();
+    const q = deferredSearchQuery.trim();
     if (!q) return deletedPeerGroups;
     const qLow = q.toLowerCase();
     return deletedPeerGroups.filter(
@@ -163,7 +164,7 @@ export const ArchiveView: React.FC<ArchiveViewProps> = ({
         (g.peerUsername && (g.peerUsername.includes(qLow.replace(/^@+/, '')) || `@${g.peerUsername}`.includes(qLow))) ||
         g.txs.some((tx) => matchesTransaction(tx, q, lang))
     );
-  }, [viewCategory, deletedPeerGroups, searchQuery, lang]);
+  }, [viewCategory, deletedPeerGroups, deferredSearchQuery, lang]);
 
   const { dedupedArchivedContacts, mergedContactIdsByPrimaryId } = useMemo(() => {
     const seenFriendUids = new Map<string, Contact>();
@@ -234,7 +235,7 @@ export const ArchiveView: React.FC<ArchiveViewProps> = ({
 
   const filteredOrphanFormerGroups = useMemo(() => {
     if (viewCategory !== 'FRIENDS') return [];
-    const q = searchQuery.trim();
+    const q = deferredSearchQuery.trim();
     if (!q) return orphanArchivedFormerFriendGroups;
     const qLow = q.toLowerCase();
     return orphanArchivedFormerFriendGroups.filter(
@@ -245,7 +246,7 @@ export const ArchiveView: React.FC<ArchiveViewProps> = ({
         'former friend'.includes(qLow) ||
         g.txs.some((tx) => matchesTransaction(tx, q, lang))
     );
-  }, [viewCategory, orphanArchivedFormerFriendGroups, searchQuery, lang]);
+  }, [viewCategory, orphanArchivedFormerFriendGroups, deferredSearchQuery, lang]);
 
   const friendsCount = useMemo(() => {
     return (
@@ -263,9 +264,9 @@ export const ArchiveView: React.FC<ArchiveViewProps> = ({
     const categoryList = dedupedArchivedContacts.filter((c) =>
       viewCategory === 'FRIENDS' ? isFriendContact(c) : isLocalContact(c)
     );
-    if (!searchQuery.trim()) return categoryList;
-    return categoryList.filter((c) => matchesContact(c, searchQuery));
-  }, [dedupedArchivedContacts, viewCategory, searchQuery]);
+    if (!deferredSearchQuery.trim()) return categoryList;
+    return categoryList.filter((c) => matchesContact(c, deferredSearchQuery));
+  }, [dedupedArchivedContacts, viewCategory, deferredSearchQuery]);
 
   const totalArchivedPersonsCount = useMemo(() => {
     return (

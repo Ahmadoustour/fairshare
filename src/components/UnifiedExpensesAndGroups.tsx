@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useEffect } from 'react';
+import React, { useState, useMemo, useEffect, useDeferredValue } from 'react';
 import {
   Search,
   Share2,
@@ -250,6 +250,7 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
   const [isOverdueOnly, setIsOverdueOnly] = useState<boolean>(false);
   const [selectedCurrencyFilter, setSelectedCurrencyFilter] = useState<string>('ALL');
   const [searchQuery, setSearchQuery] = useState('');
+  const deferredSearchQuery = useDeferredValue(searchQuery);
   const [copiedTxId, setCopiedTxId] = useState<string | null>(null);
 
   const handleSelectFilter = (mode: FilterMode) => {
@@ -432,7 +433,7 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
         const txCurr = t.originalCurrency || currencyCode;
         if (txCurr !== selectedCurrencyFilter) continue;
       }
-      if (searchQuery.trim() && !matchesTransaction(t, searchQuery, lang)) continue;
+      if (deferredSearchQuery.trim() && !matchesTransaction(t, deferredSearchQuery, lang)) continue;
       if (isOverdueOnly && filterType !== 'OVERDUE') {
         const isOver = debtSettlementFilter === 'SETTLED' ? isSettledOverdueTx(t, now) : isOverdueTx(t, now);
         if (!isOver) continue;
@@ -447,7 +448,7 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
       all++;
     }
     return { all, pending, confirmed, rejected };
-  }, [baseOnlineTransactions, activeSyncMode, sourceFilter, filterType, timingFilter, debtSettlementFilter, isOverdueOnly, selectedCurrencyFilter, currencyCode, searchQuery, lang]);
+  }, [baseOnlineTransactions, activeSyncMode, sourceFilter, filterType, timingFilter, debtSettlementFilter, isOverdueOnly, selectedCurrencyFilter, currencyCode, deferredSearchQuery, lang]);
 
   // Counts for filter pills (ALL shows pending + confirmed + rejected together chronologically)
   const activeTransactions = useMemo(
@@ -502,14 +503,14 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
         debtSettlementFilter,
         isOverdueOnly,
         selectedCurrencyFilter,
-        searchQuery,
+        searchQuery: deferredSearchQuery,
         lang,
         currencyCode,
         activeSyncMode,
         nowMs: Date.now(),
         matchesFn: matchesTransaction,
       }),
-    [categoryTransactions, filterType, sourceFilter, timingFilter, txStatusFilter, debtSettlementFilter, isOverdueOnly, selectedCurrencyFilter, currencyCode, searchQuery, lang, activeSyncMode]
+    [categoryTransactions, filterType, sourceFilter, timingFilter, txStatusFilter, debtSettlementFilter, isOverdueOnly, selectedCurrencyFilter, currencyCode, deferredSearchQuery, lang, activeSyncMode]
   );
 
   // Unique currencies present in transactions
@@ -577,13 +578,13 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
         debtSettlementFilter,
         isOverdueOnly,
         selectedCurrencyFilter,
-        searchQuery,
+        searchQuery: deferredSearchQuery,
         lang,
         currencyCode,
         activeSyncMode,
         matchesFn: matchesTransaction,
       }),
-    [transactions, filterType, sourceFilter, timingFilter, txStatusFilter, debtSettlementFilter, isOverdueOnly, selectedCurrencyFilter, searchQuery, lang, currencyCode, activeSyncMode, ratesRevision]
+    [transactions, filterType, sourceFilter, timingFilter, txStatusFilter, debtSettlementFilter, isOverdueOnly, selectedCurrencyFilter, deferredSearchQuery, lang, currencyCode, activeSyncMode, ratesRevision]
   );
   const filteredTransactions = ledgerFilterResult.filteredTransactions;
   const filteredNetBalance = ledgerFilterResult.filteredNetBalance;

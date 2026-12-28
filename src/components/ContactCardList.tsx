@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useEffect } from 'react';
+import React, { useState, useMemo, useEffect, useDeferredValue } from 'react';
 import {
   ArrowUpRight,
   ArrowDownLeft,
@@ -134,6 +134,7 @@ export const ContactCardList: React.FC<ContactCardListProps> = ({
 
   // Search state for contacts
   const [contactSearchQuery, setContactSearchQuery] = useState('');
+  const deferredContactSearchQuery = useDeferredValue(contactSearchQuery);
 
   // Track expanded contact
   const [expandedContactId, setExpandedContactId] = useState<string | null>(initialExpandedContactId);
@@ -212,77 +213,89 @@ export const ContactCardList: React.FC<ContactCardListProps> = ({
     setExpandedContactId((prev) => (prev === contactId ? null : contactId));
   };
 
-  // Filter contacts based on category view filter and search query
+  // Pre-compute balances once per contact/transaction change so typing in search never recalculates debt metrics
+  const allContactsWithBalancesById = useMemo(() => {
+    const map = new Map<string, { contact: Contact; net: NetBalance; contactTxs: Transaction[] }>();
+    for (const contact of activeContacts) {
+      if (!contact || !contact.id || !contact.name) continue;
+      const contactTxs = (transactions || [])
+        .filter(
+          (tx) =>
+            tx &&
+            tx.id &&
+            isTransactionAssociatedWithContact(tx, contact, currentUsername, currentUserId)
+        )
+        .sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
+
+      let netAmount = contact.netBalanceUSD ?? 0;
+      let totalGiven = contact.totalGivenUSD ?? 0;
+      let totalPaid = contact.totalPaidUSD ?? 0;
+
+      // Authoritatively calculate from active confirmed debt transactions
+      const metrics = calculateContactDebtMetrics(contact, transactions, currentUsername, currentUserId);
+      if (contactTxs.length > 0) {
+        netAmount = metrics.netBalanceUSD;
+        totalGiven = metrics.totalGivenUSD;
+        totalPaid = metrics.totalPaidUSD;
+      } else if (Math.abs(metrics.netBalanceUSD) > 0.001 || Math.abs(netAmount) < 0.001) {
+        netAmount = metrics.netBalanceUSD;
+        totalGiven = metrics.totalGivenUSD;
+        totalPaid = metrics.totalPaidUSD;
+      }
+
+      const formattedAbs = formatCurrencyValue(Math.abs(netAmount), currencyCode, isArabic);
+
+      let status: 'YOU_OWE' | 'OWES_YOU' | 'SETTLED' = 'SETTLED';
+      let humanReadableText = '';
+      let shortSummary = isArabic ? 'مسوّى 0.00 ✓' : 'Settled 0.00 ✓';
+
+      if (netAmount > 0.01) {
+        status = 'YOU_OWE';
+        humanReadableText = isArabic
+          ? `النتيجة الصافية: أنت مدين لـ ${contact.name} بـ ${formattedAbs}`
+          : `Net Result: You owe ${contact.name} ${formattedAbs}`;
+        shortSummary = `${t.youOwe} ${formattedAbs}`;
+      } else if (netAmount < -0.01) {
+        status = 'OWES_YOU';
+        humanReadableText = isArabic
+          ? `النتيجة الصافية: ${contact.name} مدين لك بـ ${formattedAbs}`
+          : `Net Result: ${contact.name} owes you ${formattedAbs}`;
+        shortSummary = `${t.owesYou} ${formattedAbs}`;
+      }
+
+      const net: NetBalance = {
+        contactId: contact.id,
+        contactName: contact.name,
+        netAmount,
+        status,
+        formattedAmount: formattedAbs,
+        humanReadableText,
+        shortSummary,
+        totalGivenToYou: totalGiven,
+        totalPaidByYou: totalPaid,
+        transactionCount: contactTxs.length,
+      };
+
+      map.set(contact.id, { contact, net, contactTxs });
+    }
+    return map;
+  }, [activeContacts, transactions, currencyCode, isArabic, t, currentUsername, currentUserId, ratesRevision]);
+
+  // Filter contacts based on category view filter and deferred search query
   const filteredContacts = useMemo(
-    () => filterContactsForTab(activeContacts, viewCategory, contactSearchQuery, matchesContact),
-    [activeContacts, viewCategory, contactSearchQuery]
+    () => filterContactsForTab(activeContacts, viewCategory, deferredContactSearchQuery, matchesContact),
+    [activeContacts, viewCategory, deferredContactSearchQuery]
   );
 
   const contactsWithBalances = useMemo(() => {
-    return filteredContacts
-      .filter((contact): contact is Contact => Boolean(contact && contact.id && contact.name))
-      .map((contact) => {
-        const contactTxs = (transactions || [])
-          .filter(
-            (tx) =>
-              tx &&
-              tx.id &&
-              isTransactionAssociatedWithContact(tx, contact, currentUsername, currentUserId)
-          )
-          .sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
-
-        let netAmount = contact.netBalanceUSD ?? 0;
-        let totalGiven = contact.totalGivenUSD ?? 0;
-        let totalPaid = contact.totalPaidUSD ?? 0;
-
-        // Authoritatively calculate from active confirmed debt transactions
-        const metrics = calculateContactDebtMetrics(contact, transactions, currentUsername, currentUserId);
-        if (contactTxs.length > 0) {
-          netAmount = metrics.netBalanceUSD;
-          totalGiven = metrics.totalGivenUSD;
-          totalPaid = metrics.totalPaidUSD;
-        } else if (Math.abs(metrics.netBalanceUSD) > 0.001 || Math.abs(netAmount) < 0.001) {
-          netAmount = metrics.netBalanceUSD;
-          totalGiven = metrics.totalGivenUSD;
-          totalPaid = metrics.totalPaidUSD;
-        }
-
-        const formattedAbs = formatCurrencyValue(Math.abs(netAmount), currencyCode, isArabic);
-
-        let status: 'YOU_OWE' | 'OWES_YOU' | 'SETTLED' = 'SETTLED';
-        let humanReadableText = '';
-        let shortSummary = isArabic ? 'مسوّى 0.00 ✓' : 'Settled 0.00 ✓';
-
-        if (netAmount > 0.01) {
-          status = 'YOU_OWE';
-          humanReadableText = isArabic
-            ? `النتيجة الصافية: أنت مدين لـ ${contact.name} بـ ${formattedAbs}`
-            : `Net Result: You owe ${contact.name} ${formattedAbs}`;
-          shortSummary = `${t.youOwe} ${formattedAbs}`;
-        } else if (netAmount < -0.01) {
-          status = 'OWES_YOU';
-          humanReadableText = isArabic
-            ? `النتيجة الصافية: ${contact.name} مدين لك بـ ${formattedAbs}`
-            : `Net Result: ${contact.name} owes you ${formattedAbs}`;
-          shortSummary = `${t.owesYou} ${formattedAbs}`;
-        }
-
-        const net: NetBalance = {
-          contactId: contact.id,
-          contactName: contact.name,
-          netAmount,
-          status,
-          formattedAmount: formattedAbs,
-          humanReadableText,
-          shortSummary,
-          totalGivenToYou: totalGiven,
-          totalPaidByYou: totalPaid,
-          transactionCount: contactTxs.length,
-        };
-
-        return { contact, net, contactTxs };
-      });
-  }, [filteredContacts, transactions, currencyCode, isArabic, t, currentUsername, currentUserId, ratesRevision]);
+    const result: { contact: Contact; net: NetBalance; contactTxs: Transaction[] }[] = [];
+    for (const contact of filteredContacts) {
+      if (!contact || !contact.id || !contact.name) continue;
+      const entry = allContactsWithBalancesById.get(contact.id);
+      if (entry) result.push(entry);
+    }
+    return result;
+  }, [filteredContacts, allContactsWithBalancesById]);
 
   return (
     <div className="space-y-3.5">

@@ -87,6 +87,7 @@
     "api/bloomFilters.ts": "ملف تكوين ومصدر برمجي للمشروع (bloomFilters.ts).",
     "login-log out-sign up-change email and password-delete account.txt": "ملف تكوين ومصدر برمجي للمشروع (login-log out-sign up-change email and password-delete account.txt).",
     "src/components/Skeletons.tsx": "مكون واجهة مستخدم React (Skeletons) لعرض وإدارة عناصر الشاشة.",
-    "AGENTS.md": "ملف تعليمات إلزامي صارم لجميع أنظمة الذكاء الاصطناعي والمطورين يحظر إنشاء أي ملف اختبار خارج الملفات الثلاثة المعتمدة فقط (experimental.test.ts, live-tests.mjs, playwright-e2e.mjs)."
+    "AGENTS.md": "ملف تعليمات إلزامي صارم لجميع أنظمة الذكاء الاصطناعي والمطورين يحظر إنشاء أي ملف اختبار خارج الملفات الثلاثة المعتمدة فقط (experimental.test.ts, live-tests.mjs, playwright-e2e.mjs).",
+    "src/utils/timing.ts": "أدوات debounce وthrottle وحارس أحدث طلب (AbortController + عداد تسلسل) لتحسين الأداء ومنع سباقات الاستجابات."
   }
 }
