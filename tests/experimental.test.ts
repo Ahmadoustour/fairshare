@@ -86,6 +86,7 @@ import {
   computeUserAccountsDiffForD1,
   upsertD1UserAccountsForLedger,
   queryD1UserAccounts,
+  deleteExpiredUnverifiedD1UserAccounts,
   makeD1FriendshipPair,
   upsertD1FriendshipsFromRequests,
   deleteD1FriendshipByPair,
@@ -93,22 +94,66 @@ import {
   deleteD1FriendshipsByUserKeys,
   queryD1FriendshipsPage,
   makeD1TombstoneRowId,
+  MAX_D1_LEDGER_TOMBSTONE_IDS,
+  MAX_D1_UNFRIENDED_PEERS,
   computeLedgerTombstonesDiffForD1,
   upsertD1LedgerTombstones,
   saveD1IdempotencyEntry,
   getD1IdempotencyEntry,
   pruneD1ExpiredIdempotencyEntries,
+  syncD1ProcessedIdempotencyOps,
   makeD1UserSessionRowId,
   buildD1UserSessionParams,
   syncD1UserSessions,
   deleteD1UserSessions,
+  deleteD1UserSessionById,
   loadD1UserSessions,
   makeD1BackupCodeRowId,
   syncD1UserBackupCodes,
   deleteD1UserBackupCodes,
   loadD1UserBackupCodes,
+  makeD1UserDeviceRowId,
+  syncD1UserDevices,
+  deleteD1UserDevices,
+  loadD1UserDevices,
+  makeD1UserSecurityEventRowId,
+  syncD1UserSecurityEvents,
+  deleteD1UserSecurityEvents,
+  loadD1UserSecurityEvents,
+  makeD1PasswordHistoryRowId,
+  syncD1UserPasswordHistory,
+  deleteD1UserPasswordHistory,
+  loadD1UserPasswordHistory,
+  makeD1PreviousEmailRowId,
+  syncD1UserPreviousEmails,
+  deleteD1UserPreviousEmails,
+  loadD1UserPreviousEmails,
+  D1_USER_STORAGE_VERSION,
+  buildD1UserRawDataPayload,
+  hydrateD1UserFromChildren,
   markD1UsersRevoked,
   isD1UserRevoked,
+  saveD1PendingRegistration,
+  loadD1PendingRegistration,
+  saveD1PendingSecurityAction,
+  getD1PendingSecurityAction,
+  incrementD1PendingSecurityActionFailure,
+  deleteD1PendingSecurityAction,
+  saveD1OneTimeToken,
+  consumeD1OneTimeTokenAtomic,
+  recordD1RateLimitEvent,
+  countD1RateLimitEvents,
+  pruneD1ExpiredRateLimitEvents,
+  saveD1BotChallenge,
+  getD1BotChallenge,
+  consumeD1BotChallenge,
+  saveD1Handshake,
+  getD1Handshake,
+  consumeD1Handshake,
+  saveD1BatchJob,
+  saveD1BatchJobItems,
+  loadD1BatchJobWithItems,
+  deleteD1BatchJob,
 } from '../api/cloudflare';
 import { AuthScreen } from '../src/components/AuthScreen';
 import { NegotiateDebtModal } from '../src/components/NegotiateDebtModal';
@@ -106941,6 +106986,7 @@ if (__shouldRunExperimentalSuite(68, 'd1-normalized-notifications.test.ts')) {
           expect(page).toEqual([{ id: 'n_page_1', read: false }]);
           const pageCall = calls.find((c) => c.sql.startsWith('SELECT raw_data FROM notification_items WHERE LOWER(user_key) = ?'));
           expect(pageCall?.sql).toContain('AND is_read = 0');
+          expect(pageCall?.sql).toContain('ORDER BY created_at DESC, notif_id DESC LIMIT ? OFFSET ?;');
           expect(pageCall?.params).toEqual(['alice', 200, 0]);
 
           await deleteD1NotificationsBucket('@Alice', 'alice');
@@ -106985,9 +107031,13 @@ if (__shouldRunExperimentalSuite(68, 'd1-normalized-notifications.test.ts')) {
       expect(apiSrc).toContain('saveD1NotificationsBucket(uKey, items, safeDeletedIds, prevBucket)');
       expect(apiSrc).toContain('deleteD1NotificationsBucket(uKey, cleanLow)');
       expect(apiSrc).toContain('loadD1NotificationsBuckets(cleanKeys)');
-      // v1 -> v2 diff-wipe guards for both notifications and ledgers
+      // v1 -> v2 diff-wipe guards & fail-closed 503 guards for notifications read/write
       expect(apiSrc).toContain('d1MigratedNotificationKeys.has(cleanNotifKey)');
       expect(apiSrc).toContain('if (prevRaw && (d1MigratedLedgerKeys.has(lk)))');
+      expect(apiSrc).toContain("if (err?.statusCode === 503) throw err;");
+      expect(apiSrc).toContain('saveNotificationsStore(store, keys, { requireCloud: true })');
+      expect(apiSrc).toContain('saveNotificationsStore(store, Array.from(dirtyKeys), { requireCloud: true })');
+      expect(apiSrc).toContain("error: getSafeServerErrorMessage(err, 'Error fetching notifications')");
       expect(apiSrc).toContain('const code = err?.statusCode === 503 ? 503 : 500;');
     });
   });
@@ -107384,6 +107434,37 @@ if (__shouldRunExperimentalSuite(69, 'd1-normalized-accounts-friendships.test.ts
       expect(apiSrc).toContain('c.accountRowIdsToDelete');
       expect(apiSrc).toContain('خطأ في حفظ الحسابات');
       expect(apiSrc).toContain('خطأ في حذف الصديق');
+      expect(apiSrc).toContain('deleteExpiredUnverifiedD1UserAccounts(now - UNVERIFIED_ACCOUNT_PURGE_MS)');
+      expect(apiSrc).toContain('queryD1FriendshipsPage(lKey, { limit: pageSize, offset })');
+      expect(apiSrc).toContain("error: getSafeServerErrorMessage(err, 'Error fetching friend requests')");
+    });
+
+    test('deleteExpiredUnverifiedD1UserAccounts executes direct SQL DELETE and validates cutoff/failure', async () => {
+      const cutoff = 1700000000000;
+      await withMockD1(
+        () => ({ results: [] }),
+        async (calls) => {
+          expect(await deleteExpiredUnverifiedD1UserAccounts(0)).toBe(false);
+          expect(await deleteExpiredUnverifiedD1UserAccounts(-100)).toBe(false);
+          expect(await deleteExpiredUnverifiedD1UserAccounts(Number.NaN)).toBe(false);
+          expect(calls).toHaveLength(0);
+
+          const ok = await deleteExpiredUnverifiedD1UserAccounts(cutoff);
+          expect(ok).toBe(true);
+          expect(calls).toHaveLength(1);
+          expect(calls[0].sql).toBe(
+            'DELETE FROM user_accounts WHERE is_verified = 0 AND created_at > 0 AND created_at < ?;'
+          );
+          expect(calls[0].params).toEqual([cutoff]);
+        }
+      );
+
+      await withMockD1(
+        () => ({ ok: false }),
+        async () => {
+          expect(await deleteExpiredUnverifiedD1UserAccounts(cutoff)).toBe(false);
+        }
+      );
     });
   });
 }
@@ -107741,8 +107822,697 @@ if (__shouldRunExperimentalSuite(70, 'd1-normalized-phase3.test.ts')) {
       expect(apiSrc).toContain('syncD1UserBackupCodes(');
       expect(apiSrc).toContain('deleteD1UserBackupCodes(cleanId)');
       expect(apiSrc).toContain('saveD1IdempotencyEntry(key, status, body, IDEMPOTENCY_CACHE_TTL_MS)');
+      expect(apiSrc).toContain('getD1IdempotencyEntry(key)');
+      expect(apiSrc).toContain('syncD1ProcessedIdempotencyOps(pendingProcessedOps, IDEMPOTENCY_CACHE_TTL_MS)');
+      expect(apiSrc).toContain('resolveIdempotencyReplayAsync(');
       expect(apiSrc).toContain('pruneD1ExpiredIdempotencyEntries(now)');
       expect(apiSrc).toContain('c.tombstoneRowIdsToDelete');
+    });
+
+    test('buildD1LedgerMetadataPayload strips processedIdempotencyOps & tombstones while preserving v1 fallback', () => {
+      const entry = {
+        userId: 'u1',
+        walletCash: 50,
+        contacts: [{ id: 'c1' }],
+        transactions: [{ id: 't1' }],
+        deletedTransactionIds: ['dt1'],
+        deletedContactIds: ['dc1'],
+        unfriendedPeers: ['peer1'],
+        processedIdempotencyOps: [{ key: 'k1', status: 200, body: { ok: true }, at: '2026-01-01T00:00:00.000Z' }],
+      };
+      const meta = buildD1LedgerMetadataPayload(entry);
+      expect(meta.storageVersion).toBe(D1_LEDGER_STORAGE_VERSION);
+      expect(meta.contacts).toEqual([]);
+      expect(meta.transactions).toEqual([]);
+      expect(meta.deletedTransactionIds).toEqual([]);
+      expect(meta.deletedContactIds).toEqual([]);
+      expect(meta.unfriendedPeers).toEqual([]);
+      expect(meta.processedIdempotencyOps).toBeUndefined();
+      expect(meta.walletCash).toBe(50);
+
+      // Legacy v1 ledger keeps embedded processedIdempotencyOps and tombstones
+      const v1 = {
+        userId: 'u_legacy',
+        deletedTransactionIds: ['old_tx'],
+        deletedContactIds: ['old_c'],
+        unfriendedPeers: ['old_p'],
+        processedIdempotencyOps: [{ key: 'legacy_k', status: 200, body: { ok: true }, at: '2026-01-01T00:00:00.000Z' }],
+      };
+      const rebuiltV1 = reconstructLedgerFromD1(v1, [], []);
+      expect(rebuiltV1.deletedTransactionIds).toEqual(['old_tx']);
+      expect(rebuiltV1.deletedContactIds).toEqual(['old_c']);
+      expect(rebuiltV1.unfriendedPeers).toEqual(['old_p']);
+      expect(rebuiltV1.processedIdempotencyOps).toHaveLength(1);
+    });
+
+    test('ledger_tombstones enforces caps (5000 TX/CONTACT, 1000 UNFRIENDED_PEER) and prunes oldest rows in D1', async () => {
+      const tooManyTx = Array.from({ length: MAX_D1_LEDGER_TOMBSTONE_IDS + 25 }, (_, i) => `tx_${i}`);
+      const tooManyPeers = Array.from({ length: MAX_D1_UNFRIENDED_PEERS + 15 }, (_, i) => `peer_${i}`);
+      const diff = computeLedgerTombstonesDiffForD1(
+        'lk_cap',
+        { deletedTransactionIds: tooManyTx, unfriendedPeers: tooManyPeers },
+        { deletedTransactionIds: [], unfriendedPeers: [] }
+      );
+      const txItems = diff.tombstonesToUpsert.filter((t) => t.type === 'TX');
+      const peerItems = diff.tombstonesToUpsert.filter((t) => t.type === 'UNFRIENDED_PEER');
+      expect(txItems).toHaveLength(MAX_D1_LEDGER_TOMBSTONE_IDS);
+      expect(txItems[0].targetId).toBe('tx_25');
+      expect(txItems[txItems.length - 1].targetId).toBe(`tx_${MAX_D1_LEDGER_TOMBSTONE_IDS + 24}`);
+      expect(peerItems).toHaveLength(MAX_D1_UNFRIENDED_PEERS);
+      expect(peerItems[0].targetId).toBe('peer_15');
+
+      await withMockD1(
+        () => ({ results: [] }),
+        async (calls) => {
+          const res = await upsertD1LedgerTombstones(
+            'lk_cap',
+            {
+              deletedTransactionIds: Array.from({ length: MAX_D1_LEDGER_TOMBSTONE_IDS }, (_, i) => `t_${i}`),
+              unfriendedPeers: Array.from({ length: MAX_D1_UNFRIENDED_PEERS }, (_, i) => `p_${i}`),
+            },
+            {
+              deletedTransactionIds: Array.from({ length: MAX_D1_LEDGER_TOMBSTONE_IDS }, (_, i) => `t_${i}`),
+              unfriendedPeers: Array.from({ length: MAX_D1_UNFRIENDED_PEERS }, (_, i) => `p_${i}`),
+            }
+          );
+          expect(res.ok).toBe(true);
+          const pruneQueries = calls.filter((c) => c.sql.includes('DELETE FROM ledger_tombstones WHERE ledger_key = ? AND tombstone_type = ?'));
+          expect(pruneQueries).toHaveLength(2);
+          expect(pruneQueries[0].params).toEqual(['lk_cap', 'TX', 'lk_cap', 'TX', MAX_D1_LEDGER_TOMBSTONE_IDS]);
+          expect(pruneQueries[1].params).toEqual(['lk_cap', 'UNFRIENDED_PEER', 'lk_cap', 'UNFRIENDED_PEER', MAX_D1_UNFRIENDED_PEERS]);
+          for (const call of calls) expect(call.params.length).toBeLessThanOrEqual(90);
+        }
+      );
+    });
+
+    test('syncD1ProcessedIdempotencyOps batches <=90 params, skips expired ops, deduplicates, and retries on failure', async () => {
+      const nowIso = new Date().toISOString();
+      const expiredIso = new Date(Date.now() - 48 * 60 * 60 * 1000).toISOString();
+      const ops = [
+        { key: 'expired_op', status: 200, body: { old: true }, at: expiredIso },
+        { key: 'dup_op', status: 200, body: { v: 1 }, at: nowIso },
+        { key: 'dup_op', status: 201, body: { v: 2 }, at: nowIso },
+        ...Array.from({ length: 20 }, (_, i) => ({
+          key: `op_${i}`,
+          status: 200,
+          body: { i },
+          at: nowIso,
+        })),
+      ];
+      await withMockD1(
+        () => ({ results: [] }),
+        async (calls) => {
+          const res = await syncD1ProcessedIdempotencyOps(ops, 24 * 60 * 60 * 1000);
+          expect(res.ok).toBe(true);
+          expect(res.written).toBe(21); // 20 + 1 deduped (expired skipped)
+          const inserts = calls.filter((c) => c.sql.startsWith('INSERT OR REPLACE INTO idempotency_keys'));
+          expect(inserts).toHaveLength(2); // ceil(21/18) = 2
+          for (const c of inserts) expect(c.params.length).toBeLessThanOrEqual(90);
+          expect(JSON.stringify(inserts)).not.toContain('expired_op');
+        }
+      );
+
+      let attempts = 0;
+      await withMockD1(
+        (sql) => {
+          if (sql.startsWith('INSERT OR REPLACE INTO idempotency_keys')) {
+            attempts++;
+            return { ok: false };
+          }
+          return { results: [] };
+        },
+        async () => {
+          const res = await syncD1ProcessedIdempotencyOps([{ key: 'k_fail', status: 200, body: { ok: true }, at: nowIso }]);
+          expect(res.ok).toBe(false);
+          expect(attempts).toBe(2);
+        }
+      );
+
+      // Malformed response_body returns null safely
+      await withMockD1(
+        (sql) => {
+          if (sql.startsWith('SELECT status_code, response_body')) {
+            return { results: [{ status_code: 200, response_body: '{bad json', created_at: 1, expires_at: Date.now() + 99999 }] };
+          }
+          return { results: [] };
+        },
+        async () => {
+          expect(await getD1IdempotencyEntry('bad')).toBeNull();
+        }
+      );
+    });
+
+    test('all idempotency replay call sites route through resolveIdempotencyReplayAsync with v1 expiry check', () => {
+      const apiSrc = fs.readFileSync(path.resolve(process.cwd(), 'api/index.ts'), 'utf8');
+      const directFindMatches = apiSrc.match(/findPersistedLedgerIdempotencyOp\(/g) || [];
+      expect(directFindMatches).toHaveLength(2); // definition + single call inside resolveIdempotencyReplayAsync
+      expect(apiSrc).not.toMatch(/idempotencyCache\.has\(/);
+      expect(apiSrc).toMatch(/isLegacyExpired/);
+    });
+
+    test('buildD1UserRawDataPayload strips all 6 normalized user table fields without mutating source user', () => {
+      const user = {
+        id: 'u_norm',
+        username: 'alice',
+        activeSessions: [{ sessionId: 's1', tokenHash: 'h1', createdAt: 100 }],
+        twoFactorBackupCodes: ['bc_hash_1', 'bc_hash_2'],
+        knownDevices: ['dev_sig_1'],
+        deviceTrustRecords: { dev_sig_1: { firstSeenAt: 10, lastSeenAt: 20, ip: '1.1.1.1', deviceId: 'd1' } },
+        passwordChangeEvents: [{ timestamp: 50, deviceSignature: 'dev_sig_1', ip: '1.1.1.1', deviceId: 'd1', method: 'DIRECT', isNewDeviceOrIp: false }],
+        passwordHistory: ['pw_hash_1'],
+        previousEmails: ['old@example.com'],
+      };
+      const rawPayload = buildD1UserRawDataPayload(user);
+      expect(rawPayload.d1StorageVersion).toBe(D1_USER_STORAGE_VERSION);
+      expect(rawPayload.activeSessions).toBeUndefined();
+      expect(rawPayload.twoFactorBackupCodes).toBeUndefined();
+      expect(rawPayload.knownDevices).toBeUndefined();
+      expect(rawPayload.deviceTrustRecords).toBeUndefined();
+      expect(rawPayload.passwordChangeEvents).toBeUndefined();
+      expect(rawPayload.passwordHistory).toBeUndefined();
+      expect(rawPayload.previousEmails).toBeUndefined();
+      expect(rawPayload.username).toBe('alice');
+      // Original object remains intact for in-memory/local storage use
+      expect(user.activeSessions).toHaveLength(1);
+      expect(user.twoFactorBackupCodes).toHaveLength(2);
+      expect(user.knownDevices).toHaveLength(1);
+      expect(user.passwordHistory).toHaveLength(1);
+      expect(user.previousEmails).toHaveLength(1);
+    });
+
+    test('hydrateD1UserFromChildren enforces v3/v2 authority, preserves v1/v2 fallback, and fails closed with 503 on errors', async () => {
+      // v3 user hydrates empty arrays/objects authoritatively from all 6 normalized tables
+      await withMockD1(
+        () => ({ results: [] }),
+        async () => {
+          const v3User: any = {
+            id: 'U_V3',
+            d1StorageVersion: D1_USER_STORAGE_VERSION,
+            activeSessions: [{ sessionId: 'stale_embedded' }],
+            twoFactorBackupCodes: ['stale_code'],
+            knownDevices: ['stale_dev'],
+            deviceTrustRecords: { stale_dev: { firstSeenAt: 1, lastSeenAt: 1, ip: '0.0.0.0', deviceId: 'x' } },
+            passwordChangeEvents: [{ timestamp: 1 }],
+            passwordHistory: ['stale_pw'],
+            previousEmails: ['stale@example.com'],
+          };
+          await hydrateD1UserFromChildren(v3User);
+          expect(v3User.activeSessions).toEqual([]);
+          expect(v3User.twoFactorBackupCodes).toEqual([]);
+          expect(v3User.knownDevices).toEqual([]);
+          expect(v3User.deviceTrustRecords).toEqual({});
+          expect(v3User.passwordChangeEvents).toEqual([]);
+          expect(v3User.passwordHistory).toEqual([]);
+          expect(v3User.previousEmails).toEqual([]);
+        }
+      );
+
+      // v3 user hydrates populated normalized rows across all 6 tables
+      await withMockD1(
+        (sql) => {
+          if (sql.includes('FROM user_sessions')) {
+            return { results: [{ session_id: 's_live', device_id: 'd1', token_hash: 'th1', created_at: 10, last_active_at: 20 }] };
+          }
+          if (sql.includes('FROM user_backup_codes')) {
+            return { results: [{ code_hash: 'bc_live' }] };
+          }
+          if (sql.includes('FROM user_devices')) {
+            return { results: [{ device_signature: 'sig_live', device_id: 'dev1', ip: '2.2.2.2', browser_family: 'Chrome', is_origin_device: 1, first_seen_at: 11, last_seen_at: 22, is_known: 1 }] };
+          }
+          if (sql.includes('FROM user_security_events')) {
+            return { results: [{ timestamp: 33, device_signature: 'sig_live', browser_key: 'bk', ip: '2.2.2.2', device_id: 'dev1', method: 'OTP', is_new_device_or_ip: 1 }] };
+          }
+          if (sql.includes('FROM user_password_history')) {
+            return { results: [{ password_hash: 'pw_live' }] };
+          }
+          if (sql.includes('FROM user_previous_emails')) {
+            return { results: [{ email: 'prev@example.com' }] };
+          }
+          return { results: [] };
+        },
+        async () => {
+          const v3User: any = { id: 'U_V3', d1StorageVersion: D1_USER_STORAGE_VERSION };
+          await hydrateD1UserFromChildren(v3User);
+          expect(v3User.activeSessions[0].sessionId).toBe('s_live');
+          expect(v3User.twoFactorBackupCodes).toEqual(['bc_live']);
+          expect(v3User.knownDevices).toEqual(['sig_live']);
+          expect(v3User.deviceTrustRecords.sig_live).toMatchObject({ ip: '2.2.2.2', isOriginDevice: true });
+          expect(v3User.passwordChangeEvents[0]).toMatchObject({ timestamp: 33, method: 'OTP', isNewDeviceOrIp: true });
+          expect(v3User.passwordHistory).toEqual(['pw_live']);
+          expect(v3User.previousEmails).toEqual(['prev@example.com']);
+        }
+      );
+
+      // v2 user keeps embedded devices/history/events/emails when empty in new tables, while v2 sessions/backupCodes are authoritative
+      await withMockD1(
+        () => ({ results: [] }),
+        async () => {
+          const v2User: any = {
+            id: 'u_v2',
+            d1StorageVersion: 2,
+            activeSessions: [{ sessionId: 'old_s' }],
+            twoFactorBackupCodes: ['old_bc'],
+            knownDevices: ['keep_dev'],
+            passwordHistory: ['keep_pw'],
+            previousEmails: ['keep@example.com'],
+          };
+          await hydrateD1UserFromChildren(v2User);
+          expect(v2User.activeSessions).toEqual([]);
+          expect(v2User.twoFactorBackupCodes).toEqual([]);
+          expect(v2User.knownDevices).toEqual(['keep_dev']);
+          expect(v2User.passwordHistory).toEqual(['keep_pw']);
+          expect(v2User.previousEmails).toEqual(['keep@example.com']);
+        }
+      );
+
+      // v3 user fails closed with retryable 503 when D1 read fails
+      await withMockD1(
+        (sql) => (sql.includes('FROM user_password_history') ? { ok: false } : { results: [] }),
+        async () => {
+          const v3User: any = { id: 'u_v3_err', d1StorageVersion: D1_USER_STORAGE_VERSION };
+          await expect(hydrateD1UserFromChildren(v3User)).rejects.toMatchObject({ statusCode: 503, retryable: true });
+        }
+      );
+
+      // v1 user falls back safely on transient D1 error
+      await withMockD1(
+        () => ({ ok: false }),
+        async () => {
+          const v1User: any = {
+            id: 'u_v1_err',
+            activeSessions: [{ sessionId: 's_keep' }],
+            twoFactorBackupCodes: ['bc_keep'],
+            passwordHistory: ['pw_keep'],
+            previousEmails: ['old@keep.com'],
+          };
+          await hydrateD1UserFromChildren(v1User);
+          expect(v1User.activeSessions).toEqual([{ sessionId: 's_keep' }]);
+          expect(v1User.twoFactorBackupCodes).toEqual(['bc_keep']);
+          expect(v1User.passwordHistory).toEqual(['pw_keep']);
+          expect(v1User.previousEmails).toEqual(['old@keep.com']);
+        }
+      );
+    });
+
+    test('Point 5 new tables (user_devices, user_security_events, user_password_history, user_previous_emails) batch <=90 params, isolate users, and wire schema/delete', async () => {
+      expect(makeD1UserDeviceRowId('U1', 'sigA')).not.toBe(makeD1UserDeviceRowId('U1', 'sigB'));
+      expect(makeD1UserSecurityEventRowId('U1', { timestamp: 1, method: 'DIRECT' })).not.toBe(makeD1UserSecurityEventRowId('U1', { timestamp: 2, method: 'OTP' }));
+      expect(makeD1PasswordHistoryRowId('U1', `A_${'x'.repeat(40)}`)).not.toBe(makeD1PasswordHistoryRowId('U1', `B_${'x'.repeat(40)}`));
+      expect(makeD1PreviousEmailRowId('U1', 'Old@Example.com')).toBe(makeD1PreviousEmailRowId('u1', 'old@example.com'));
+
+      await withMockD1(
+        () => ({ results: [] }),
+        async (calls) => {
+          const manyDevs = Array.from({ length: 12 }, (_, i) => `sig_${i}`);
+          expect((await syncD1UserDevices('USER_A', manyDevs, { sig_0: { firstSeenAt: 1, lastSeenAt: 2, ip: '1.1.1.1', deviceId: 'd0' } }, null, null)).ok).toBe(true);
+          expect((await syncD1UserSecurityEvents('USER_A', Array.from({ length: 12 }, (_, i) => ({ timestamp: 100 + i, deviceSignature: `s${i}`, ip: '1.1.1.1', deviceId: `d${i}`, method: 'DIRECT', isNewDeviceOrIp: false })), null)).ok).toBe(true);
+          expect((await syncD1UserPasswordHistory('USER_A', Array.from({ length: 25 }, (_, i) => `pw_${i}`), null)).ok).toBe(true);
+          expect((await syncD1UserPreviousEmails('USER_A', Array.from({ length: 25 }, (_, i) => `Old_${i}@Example.com`), null)).ok).toBe(true);
+
+          for (const c of calls) {
+            expect(c.params.length).toBeLessThanOrEqual(90);
+          }
+
+          await deleteD1UserDevices('USER_A');
+          await deleteD1UserSecurityEvents('USER_A');
+          await deleteD1UserPasswordHistory('USER_A');
+          await deleteD1UserPreviousEmails('USER_A');
+          expect(calls.some((c) => c.sql.includes('DELETE FROM user_devices WHERE LOWER(user_id) = ?'))).toBe(true);
+          expect(calls.some((c) => c.sql.includes('DELETE FROM user_security_events WHERE LOWER(user_id) = ?'))).toBe(true);
+          expect(calls.some((c) => c.sql.includes('DELETE FROM user_password_history WHERE LOWER(user_id) = ?'))).toBe(true);
+          expect(calls.some((c) => c.sql.includes('DELETE FROM user_previous_emails WHERE LOWER(user_id) = ?'))).toBe(true);
+        }
+      );
+
+      await withMockD1(
+        () => ({ results: [] }),
+        async (calls) => {
+          const ok = await deleteD1UserSessionById('USER_A', 'sid_123');
+          expect(ok).toBe(true);
+          expect(calls[0].sql).toContain('DELETE FROM user_sessions WHERE LOWER(user_id) = ? AND session_id = ?');
+          expect(calls[0].params).toEqual(['user_a', 'sid_123']);
+
+          await syncD1UserSessions('USER_A', [{ sessionId: 's_keep' }], null);
+          expect(calls.some((c) => c.sql === 'SELECT id FROM user_sessions WHERE LOWER(user_id) = ?;')).toBe(true);
+
+          await syncD1UserBackupCodes('USER_A', ['bc_keep'], null);
+          expect(calls.some((c) => c.sql === 'SELECT id FROM user_backup_codes WHERE LOWER(user_id) = ?;')).toBe(true);
+        }
+      );
+
+      const schemaSql = D1_SCHEMA_STATEMENTS.join('\n');
+      expect(schemaSql).toContain('CREATE TABLE IF NOT EXISTS user_devices');
+      expect(schemaSql).toContain('CREATE TABLE IF NOT EXISTS user_security_events');
+      expect(schemaSql).toContain('CREATE TABLE IF NOT EXISTS user_password_history');
+      expect(schemaSql).toContain('CREATE TABLE IF NOT EXISTS user_previous_emails');
+
+      const cfSrc = fs.readFileSync(path.resolve(process.cwd(), 'api/cloudflare.ts'), 'utf8');
+      expect(cfSrc).toContain('DELETE FROM user_devices;');
+      expect(cfSrc).toContain('DELETE FROM user_security_events;');
+      expect(cfSrc).toContain('DELETE FROM user_password_history;');
+      expect(cfSrc).toContain('DELETE FROM user_previous_emails;');
+
+      const apiSrc = fs.readFileSync(path.resolve(process.cwd(), 'api/index.ts'), 'utf8');
+      expect(apiSrc).toContain('buildD1UserRawDataPayload(persistedUser)');
+      expect(apiSrc).toContain('hydrateD1UserFromChildren(parsed)');
+      expect(apiSrc).toContain('syncD1UserDevices(');
+      expect(apiSrc).toContain('syncD1UserSecurityEvents(');
+      expect(apiSrc).toContain('syncD1UserPasswordHistory(');
+      expect(apiSrc).toContain('syncD1UserPreviousEmails(');
+      expect(apiSrc).toContain('deleteD1UserDevices(cleanId)');
+      expect(apiSrc).toContain('deleteD1UserSecurityEvents(cleanId)');
+      expect(apiSrc).toContain('deleteD1UserPasswordHistory(cleanId)');
+      expect(apiSrc).toContain('deleteD1UserPreviousEmails(cleanId)');
+      expect(apiSrc.match(/markD1UsersRevoked\(\[cleanId\]\)/g)?.length || 0).toBeGreaterThanOrEqual(2);
+    });
+
+    test('Point 6: pending_registrations writes explicit columns and falls back to legacy user_data JSON', async () => {
+      await withMockD1(
+        () => ({ results: [] }),
+        async (calls) => {
+          const ok = await saveD1PendingRegistration('Alice@Example.com', {
+            otp: '123456',
+            userData: {
+              id: 'u_pend_1',
+              username: 'alice',
+              name: 'Alice',
+              password: 'scrypt$hashed_pw_field',
+              phone: '12345',
+              age: 28,
+              preferredCurrency: 'USD',
+              walletCurrency: 'USD',
+              secondaryCurrency: 'LBP',
+              createdAt: '2026-01-01T00:00:00.000Z',
+            },
+            expiresAt: Date.now() + 600000,
+            failedAttempts: 0,
+          });
+          expect(ok).toBe(true);
+          expect(calls[0].sql).toContain('pending_user_id, username, display_name, password_hash');
+          expect(calls[0].params[2]).toBe('{}'); // user_data JSON cleared
+          expect(calls[0].params[3]).toBe('u_pend_1');
+          expect(calls[0].params[4]).toBe('alice');
+          expect(calls[0].params[5]).toBe('Alice');
+          expect(calls[0].params[6]).toBe('scrypt$hashed_pw_field');
+        }
+      );
+
+      // Explicit column read restores id, password, and passwordHash
+      await withMockD1(
+        () => ({
+          results: [{
+            email: 'alice@example.com',
+            otp_code: '654321',
+            user_data: '{}',
+            pending_user_id: 'u_pend_1',
+            username: 'alice',
+            display_name: 'Alice Doe',
+            password_hash: 'scrypt$xyz',
+            age: 30,
+            preferred_currency: 'EUR',
+            expires_at: Date.now() + 60000,
+            failed_attempts: 1,
+            created_at: 1000,
+          }],
+        }),
+        async () => {
+          const loaded = await loadD1PendingRegistration(['alice@example.com']);
+          expect(loaded?.otp).toBe('654321');
+          expect(loaded?.userData.id).toBe('u_pend_1');
+          expect(loaded?.userData.username).toBe('alice');
+          expect(loaded?.userData.name).toBe('Alice Doe');
+          expect(loaded?.userData.password).toBe('scrypt$xyz');
+          expect(loaded?.userData.passwordHash).toBe('scrypt$xyz');
+          expect(loaded?.userData.age).toBe(30);
+          expect(loaded?.userData.preferredCurrency).toBe('EUR');
+        }
+      );
+
+      // Legacy user_data JSON fallback
+      await withMockD1(
+        () => ({
+          results: [{
+            email: 'legacy@example.com',
+            otp_code: '111222',
+            user_data: JSON.stringify({ username: 'legacy_u', name: 'Legacy', passwordHash: 'scrypt$old' }),
+            username: null,
+            display_name: null,
+            password_hash: null,
+            expires_at: Date.now() + 60000,
+            failed_attempts: 0,
+            created_at: 1000,
+          }],
+        }),
+        async () => {
+          const loaded = await loadD1PendingRegistration(['legacy@example.com']);
+          expect(loaded?.userData.username).toBe('legacy_u');
+          expect(loaded?.userData.passwordHash).toBe('scrypt$old');
+        }
+      );
+    });
+
+    test('Point 6: pending_security_actions enforces action_type, expires_at, failed_attempts, and delete', async () => {
+      const now = 1_700_000_000_000;
+      await withMockD1(
+        (sql) => {
+          if (sql.startsWith('SELECT action_key')) {
+            return { results: [{ action_key: 'act_1', action_type: 'email-change', user_id: 'u1', email: 'new@x.com', payload: '{"ok":true}', expires_at: now + 60000, failed_attempts: 2 }] };
+          }
+          if (sql.startsWith('UPDATE pending_security_actions SET failed_attempts')) {
+            expect(sql).toContain('RETURNING action_key;');
+            return { results: [{ action_key: 'act_1' }] };
+          }
+          return { results: [] };
+        },
+        async () => {
+          expect(await saveD1PendingSecurityAction({ actionKey: 'act_1', actionType: 'email-change', userId: 'U1', email: 'New@X.com', payload: { ok: true }, expiresAt: now + 60000 })).toBe(true);
+          const got = await getD1PendingSecurityAction('act_1', { maxAttempts: 5, nowMs: now });
+          expect(got.ok).toBe(true);
+          expect(await incrementD1PendingSecurityActionFailure('act_1')).toBe(true);
+          expect(await deleteD1PendingSecurityAction('act_1')).toBe(true);
+        }
+      );
+
+      // Missing row on increment returns false (so caller falls back to upsert)
+      await withMockD1(
+        () => ({ results: [] }),
+        async () => {
+          expect(await incrementD1PendingSecurityActionFailure('act_missing')).toBe(false);
+        }
+      );
+
+      // Expired & max attempts rejected
+      await withMockD1(
+        () => ({ results: [{ action_key: 'act_exp', action_type: 'reset', expires_at: now - 1, failed_attempts: 0 }] }),
+        async () => {
+          expect(await getD1PendingSecurityAction('act_exp', { nowMs: now })).toEqual({ ok: false, reason: 'EXPIRED' });
+        }
+      );
+      await withMockD1(
+        () => ({ results: [{ action_key: 'act_lock', action_type: 'delete', expires_at: now + 60000, failed_attempts: 5 }] }),
+        async () => {
+          expect(await getD1PendingSecurityAction('act_lock', { maxAttempts: 5, nowMs: now })).toEqual({ ok: false, reason: 'MAX_ATTEMPTS' });
+        }
+      );
+      await withMockD1(
+        () => ({ ok: false }),
+        async () => {
+          expect(await getD1PendingSecurityAction('act_err', { nowMs: now })).toEqual({ ok: false, reason: 'D1_ERROR' });
+        }
+      );
+    });
+
+    test('Point 6: one_time_tokens, bot_challenges, and handshakes enforce single-use, expires_at, and fail-closed errors', async () => {
+      const now = 1_700_000_000_000;
+      await withMockD1(
+        (sql) => {
+          if (sql.startsWith('SELECT user_id, action, payload')) {
+            return { results: [{ user_id: 'u1', action: 'DELETE_ACCOUNT', payload: '{"userId":"u1"}', expires_at: now + 60000, consumed_at: null }] };
+          }
+          if (sql.startsWith('UPDATE one_time_tokens SET consumed_at = ?')) {
+            expect(sql).toContain('RETURNING token_key;');
+            return { results: [{ token_key: 'tok_1' }] };
+          }
+          if (sql.startsWith('SELECT payload, expires_at, consumed_at FROM bot_challenges')) {
+            return { results: [{ payload: '{"ans":"42"}', expires_at: now + 60000, consumed_at: null }] };
+          }
+          if (sql.startsWith('UPDATE bot_challenges SET consumed_at = ?')) {
+            expect(sql).toContain('RETURNING challenge_id;');
+            return { results: [{ challenge_id: 'ch_1' }] };
+          }
+          if (sql.startsWith('SELECT payload, expires_at, consumed_at FROM handshakes')) {
+            return { results: [{ payload: '{"ip":"1.1.1.1"}', expires_at: now + 60000, consumed_at: null }] };
+          }
+          if (sql.startsWith('UPDATE handshakes SET consumed_at = ?')) {
+            expect(sql).toContain('RETURNING token;');
+            return { results: [{ token: 'hs_1' }] };
+          }
+          return { results: [] };
+        },
+        async () => {
+          expect(await saveD1OneTimeToken({ tokenKey: 'tok_1', tokenType: 'STEP_UP', userId: 'U1', action: 'DELETE_ACCOUNT', payload: { userId: 'u1' }, expiresAt: now + 60000 })).toBe(true);
+          expect((await consumeD1OneTimeTokenAtomic('tok_1', now)).ok).toBe(true);
+          expect(await saveD1BotChallenge('ch_1', { ans: '42' }, now + 60000)).toBe(true);
+          expect(await getD1BotChallenge('ch_1', now)).toEqual({ ans: '42' });
+          expect((await consumeD1BotChallenge('ch_1', now)).ok).toBe(true);
+          expect(await saveD1Handshake('hs_1', { ip: '1.1.1.1' }, now + 60000)).toBe(true);
+          expect(await getD1Handshake('hs_1', now)).toEqual({ ip: '1.1.1.1' });
+          expect((await consumeD1Handshake('hs_1', now)).ok).toBe(true);
+        }
+      );
+
+      // TOCTOU race protection: SELECT sees unconsumed, concurrent UPDATE ... RETURNING returns []
+      await withMockD1(
+        (sql) => {
+          if (sql.startsWith('SELECT ')) {
+            return { results: [{ user_id: 'u1', action: 'DELETE_ACCOUNT', payload: '{}', expires_at: now + 60000, consumed_at: null }] };
+          }
+          return { results: [] };
+        },
+        async () => {
+          expect(await consumeD1OneTimeTokenAtomic('tok_race', now)).toEqual({ ok: false, reason: 'CONSUMED' });
+          expect(await consumeD1BotChallenge('ch_race', now)).toEqual({ ok: false, reason: 'CONSUMED' });
+          expect(await consumeD1Handshake('hs_race', now)).toEqual({ ok: false, reason: 'CONSUMED' });
+        }
+      );
+
+      // Consumed replay & expired & D1_ERROR
+      await withMockD1(
+        () => ({ results: [{ payload: '{}', expires_at: now + 60000, consumed_at: now - 10 }] }),
+        async () => {
+          expect(await consumeD1OneTimeTokenAtomic('tok_used', now)).toEqual({ ok: false, reason: 'CONSUMED' });
+          expect(await consumeD1BotChallenge('ch_used', now)).toEqual({ ok: false, reason: 'CONSUMED' });
+          expect(await consumeD1Handshake('hs_used', now)).toEqual({ ok: false, reason: 'CONSUMED' });
+        }
+      );
+      await withMockD1(
+        () => ({ results: [{ payload: '{}', expires_at: now - 5, consumed_at: null }] }),
+        async () => {
+          expect(await consumeD1OneTimeTokenAtomic('tok_exp', now)).toEqual({ ok: false, reason: 'EXPIRED' });
+          expect(await consumeD1BotChallenge('ch_exp', now)).toEqual({ ok: false, reason: 'EXPIRED' });
+          expect(await consumeD1Handshake('hs_exp', now)).toEqual({ ok: false, reason: 'EXPIRED' });
+        }
+      );
+      await withMockD1(
+        () => ({ ok: false }),
+        async () => {
+          expect(await consumeD1OneTimeTokenAtomic('tok_err', now)).toEqual({ ok: false, reason: 'D1_ERROR' });
+          expect(await consumeD1BotChallenge('ch_err', now)).toEqual({ ok: false, reason: 'D1_ERROR' });
+          expect(await consumeD1Handshake('hs_err', now)).toEqual({ ok: false, reason: 'D1_ERROR' });
+        }
+      );
+    });
+
+    test('Point 6: rate_limit_events isolates (quota_type, owner_key) with COUNT(*) and fails closed on D1 error', async () => {
+      const now = 1_700_000_000_000;
+      await withMockD1(
+        (sql) => {
+          if (sql.includes('SELECT COUNT(*) AS cnt FROM rate_limit_events')) {
+            return { results: [{ cnt: 7 }] };
+          }
+          return { results: [] };
+        },
+        async (calls) => {
+          expect(await recordD1RateLimitEvent('FRIENDS', 'USER_1', 60_000, now)).toBe(true);
+          const cnt = await countD1RateLimitEvents('FRIENDS', 'USER_1', now - 60_000);
+          expect(cnt).toBe(7);
+          const countCall = calls.find((c) => c.sql.includes('COUNT(*)'));
+          expect(countCall?.params).toEqual(['friends', 'user_1', now - 60_000]);
+          expect(await pruneD1ExpiredRateLimitEvents(now)).toBe(true);
+        }
+      );
+
+      await withMockD1(
+        () => ({ ok: false }),
+        async () => {
+          expect(await countD1RateLimitEvents('sec_throttle', 'ip_1', now - 60_000)).toBeNull();
+        }
+      );
+    });
+
+    test('Point 6: batch_jobs and batch_job_items batch <=90 params, load, delete, and wire schema/clear/API', async () => {
+      const items = Array.from({ length: 20 }, (_, i) => ({ chunkIndex: i, payload: [{ id: `t_${i}` }] }));
+      await withMockD1(
+        (sql) => {
+          if (sql.startsWith('SELECT owner_key, total_chunks')) {
+            return { results: [{ owner_key: 'u1', total_chunks: 20, status: 'PENDING', meta: '{"totalChunks":20}' }] };
+          }
+          if (sql.startsWith('SELECT chunk_index, payload')) {
+            return { results: [{ chunk_index: 0, payload: '[{"id":"t_0"}]', status: 'READY' }] };
+          }
+          return { results: [] };
+        },
+        async (calls) => {
+          expect(await saveD1BatchJob({ batchKey: 'bk_1', ownerKey: 'U1', totalChunks: 20, meta: { totalChunks: 20 } })).toBe(true);
+          const saved = await saveD1BatchJobItems('bk_1', items);
+          expect(saved).toEqual({ ok: true, written: 20 });
+          const inserts = calls.filter((c) => c.sql.startsWith('INSERT OR REPLACE INTO batch_job_items'));
+          expect(inserts).toHaveLength(2); // ceil(20/15) = 2
+          for (const c of calls) expect(c.params.length).toBeLessThanOrEqual(90);
+
+          const loaded = await loadD1BatchJobWithItems('bk_1');
+          expect(loaded?.totalChunks).toBe(20);
+          expect(loaded?.items[0].payload).toEqual([{ id: 't_0' }]);
+
+          expect(await deleteD1BatchJob('bk_1')).toBe(true);
+          expect(calls.some((c) => c.sql === 'DELETE FROM batch_job_items WHERE batch_key = ?;')).toBe(true);
+          expect(calls.some((c) => c.sql === 'DELETE FROM batch_jobs WHERE batch_key = ?;')).toBe(true);
+        }
+      );
+
+      const schemaSql = D1_SCHEMA_STATEMENTS.join('\n');
+      expect(schemaSql).toContain('CREATE TABLE IF NOT EXISTS pending_security_actions');
+      expect(schemaSql).toContain('CREATE TABLE IF NOT EXISTS one_time_tokens');
+      expect(schemaSql).toContain('CREATE TABLE IF NOT EXISTS rate_limit_events');
+      expect(schemaSql).toContain('CREATE TABLE IF NOT EXISTS bot_challenges');
+      expect(schemaSql).toContain('CREATE TABLE IF NOT EXISTS handshakes');
+      expect(schemaSql).toContain('CREATE TABLE IF NOT EXISTS batch_jobs');
+      expect(schemaSql).toContain('CREATE TABLE IF NOT EXISTS batch_job_items');
+
+      const cfSrc = fs.readFileSync(path.resolve(process.cwd(), 'api/cloudflare.ts'), 'utf8');
+      expect(cfSrc).toContain('ALTER TABLE pending_registrations ADD COLUMN pending_user_id TEXT;');
+      expect(cfSrc).toContain('ALTER TABLE pending_registrations ADD COLUMN username TEXT;');
+      expect(cfSrc).toContain('DELETE FROM pending_security_actions;');
+      expect(cfSrc).toContain('DELETE FROM one_time_tokens;');
+      expect(cfSrc).toContain('DELETE FROM rate_limit_events;');
+      expect(cfSrc).toContain('DELETE FROM bot_challenges;');
+      expect(cfSrc).toContain('DELETE FROM handshakes;');
+      expect(cfSrc).toContain('DELETE FROM batch_job_items;');
+      expect(cfSrc).toContain('DELETE FROM batch_jobs;');
+
+      const apiSrc = fs.readFileSync(path.resolve(process.cwd(), 'api/index.ts'), 'utf8');
+      expect(apiSrc).toContain('loadD1PendingRegistration(');
+      expect(apiSrc).toContain('saveD1PendingRegistration(');
+      expect(apiSrc).toContain('saveD1PendingSecurityAction(');
+      expect(apiSrc).toContain('getD1PendingSecurityAction(');
+      expect(apiSrc).toContain('incrementD1PendingSecurityActionFailure(');
+      expect(apiSrc).toContain('deleteD1PendingSecurityAction(');
+      expect(apiSrc).toContain('recordD1RateLimitEvent(');
+      expect(apiSrc).toContain('countD1RateLimitEvents(');
+      expect(apiSrc).toContain('pruneD1ExpiredRateLimitEvents(');
+      expect(apiSrc).toContain("new Error('D1 rate-limit lookup failed')");
+      expect((apiSrc.match(/if \(err\?\.statusCode === 503\)/g) || []).length).toBeGreaterThanOrEqual(4);
+      expect(apiSrc).toContain('saveUserSessionState(matchedUser, prevLoginDeviceId, prevLoginSessions)');
+      expect(apiSrc).toContain('prevUser!.activeSessions !== persistedUser.activeSessions');
+      expect(apiSrc).toContain('blockedEmailChgKeys');
+      expect(apiSrc).toContain('blockedDelKeys');
+      expect(apiSrc).toContain('incrementD1PendingSecurityActionFailure(`verify:');
+      expect(apiSrc).toContain('incrementD1PendingSecurityActionFailure(`reset:');
+      expect(apiSrc).toContain('incrementD1PendingSecurityActionFailure(`email-change:');
+      expect(apiSrc).toContain('incrementD1PendingSecurityActionFailure(`delete:');
+      expect(apiSrc).toContain('D1 child cleanup failed for');
+      expect(apiSrc).toContain('consumeD1OneTimeTokenAtomic(');
+      expect(apiSrc).toContain('saveD1Handshake(');
+      expect(apiSrc).toContain('getD1Handshake(');
+      expect(apiSrc).toContain('saveD1BotChallenge(');
+      expect(apiSrc).toContain('getD1BotChallenge(');
+      expect(apiSrc).toContain('consumeD1BotChallenge(');
+      expect(apiSrc).toContain('saveD1BatchJob(');
+      expect(apiSrc).toContain('loadD1BatchJobWithItems(');
+      expect(apiSrc).toContain('deleteD1BatchJob(');
+      expect(apiSrc).toContain('if (revokedInTable === null && !Array.isArray(rows))');
+      expect(apiSrc).toContain('if (getCloudflareConfig().d1DatabaseId) {\n      // Fail-closed: if D1 throws during revocation lookup, deny access safely\n      return true;');
+      expect(cfSrc).toContain('UPDATE pending_security_actions SET failed_attempts = failed_attempts + 1 WHERE action_key = ? RETURNING action_key;');
     });
   });
 }

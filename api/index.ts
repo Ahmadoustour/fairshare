@@ -48,18 +48,52 @@ import {
   saveD1NotificationsBucket,
   deleteD1NotificationsBucket,
   loadD1NotificationsBuckets,
+  deleteExpiredUnverifiedD1UserAccounts,
   upsertD1FriendshipsFromRequests,
   deleteD1FriendshipByPair,
   deleteD1FriendshipsByRequestIds,
   deleteD1FriendshipsByUserKeys,
+  queryD1FriendshipsPage,
   saveD1IdempotencyEntry,
+  getD1IdempotencyEntry,
   pruneD1ExpiredIdempotencyEntries,
+  syncD1ProcessedIdempotencyOps,
+  buildD1UserRawDataPayload,
+  hydrateD1UserFromChildren,
   syncD1UserSessions,
   deleteD1UserSessions,
   syncD1UserBackupCodes,
   deleteD1UserBackupCodes,
+  syncD1UserDevices,
+  deleteD1UserDevices,
+  syncD1UserSecurityEvents,
+  deleteD1UserSecurityEvents,
+  syncD1UserPasswordHistory,
+  deleteD1UserPasswordHistory,
+  syncD1UserPreviousEmails,
+  deleteD1UserPreviousEmails,
   markD1UsersRevoked,
   isD1UserRevoked,
+  saveD1PendingRegistration,
+  loadD1PendingRegistration,
+  saveD1PendingSecurityAction,
+  getD1PendingSecurityAction,
+  incrementD1PendingSecurityActionFailure,
+  deleteD1PendingSecurityAction,
+  saveD1OneTimeToken,
+  consumeD1OneTimeTokenAtomic,
+  recordD1RateLimitEvent,
+  countD1RateLimitEvents,
+  pruneD1ExpiredRateLimitEvents,
+  saveD1BotChallenge,
+  getD1BotChallenge,
+  consumeD1BotChallenge,
+  saveD1Handshake,
+  getD1Handshake,
+  saveD1BatchJob,
+  saveD1BatchJobItems,
+  loadD1BatchJobWithItems,
+  deleteD1BatchJob,
 } from './cloudflare.js';
 import {
   BloomFilter,
@@ -1365,7 +1399,8 @@ function parseOptionalPaginationLimit(raw: unknown): number | null {
 async function saveUserNotificationsBucket(
   uKey: string,
   items: ServerStoredNotification[],
-  deletedIds: Record<string, number>
+  deletedIds: Record<string, number>,
+  options?: { requireCloud?: boolean }
 ): Promise<void> {
   if (!uKey) return;
   const safeDeletedIds = pruneDeletedNotificationIds(deletedIds);
@@ -1403,6 +1438,12 @@ async function saveUserNotificationsBucket(
   }
   if (d1Ok) {
     persistedNotificationHashes.set(uKey, digest);
+  } else if (options?.requireCloud) {
+    const err: any = new Error('Failed to persist notifications to Cloudflare D1');
+    err.statusCode = 503;
+    err.retryable = true;
+    err.safeClientMessage = 'تعذر حفظ الإشعارات في قاعدة البيانات السحابية حالياً، يرجى المحاولة مرة أخرى';
+    throw err;
   }
 }
 
@@ -1717,7 +1758,11 @@ async function getUserNotificationsBucket(uKeys: string[]): Promise<ServerNotifi
   return store;
 }
 
-async function saveNotificationsStore(store: ServerNotificationsStore, targetKeys?: string[]): Promise<void> {
+async function saveNotificationsStore(
+  store: ServerNotificationsStore,
+  targetKeys?: string[],
+  options?: { requireCloud?: boolean }
+): Promise<void> {
   memoryNotificationsStore = store;
   const allKeys = new Set<string>([
     ...Object.keys(store.itemsByUser || {}),
@@ -1737,7 +1782,7 @@ async function saveNotificationsStore(store: ServerNotificationsStore, targetKey
     }
     const digest = JSON.stringify({ items, deletedIds });
     if (persistedNotificationHashes.get(uKey) !== digest) {
-      ops.push(saveUserNotificationsBucket(uKey, items, deletedIds));
+      ops.push(saveUserNotificationsBucket(uKey, items, deletedIds, options));
     }
   }
 
@@ -3837,7 +3882,9 @@ async function getUserServerNotificationsAsync(username?: string, userId?: strin
   } catch {}
   try {
     await getUserNotificationsBucket(keys);
-  } catch {}
+  } catch (err: any) {
+    if (err?.statusCode === 503) throw err;
+  }
   return getUserServerNotifications(username, userId);
 }
 
@@ -4393,24 +4440,17 @@ async function getStoredPendingRegistrationByEmail(email: string): Promise<Pendi
     if (cfg.d1DatabaseId) {
       await ensureD1Table();
       const candidates = Array.from(new Set([clean, canon].filter(Boolean)));
-      const ph = candidates.map(() => '?').join(', ');
-      const rows = await queryCloudflareD1(
-        `SELECT email, otp_code, user_data, expires_at, failed_attempts, created_at FROM pending_registrations WHERE LOWER(email) IN (${ph}) LIMIT 1;`,
-        candidates
-      ).catch(() => null);
-      if (Array.isArray(rows) && rows[0]) {
-        const r = rows[0];
-        try {
-          const rec: PendingRegistration = {
-            userData: JSON.parse(r.user_data),
-            otp: String(r.otp_code || ''),
-            expiresAt: Number(r.expires_at || 0),
-            lastSentAt: Number(r.created_at || Date.now()),
-            failedAttempts: Number(r.failed_attempts || 0),
-          };
-          writeSplitJsonFile(PENDING_REG_SPLIT_DIR, String(r.email || clean).toLowerCase(), rec);
-          return rec;
-        } catch {}
+      const d1Preg = await loadD1PendingRegistration(candidates);
+      if (d1Preg) {
+        const rec: PendingRegistration = {
+          userData: d1Preg.userData,
+          otp: d1Preg.otp,
+          expiresAt: d1Preg.expiresAt,
+          lastSentAt: d1Preg.lastSentAt,
+          failedAttempts: d1Preg.failedAttempts,
+        };
+        writeSplitJsonFile(PENDING_REG_SPLIT_DIR, d1Preg.email.toLowerCase(), rec);
+        return rec;
       }
     }
     if (cfg.kvNamespaceId) {
@@ -4438,17 +4478,7 @@ async function saveStoredPendingRegistration(email: string, data: PendingRegistr
       const cfg = getCloudflareConfig();
       if (cfg.d1DatabaseId) {
         await ensureD1Table();
-        await queryCloudflareD1(
-          'INSERT OR REPLACE INTO pending_registrations (email, otp_code, user_data, expires_at, failed_attempts, created_at) VALUES (?, ?, ?, ?, ?, ?);',
-          [
-            clean,
-            String(data.otp || ''),
-            JSON.stringify(data.userData || {}),
-            Number(data.expiresAt || 0),
-            Number(data.failedAttempts || 0),
-            Number(data.lastSentAt || Date.now()),
-          ]
-        ).catch(() => {});
+        await saveD1PendingRegistration(clean, data).catch(() => false);
       }
       if (cfg.kvNamespaceId) {
         await putCloudflareKV(`fairshare_preg:${encodeURIComponent(clean)}`, data).catch(() => {});
@@ -4994,6 +5024,10 @@ async function isUserIdRevokedInCloud(userId: string): Promise<boolean> {
         void markD1UsersRevoked([cleanId]).catch(() => {});
         return true;
       }
+      if (revokedInTable === null && !Array.isArray(rows)) {
+        // Fail-closed: if D1 cannot confirm non-revocation, deny access safely
+        return true;
+      }
     }
     if (cfg.kvNamespaceId) {
       const kvVal = await getCloudflareKV<{ revokedAt?: number }>(kvKey);
@@ -5001,10 +5035,18 @@ async function isUserIdRevokedInCloud(userId: string): Promise<boolean> {
         revokedDeletedUserIds.add(cleanId);
         bloomFilters.revokedUsers.add(cleanId);
         saveRevokedDeletions();
+        if (cfg.d1DatabaseId) {
+          void markD1UsersRevoked([cleanId]).catch(() => {});
+        }
         return true;
       }
     }
-  } catch {}
+  } catch {
+    if (getCloudflareConfig().d1DatabaseId) {
+      // Fail-closed: if D1 throws during revocation lookup, deny access safely
+      return true;
+    }
+  }
   return false;
 }
 
@@ -5867,7 +5909,20 @@ async function checkTxCancelRateLimit(
   const now = Date.now();
   const windowStart = now - GLOBAL_RATE_LIMIT_WINDOW_MS;
   const kvKey = `fairshare_rl:${encodeURIComponent(clientId)}`;
+  const d1RlEnabled = isCloudflareConfigured() && Boolean(getCloudflareConfig().d1DatabaseId);
   let entry = txCancelRateLimitStore.get(clientId);
+  if (!entry && d1RlEnabled) {
+    await ensureD1Table();
+    const d1Cnt = await countD1RateLimitEvents('txc', clientId, windowStart).catch(() => null);
+    if (d1Cnt === null) {
+      res.status(503).json({ success: false, retryable: true, error: 'تعذر التحقق من حد الطلبات حالياً، يرجى المحاولة مجدداً' });
+      return false;
+    }
+    if (d1Cnt > 0) {
+      entry = { timestamps: Array.from({ length: d1Cnt }, () => now) };
+      txCancelRateLimitStore.set(clientId, entry);
+    }
+  }
   if (!entry && isSecurityKvEnabled()) {
     const kvEntry = await getCloudflareKV<RateLimitEntry>(kvKey).catch(() => null);
     if (kvEntry && Array.isArray(kvEntry.timestamps)) {
@@ -5908,15 +5963,21 @@ async function checkTxCancelRateLimit(
   entry.timestamps.push(now);
   const slot = { entry, timestamp: now, kvKey, refunded: false };
   (req as any)._txWriteRateLimitSlot = slot;
-  if (isSecurityKvEnabled()) {
+  const persistRl = () => {
+    if (d1RlEnabled) {
+      void recordD1RateLimitEvent('txc', clientId, GLOBAL_RATE_LIMIT_WINDOW_MS, now).catch(() => {});
+    }
+    if (isSecurityKvEnabled()) {
+      void putCloudflareKV(kvKey, { timestamps: entry!.timestamps }).catch(() => {});
+    }
+  };
+  if (d1RlEnabled || isSecurityKvEnabled()) {
     if (options?.deferKvPersist && typeof res.once === 'function') {
       res.once('finish', () => {
-        if (!slot.refunded && isSecurityKvEnabled()) {
-          void putCloudflareKV(kvKey, { timestamps: entry!.timestamps }).catch(() => {});
-        }
+        if (!slot.refunded) persistRl();
       });
     } else {
-      void putCloudflareKV(kvKey, { timestamps: entry.timestamps }).catch(() => {});
+      persistRl();
     }
   }
   return true;
@@ -6081,8 +6142,22 @@ async function saveStepUpToken(
   stepUpTokens.set(token, entry);
   const quotaKey = parseStepUpQuotaKey(token, false);
   writeSplitJsonFile(QUOTAS_SPLIT_DIR, quotaKey, entry);
-  if (isCloudflareConfigured() && getCloudflareConfig().kvNamespaceId) {
-    await putCloudflareKV(`fairshare_q:${encodeURIComponent(quotaKey)}`, entry).catch(() => {});
+  if (isCloudflareConfigured()) {
+    const cfg = getCloudflareConfig();
+    if (cfg.d1DatabaseId) {
+      await ensureD1Table();
+      await saveD1OneTimeToken({
+        tokenKey: quotaKey,
+        tokenType: 'STEP_UP',
+        userId: entry.userId,
+        action: entry.action,
+        payload: entry,
+        expiresAt: entry.expiresAt,
+      }).catch(() => false);
+    }
+    if (cfg.kvNamespaceId) {
+      await putCloudflareKV(`fairshare_q:${encodeURIComponent(quotaKey)}`, entry).catch(() => {});
+    }
   }
 }
 
@@ -6154,6 +6229,37 @@ async function consumeStepUpTokenAtomic(
       }
 
       let entry = stepUpTokens.get(cleanToken) || readSingleSplitJsonFile<{ userId: string; action: string; expiresAt: number; isSubAccount?: boolean; actorUserId?: string }>(QUOTAS_SPLIT_DIR, tokenQuotaKey);
+      if (isCloudflareConfigured() && getCloudflareConfig().d1DatabaseId) {
+        await ensureD1Table();
+        const d1Tok = await consumeD1OneTimeTokenAtomic(tokenQuotaKey);
+        if (d1Tok.ok) {
+          if (!entry && d1Tok.payload) entry = d1Tok.payload;
+        } else {
+          const reason = (d1Tok as { ok: false; reason: string }).reason;
+          if (reason === 'D1_ERROR') {
+            return {
+              ok: false,
+              status: 503,
+              code: 'TOKEN_STORE_UNAVAILABLE',
+              error: 'تعذر التحقق من رمز الأمان حالياً، يرجى المحاولة مجدداً',
+            };
+          } else if (reason === 'CONSUMED') {
+            return {
+              ok: false,
+              status: 401,
+              code: 'TOKEN_CONSUMED',
+              error: 'تم استخدام رمز التحقق مسبقاً',
+            };
+          } else if (reason === 'EXPIRED') {
+            return {
+              ok: false,
+              status: 401,
+              code: 'TOKEN_EXPIRED',
+              error: 'انتهت صلاحية رمز التحقق، يرجى إعادة المحاولة',
+            };
+          }
+        }
+      }
       if (!entry && isCloudflareConfigured() && getCloudflareConfig().kvNamespaceId) {
         entry = await getCloudflareKV(`fairshare_q:${encodeURIComponent(tokenQuotaKey)}`).catch(() => null);
       }
@@ -6977,7 +7083,7 @@ async function getUserRecord(identifier: string, options?: { forceCloud?: boolea
         if (rows[0]?.raw_data) {
           const parsed = JSON.parse(rows[0].raw_data) as ServerUser;
           if (parsed && parsed.id) {
-            remoteUser = parsed;
+            remoteUser = await hydrateD1UserFromChildren(parsed);
           }
         }
       }
@@ -7035,6 +7141,7 @@ async function getUserRecord(identifier: string, options?: { forceCloud?: boolea
       return undefined;
     }
   } catch (err) {
+    if ((err as any)?.statusCode === 503) throw err;
     console.warn('[Cloudflare Storage] Error querying single user:', err);
   }
   return localMatch;
@@ -7092,11 +7199,14 @@ async function getUsersByKeys(keys: string[]): Promise<ServerUser[]> {
                   await deleteUserRecord(parsed);
                   continue;
                 }
+                await hydrateD1UserFromChildren(parsed);
                 remoteFoundIds.add(pid);
                 mergeUserIntoMemoryCache(parsed);
                 results.set(pid, parsed);
               }
-            } catch {}
+            } catch (rowErr) {
+              if ((rowErr as any)?.statusCode === 503) throw rowErr;
+            }
           }
         }
       }
@@ -7145,6 +7255,7 @@ async function getUsersByKeys(keys: string[]): Promise<ServerUser[]> {
         }
       }
     } catch (err) {
+      if ((err as any)?.statusCode === 503) throw err;
       console.warn('[Cloudflare Storage] Error querying users by keys:', err);
     }
   }
@@ -7215,6 +7326,50 @@ async function saveUserRecord(user: ServerUser, options?: { strict?: boolean; pr
 
     if (cfg.d1DatabaseId) {
       await ensureD1Table();
+      const useUserDiff = d1MigratedUserIds.has(cleanId);
+      const [sessRes, bcRes, devRes, evRes, pwRes, peRes] = await Promise.all([
+        syncD1UserSessions(
+          cleanId,
+          Array.isArray(persistedUser.activeSessions) ? persistedUser.activeSessions : [],
+          useUserDiff && Array.isArray(prevUser?.activeSessions) && prevUser!.activeSessions !== persistedUser.activeSessions
+            ? prevUser!.activeSessions
+            : null
+        ).catch(() => ({ ok: false })),
+        syncD1UserBackupCodes(
+          cleanId,
+          Array.isArray(persistedUser.twoFactorBackupCodes) ? persistedUser.twoFactorBackupCodes : [],
+          useUserDiff && Array.isArray(prevUser?.twoFactorBackupCodes) && prevUser!.twoFactorBackupCodes !== persistedUser.twoFactorBackupCodes
+            ? prevUser!.twoFactorBackupCodes
+            : null
+        ).catch(() => ({ ok: false })),
+        syncD1UserDevices(
+          cleanId,
+          persistedUser.knownDevices,
+          persistedUser.deviceTrustRecords,
+          useUserDiff && Array.isArray(prevUser?.knownDevices) ? prevUser!.knownDevices : null,
+          useUserDiff && prevUser?.deviceTrustRecords ? prevUser.deviceTrustRecords : null
+        ).catch(() => ({ ok: false })),
+        syncD1UserSecurityEvents(
+          cleanId,
+          persistedUser.passwordChangeEvents,
+          useUserDiff && Array.isArray(prevUser?.passwordChangeEvents) ? prevUser!.passwordChangeEvents : null
+        ).catch(() => ({ ok: false })),
+        syncD1UserPasswordHistory(
+          cleanId,
+          persistedUser.passwordHistory,
+          useUserDiff && Array.isArray(prevUser?.passwordHistory) ? prevUser!.passwordHistory : null
+        ).catch(() => ({ ok: false })),
+        syncD1UserPreviousEmails(
+          cleanId,
+          persistedUser.previousEmails,
+          useUserDiff && Array.isArray(prevUser?.previousEmails) ? prevUser!.previousEmails : null
+        ).catch(() => ({ ok: false })),
+      ]);
+      const childrenSynced = sessRes.ok && bcRes.ok && devRes.ok && evRes.ok && pwRes.ok && peRes.ok;
+      const d1RawData = childrenSynced
+        ? JSON.stringify(buildD1UserRawDataPayload(persistedUser))
+        : JSON.stringify(persistedUser);
+
       const d1Sql = 'INSERT OR REPLACE INTO users (id, username, email, display_name, password_hash, email_verified, currency, phone, age, avatar_color, avatar_image, wallet_cash, wallet_currency, secondary_currency, parent_user_id, raw_data, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);';
       const d1Params = [
         persistedUser.id,
@@ -7232,7 +7387,7 @@ async function saveUserRecord(user: ServerUser, options?: { strict?: boolean; pr
         String(persistedUser.walletCurrency || persistedUser.preferredCurrency || 'USD'),
         String(persistedUser.secondaryCurrency || 'LBP'),
         (persistedUser as any).parentUserId ? String((persistedUser as any).parentUserId) : null,
-        JSON.stringify(persistedUser),
+        d1RawData,
         String(persistedUser.createdAt || new Date().toISOString()),
         persistedUser.recordUpdatedAt || Date.now(),
       ];
@@ -7246,24 +7401,12 @@ async function saveUserRecord(user: ServerUser, options?: { strict?: boolean; pr
         }
       }
       if (!d1Ok) {
+        d1MigratedUserIds.delete(cleanId);
         console.error(`[saveUserRecord] Remote D1 persistence failed for user "${cleanId}"`);
+      } else if (childrenSynced) {
+        d1MigratedUserIds.add(cleanId);
       } else {
-        const useUserDiff = d1MigratedUserIds.has(cleanId);
-        const [sessRes, bcRes] = await Promise.all([
-          syncD1UserSessions(
-            cleanId,
-            Array.isArray(persistedUser.activeSessions) ? persistedUser.activeSessions : [],
-            useUserDiff && Array.isArray(prevUser?.activeSessions) ? prevUser!.activeSessions : null
-          ).catch(() => ({ ok: false })),
-          syncD1UserBackupCodes(
-            cleanId,
-            Array.isArray(persistedUser.twoFactorBackupCodes) ? persistedUser.twoFactorBackupCodes : [],
-            useUserDiff && Array.isArray(prevUser?.twoFactorBackupCodes) ? prevUser!.twoFactorBackupCodes : null
-          ).catch(() => ({ ok: false })),
-        ]);
-        if (sessRes.ok && bcRes.ok) {
-          d1MigratedUserIds.add(cleanId);
-        }
+        d1MigratedUserIds.delete(cleanId);
       }
     }
 
@@ -7323,6 +7466,54 @@ async function saveUserRecord(user: ServerUser, options?: { strict?: boolean; pr
   }
 }
 
+async function saveUserSessionState(
+  user: ServerUser,
+  prevDeviceId?: string,
+  prevSessionsSnapshot?: any[] | null
+): Promise<void> {
+  if (!user || !user.id) return;
+  const cleanId = String(user.id).trim().toLowerCase();
+  const cfg = isCloudflareConfigured() ? getCloudflareConfig() : null;
+  const canChildOnly = Boolean(
+    cfg?.d1DatabaseId &&
+    d1MigratedUserIds.has(cleanId) &&
+    prevDeviceId !== undefined &&
+    prevDeviceId === user.currentDeviceId &&
+    !(revokedDeletedUserIds.has(cleanId) || purgedUserIds.has(cleanId))
+  );
+  if (!canChildOnly) {
+    await saveUserRecord(user);
+    return;
+  }
+  if (await isUserIdRevokedInCloud(cleanId)) {
+    purgeLocalUserCache([cleanId], user.username ? [user.username] : [], user.email ? [user.email] : []);
+    return;
+  }
+  const prevUser = findUserInMemory(cleanId, undefined, undefined);
+  const persistedUser = mergeUserIntoMemoryCache({
+    ...user,
+    recordUpdatedAt: Math.max(Date.now(), (prevUser?.recordUpdatedAt || 0) + 1),
+  });
+  await ensureD1Table();
+  const safePrevSessions = prevSessionsSnapshot !== undefined
+    ? prevSessionsSnapshot
+    : (Array.isArray(prevUser?.activeSessions) && prevUser!.activeSessions !== persistedUser.activeSessions
+        ? prevUser!.activeSessions
+        : null);
+  const sessRes = await syncD1UserSessions(
+    cleanId,
+    Array.isArray(persistedUser.activeSessions) ? persistedUser.activeSessions : [],
+    safePrevSessions
+  ).catch(() => ({ ok: false }));
+  if (!sessRes.ok) {
+    await saveUserRecord(user);
+    return;
+  }
+  if (cfg?.kvNamespaceId) {
+    await putCloudflareKV(`fairshare_user:${encodeURIComponent(cleanId)}`, persistedUser).catch(() => {});
+  }
+}
+
 async function deleteUserRecord(
   userOrId: ServerUser | string,
   extraHints?: { username?: string; email?: string }
@@ -7370,9 +7561,23 @@ async function deleteUserRecord(
 
     const ops: Promise<any>[] = [];
     if (cfg.d1DatabaseId) {
-      ops.push(queryCloudflareD1('DELETE FROM users WHERE LOWER(id) = ?;', [cleanId]).catch(() => {}));
-      ops.push(deleteD1UserSessions(cleanId).catch(() => {}));
-      ops.push(deleteD1UserBackupCodes(cleanId).catch(() => {}));
+      const runChildDelete = async (label: string, fn: () => Promise<boolean>) => {
+        for (let attempt = 0; attempt < 2; attempt++) {
+          try {
+            if (await fn()) return;
+          } catch {}
+        }
+        console.warn(`[deleteUserRecord] D1 child cleanup failed for ${label} (user "${cleanId}")`);
+      };
+      ops.push(queryCloudflareD1('DELETE FROM users WHERE LOWER(id) = ?;', [cleanId]).catch((err) => {
+        console.warn(`[deleteUserRecord] D1 users row delete failed for "${cleanId}":`, err);
+      }));
+      ops.push(runChildDelete('user_sessions', () => deleteD1UserSessions(cleanId)));
+      ops.push(runChildDelete('user_backup_codes', () => deleteD1UserBackupCodes(cleanId)));
+      ops.push(runChildDelete('user_devices', () => deleteD1UserDevices(cleanId)));
+      ops.push(runChildDelete('user_security_events', () => deleteD1UserSecurityEvents(cleanId)));
+      ops.push(runChildDelete('user_password_history', () => deleteD1UserPasswordHistory(cleanId)));
+      ops.push(runChildDelete('user_previous_emails', () => deleteD1UserPreviousEmails(cleanId)));
       d1MigratedUserIds.delete(cleanId);
     }
     if (cfg.kvNamespaceId) {
@@ -9288,6 +9493,26 @@ async function saveLedgerKeys(
         }
       }
 
+      const pendingProcessedOps: Array<{ key: string; status?: number; body: any; at?: string }> = [];
+      for (const [, entry] of entriesList) {
+        if (Array.isArray(entry?.processedIdempotencyOps) && entry.processedIdempotencyOps.length > 0) {
+          pendingProcessedOps.push(...entry.processedIdempotencyOps);
+        }
+      }
+      if (pendingProcessedOps.length > 0) {
+        const idempRes = await syncD1ProcessedIdempotencyOps(pendingProcessedOps, IDEMPOTENCY_CACHE_TTL_MS);
+        if (!idempRes.ok) {
+          console.error('[saveLedgerKeys] Normalized D1 idempotency_keys persistence failed');
+          await compensateRemoteWrites();
+          revertLocalState();
+          const persistErr: any = new Error('Remote D1 idempotency_keys persistence failed');
+          persistErr.statusCode = 503;
+          persistErr.retryable = true;
+          persistErr.safeClientMessage = 'تعذر حفظ حالة عدم التكرار في قاعدة البيانات، يرجى المحاولة مرة أخرى';
+          throw persistErr;
+        }
+      }
+
       const D1_BATCH_ROWS = 9;
       for (let i = 0; i < entriesList.length; i += D1_BATCH_ROWS) {
         const chunk = entriesList.slice(i, i + D1_BATCH_ROWS);
@@ -10435,7 +10660,7 @@ function getStoredPendingEmailVerifications(): Record<string, PendingEmailVerifi
   return result;
 }
 
-async function saveStoredPendingEmailVerification(key: string, data: PendingEmailVerification): Promise<void> {
+async function saveStoredPendingEmailVerification(key: string, data: PendingEmailVerification, opts?: { skipD1?: boolean }): Promise<void> {
   if (!key) return;
   const clean = key.toLowerCase();
   try {
@@ -10444,8 +10669,23 @@ async function saveStoredPendingEmailVerification(key: string, data: PendingEmai
       const aClean = normalizeFilterId(alias);
       if (aClean) bloomFilters.pendingEmailVerifications.add(aClean);
     }
-    if (isCloudflareConfigured() && getCloudflareConfig().kvNamespaceId) {
-      await putCloudflareKV(`fairshare_pverif:${encodeURIComponent(clean)}`, data).catch(() => {});
+    if (isCloudflareConfigured()) {
+      const cfg = getCloudflareConfig();
+      if (cfg.d1DatabaseId && !opts?.skipD1) {
+        await ensureD1Table();
+        await saveD1PendingSecurityAction({
+          actionKey: `verify:${clean}`,
+          actionType: 'verify',
+          userId: data.userId,
+          email: data.email,
+          payload: data,
+          expiresAt: data.expiresAt,
+          failedAttempts: data.failedAttempts || 0,
+        }).catch(() => {});
+      }
+      if (cfg.kvNamespaceId) {
+        await putCloudflareKV(`fairshare_pverif:${encodeURIComponent(clean)}`, data).catch(() => {});
+      }
     }
   } catch (err) {
     console.error('[Storage Error] Failed to write pending email verification:', err);
@@ -10457,8 +10697,15 @@ async function deleteStoredPendingEmailVerification(key: string): Promise<void> 
   const clean = key.toLowerCase();
   try {
     deleteSplitJsonFile(PENDING_VERIF_SPLIT_DIR, clean);
-    if (isCloudflareConfigured() && getCloudflareConfig().kvNamespaceId) {
-      await deleteCloudflareKV(`fairshare_pverif:${encodeURIComponent(clean)}`).catch(() => {});
+    if (isCloudflareConfigured()) {
+      const cfg = getCloudflareConfig();
+      if (cfg.d1DatabaseId) {
+        await ensureD1Table();
+        await deleteD1PendingSecurityAction(`verify:${clean}`).catch(() => {});
+      }
+      if (cfg.kvNamespaceId) {
+        await deleteCloudflareKV(`fairshare_pverif:${encodeURIComponent(clean)}`).catch(() => {});
+      }
     }
   } catch {}
 }
@@ -10492,7 +10739,7 @@ function getStoredPendingPasswordResets(): Record<string, PendingPasswordReset> 
   return result;
 }
 
-async function saveStoredPendingPasswordReset(key: string, data: PendingPasswordReset): Promise<void> {
+async function saveStoredPendingPasswordReset(key: string, data: PendingPasswordReset, opts?: { skipD1?: boolean }): Promise<void> {
   if (!key) return;
   const clean = key.toLowerCase();
   try {
@@ -10501,8 +10748,23 @@ async function saveStoredPendingPasswordReset(key: string, data: PendingPassword
       const aClean = normalizeFilterId(alias);
       if (aClean) bloomFilters.pendingPasswordResets.add(aClean);
     }
-    if (isCloudflareConfigured() && getCloudflareConfig().kvNamespaceId) {
-      await putCloudflareKV(`fairshare_preset:${encodeURIComponent(clean)}`, data).catch(() => {});
+    if (isCloudflareConfigured()) {
+      const cfg = getCloudflareConfig();
+      if (cfg.d1DatabaseId && !opts?.skipD1) {
+        await ensureD1Table();
+        await saveD1PendingSecurityAction({
+          actionKey: `reset:${clean}`,
+          actionType: 'reset',
+          userId: data.userId,
+          email: data.email,
+          payload: data,
+          expiresAt: data.expiresAt,
+          failedAttempts: data.failedAttempts || 0,
+        }).catch(() => {});
+      }
+      if (cfg.kvNamespaceId) {
+        await putCloudflareKV(`fairshare_preset:${encodeURIComponent(clean)}`, data).catch(() => {});
+      }
     }
   } catch (err) {
     console.error('[Storage Error] Failed to write pending password reset:', err);
@@ -10514,8 +10776,15 @@ async function deleteStoredPendingPasswordReset(key: string): Promise<void> {
   const clean = key.toLowerCase();
   try {
     deleteSplitJsonFile(PENDING_RESET_SPLIT_DIR, clean);
-    if (isCloudflareConfigured() && getCloudflareConfig().kvNamespaceId) {
-      await deleteCloudflareKV(`fairshare_preset:${encodeURIComponent(clean)}`).catch(() => {});
+    if (isCloudflareConfigured()) {
+      const cfg = getCloudflareConfig();
+      if (cfg.d1DatabaseId) {
+        await ensureD1Table();
+        await deleteD1PendingSecurityAction(`reset:${clean}`).catch(() => {});
+      }
+      if (cfg.kvNamespaceId) {
+        await deleteCloudflareKV(`fairshare_preset:${encodeURIComponent(clean)}`).catch(() => {});
+      }
     }
   } catch {}
 }
@@ -10552,19 +10821,44 @@ async function getStoredPendingEmailChangeByKeys(keys: string[]): Promise<Pendin
       }
     }
   }
-  if (isCloudflareConfigured() && getCloudflareConfig().kvNamespaceId) {
-    for (const rawKey of keys) {
-      const clean = String(rawKey || '').trim().toLowerCase();
-      if (!clean) continue;
-      if (bloomFilters.pendingEmailChanges.isHydrated() && !bloomFilters.pendingEmailChanges.has(clean)) continue;
-      const kvRec = await getCloudflareKV<PendingEmailChange>(`fairshare_pechg:${encodeURIComponent(clean)}`).catch(() => null);
-      if (kvRec && kvRec.otp) return kvRec;
+  if (isCloudflareConfigured()) {
+    const cfg = getCloudflareConfig();
+    const blockedEmailChgKeys = new Set<string>();
+    if (cfg.d1DatabaseId) {
+      await ensureD1Table();
+      for (const rawKey of keys) {
+        const clean = String(rawKey || '').trim().toLowerCase();
+        if (!clean) continue;
+        if (bloomFilters.pendingEmailChanges.isHydrated() && !bloomFilters.pendingEmailChanges.has(clean)) continue;
+        const d1Act = await getD1PendingSecurityAction(`email-change:${clean}`, { maxAttempts: 5 }).catch(() => null);
+        if (d1Act && d1Act.ok && d1Act.record.payload?.otp) {
+          return { ...(d1Act.record.payload as PendingEmailChange), failedAttempts: d1Act.record.failedAttempts };
+        }
+        if (d1Act && !d1Act.ok) {
+          const actReason = (d1Act as { ok: false; reason: string }).reason;
+          if (actReason === 'EXPIRED' || actReason === 'MAX_ATTEMPTS') {
+            blockedEmailChgKeys.add(clean);
+            if (cfg.kvNamespaceId) {
+              void deleteCloudflareKV(`fairshare_pechg:${encodeURIComponent(clean)}`).catch(() => {});
+            }
+          }
+        }
+      }
+    }
+    if (cfg.kvNamespaceId) {
+      for (const rawKey of keys) {
+        const clean = String(rawKey || '').trim().toLowerCase();
+        if (!clean || blockedEmailChgKeys.has(clean)) continue;
+        if (bloomFilters.pendingEmailChanges.isHydrated() && !bloomFilters.pendingEmailChanges.has(clean)) continue;
+        const kvRec = await getCloudflareKV<PendingEmailChange>(`fairshare_pechg:${encodeURIComponent(clean)}`).catch(() => null);
+        if (kvRec && kvRec.otp) return kvRec;
+      }
     }
   }
   return undefined;
 }
 
-async function saveStoredPendingEmailChange(key: string, data: PendingEmailChange): Promise<void> {
+async function saveStoredPendingEmailChange(key: string, data: PendingEmailChange, opts?: { skipD1?: boolean }): Promise<void> {
   if (!key) return;
   const clean = key.toLowerCase();
   try {
@@ -10581,8 +10875,23 @@ async function saveStoredPendingEmailChange(key: string, data: PendingEmailChang
       const aClean = normalizeFilterId(alias);
       if (aClean) bloomFilters.pendingEmailChanges.add(aClean);
     }
-    if (isCloudflareConfigured() && getCloudflareConfig().kvNamespaceId) {
-      await putCloudflareKV(`fairshare_pechg:${encodeURIComponent(clean)}`, data).catch(() => {});
+    if (isCloudflareConfigured()) {
+      const cfg = getCloudflareConfig();
+      if (cfg.d1DatabaseId && !opts?.skipD1) {
+        await ensureD1Table();
+        await saveD1PendingSecurityAction({
+          actionKey: `email-change:${clean}`,
+          actionType: 'email-change',
+          userId: data.userId,
+          email: data.newEmail || data.oldEmail,
+          payload: data,
+          expiresAt: data.expiresAt,
+          failedAttempts: data.failedAttempts || 0,
+        }).catch(() => {});
+      }
+      if (cfg.kvNamespaceId) {
+        await putCloudflareKV(`fairshare_pechg:${encodeURIComponent(clean)}`, data).catch(() => {});
+      }
     }
   } catch (err) {
     console.error('[Storage Error] Failed to write pending email change:', err);
@@ -10594,8 +10903,15 @@ async function deleteStoredPendingEmailChange(key: string): Promise<void> {
   const clean = key.toLowerCase();
   try {
     deleteSplitJsonFile(PENDING_EMAIL_CHANGE_SPLIT_DIR, clean);
-    if (isCloudflareConfigured() && getCloudflareConfig().kvNamespaceId) {
-      await deleteCloudflareKV(`fairshare_pechg:${encodeURIComponent(clean)}`).catch(() => {});
+    if (isCloudflareConfigured()) {
+      const cfg = getCloudflareConfig();
+      if (cfg.d1DatabaseId) {
+        await ensureD1Table();
+        await deleteD1PendingSecurityAction(`email-change:${clean}`).catch(() => {});
+      }
+      if (cfg.kvNamespaceId) {
+        await deleteCloudflareKV(`fairshare_pechg:${encodeURIComponent(clean)}`).catch(() => {});
+      }
     }
   } catch {}
 }
@@ -10618,9 +10934,33 @@ async function getStoredPendingDeletionByKeys(keys: string[]): Promise<PendingAc
     if (direct) return direct;
   }
   if (isCloudflareConfigured()) {
+    const cfg = getCloudflareConfig();
+    const blockedDelKeys = new Set<string>();
+    if (cfg.d1DatabaseId) {
+      await ensureD1Table();
+      for (const rawKey of keys) {
+        const clean = String(rawKey || '').trim().toLowerCase();
+        if (!clean) continue;
+        if (bloomFilters.pendingAccountDeletions.isHydrated() && !bloomFilters.pendingAccountDeletions.has(clean)) continue;
+        const d1Act = await getD1PendingSecurityAction(`delete:${clean}`, { maxAttempts: 5 }).catch(() => null);
+        if (d1Act && d1Act.ok && d1Act.record.payload?.otp) {
+          return { ...(d1Act.record.payload as PendingAccountDeletion), failedAttempts: d1Act.record.failedAttempts };
+        }
+        if (d1Act && !d1Act.ok) {
+          const actReason = (d1Act as { ok: false; reason: string }).reason;
+          if (actReason === 'EXPIRED' || actReason === 'MAX_ATTEMPTS') {
+            blockedDelKeys.add(clean);
+            if (cfg.kvNamespaceId) {
+              void deleteCloudflareKV(`fairshare_pdel:${encodeURIComponent(clean)}`).catch(() => {});
+            }
+            void deleteOtpFromCloudflareCloud(`pdel:${clean}`).catch(() => {});
+          }
+        }
+      }
+    }
     for (const rawKey of keys) {
       const clean = String(rawKey || '').trim().toLowerCase();
-      if (!clean) continue;
+      if (!clean || blockedDelKeys.has(clean)) continue;
       if (bloomFilters.pendingAccountDeletions.isHydrated() && !bloomFilters.pendingAccountDeletions.has(clean)) continue;
       const kvRec = await getCloudflareKV<PendingAccountDeletion>(`fairshare_pdel:${encodeURIComponent(clean)}`).catch(() => null);
       if (kvRec && kvRec.otp) return kvRec;
@@ -10640,7 +10980,7 @@ async function getStoredPendingDeletionByKeys(keys: string[]): Promise<PendingAc
   return undefined;
 }
 
-async function saveStoredPendingDeletion(key: string, data: PendingAccountDeletion): Promise<void> {
+async function saveStoredPendingDeletion(key: string, data: PendingAccountDeletion, opts?: { skipD1?: boolean }): Promise<void> {
   if (!key) return;
   const clean = key.toLowerCase();
   try {
@@ -10656,6 +10996,19 @@ async function saveStoredPendingDeletion(key: string, data: PendingAccountDeleti
       if (aClean) bloomFilters.pendingAccountDeletions.add(aClean);
     }
     if (isCloudflareConfigured()) {
+      const cfg = getCloudflareConfig();
+      if (cfg.d1DatabaseId && !opts?.skipD1) {
+        await ensureD1Table();
+        await saveD1PendingSecurityAction({
+          actionKey: `delete:${clean}`,
+          actionType: 'delete',
+          userId: data.userId,
+          email: data.email,
+          payload: data,
+          expiresAt: data.expiresAt,
+          failedAttempts: data.failedAttempts || 0,
+        }).catch(() => {});
+      }
       await putCloudflareKV(`fairshare_pdel:${encodeURIComponent(clean)}`, data).catch(() => {});
       await saveOtpToCloudflareCloud(`pdel:${clean}`, {
         otp: data.otp,
@@ -10677,6 +11030,11 @@ async function deleteStoredPendingDeletion(key: string): Promise<void> {
   try {
     deleteSplitJsonFile(PENDING_DELETION_SPLIT_DIR, clean);
     if (isCloudflareConfigured()) {
+      const cfg = getCloudflareConfig();
+      if (cfg.d1DatabaseId) {
+        await ensureD1Table();
+        await deleteD1PendingSecurityAction(`delete:${clean}`).catch(() => {});
+      }
       await deleteCloudflareKV(`fairshare_pdel:${encodeURIComponent(clean)}`).catch(() => {});
       await deleteOtpFromCloudflareCloud(`pdel:${clean}`);
     }
@@ -10837,6 +11195,11 @@ function isSecurityKvEnabled(): boolean {
   return Boolean(getCloudflareConfig().kvNamespaceId);
 }
 
+function parseBotRateQuotaType(kvKey: string): string {
+  const m = String(kvKey || '').match(/^fairshare_bot_rate:([^:]+):/);
+  return m ? `bot_${m[1].toLowerCase()}` : 'bot_rate';
+}
+
 async function getKvWindowTimestamps(
   store: Map<string, number[]>,
   mapKey: string,
@@ -10845,6 +11208,22 @@ async function getKvWindowTimestamps(
   now: number
 ): Promise<number[]> {
   let arr = store.get(mapKey);
+  if (!arr && isCloudflareConfigured() && getCloudflareConfig().d1DatabaseId) {
+    await ensureD1Table();
+    const quotaType = parseBotRateQuotaType(kvKey);
+    const d1Cnt = await countD1RateLimitEvents(quotaType, mapKey, now - windowMs).catch(() => null);
+    if (d1Cnt === null) {
+      const rlErr: any = new Error('D1 rate-limit lookup failed');
+      rlErr.statusCode = 503;
+      rlErr.retryable = true;
+      rlErr.safeClientMessage = 'تعذر التحقق من حد الطلبات حالياً، يرجى المحاولة مجدداً';
+      throw rlErr;
+    }
+    if (d1Cnt > 0) {
+      arr = Array.from({ length: d1Cnt }, () => now);
+      store.set(mapKey, arr);
+    }
+  }
   if (!arr && isSecurityKvEnabled()) {
     const kvArr = await getCloudflareKV<number[]>(kvKey).catch(() => null);
     if (Array.isArray(kvArr)) {
@@ -10874,6 +11253,11 @@ function setKvWindowTimestamps(
     return;
   }
   store.set(mapKey, timestamps);
+  if (isCloudflareConfigured() && getCloudflareConfig().d1DatabaseId) {
+    const quotaType = parseBotRateQuotaType(kvKey);
+    const latest = timestamps[timestamps.length - 1] || Date.now();
+    void recordD1RateLimitEvent(quotaType, mapKey, 15 * 60 * 1000, latest).catch(() => {});
+  }
   if (isSecurityKvEnabled()) {
     void putCloudflareKV(kvKey, timestamps).catch(() => {});
   }
@@ -11109,6 +11493,11 @@ async function purgeExpiredUnverifiedAccounts(): Promise<void> {
     }
     if (Object.keys(dirtyAccountsLedgers).length > 0) {
       await saveLedgerKeys(dirtyAccountsLedgers);
+    }
+    // 3. Direct D1 SQL purge for expired unverified sub-accounts (covers cold-start serverless instances)
+    if (isCloudflareConfigured() && getCloudflareConfig().d1DatabaseId) {
+      await ensureD1Table();
+      await deleteExpiredUnverifiedD1UserAccounts(now - UNVERIFIED_ACCOUNT_PURGE_MS);
     }
   } catch (err) {
     console.warn('[purgeExpiredUnverifiedAccounts error]', err);
@@ -11895,6 +12284,43 @@ function setIdempotencyCacheEntry(key: string, status: number, body: any): void 
   }
 }
 
+async function resolveIdempotencyReplayAsync(
+  key: string,
+  ledgers?: Record<string, ServerLedgerEntry>
+): Promise<{ status: number; body: any } | null> {
+  if (!key) return null;
+  const now = Date.now();
+  const memHit = idempotencyCache.get(key);
+  if (memHit) {
+    if (now - memHit.createdAt < IDEMPOTENCY_CACHE_TTL_MS) {
+      return { status: memHit.status, body: memHit.body };
+    }
+    idempotencyCache.delete(key);
+  }
+  if (ledgers) {
+    const legacyHit = findPersistedLedgerIdempotencyOp(ledgers, key);
+    if (legacyHit) {
+      const legacyTs = legacyHit.at ? Date.parse(legacyHit.at) : NaN;
+      const isLegacyExpired = Number.isFinite(legacyTs) && legacyTs > 0 && now - legacyTs >= IDEMPOTENCY_CACHE_TTL_MS;
+      if (!isLegacyExpired) {
+        idempotencyCache.set(key, { status: legacyHit.status, body: legacyHit.body, createdAt: Number.isFinite(legacyTs) && legacyTs > 0 ? legacyTs : now });
+        return { status: legacyHit.status, body: legacyHit.body };
+      }
+    }
+  }
+  if (isCloudflareConfigured() && getCloudflareConfig().d1DatabaseId) {
+    try {
+      await ensureD1Table();
+      const d1Hit = await getD1IdempotencyEntry(key);
+      if (d1Hit) {
+        idempotencyCache.set(key, { status: d1Hit.status, body: d1Hit.body, createdAt: now });
+        return { status: d1Hit.status, body: d1Hit.body };
+      }
+    } catch {}
+  }
+  return null;
+}
+
 const cachePruneInterval = setInterval(pruneIdempotencyAndStepUpCaches, 10 * 60 * 1000);
 if (typeof (cachePruneInterval as any)?.unref === 'function') {
   (cachePruneInterval as any).unref();
@@ -11916,7 +12342,16 @@ interface BatchSyncMetaRecord {
 
 async function getStoredBatchMeta(scopedBatchKey: string): Promise<BatchSyncMetaRecord | null> {
   if (!isCloudflareConfigured() || !scopedBatchKey) return null;
-  const meta = await getCloudflareKV<BatchSyncMetaRecord>(`fairshare_batch_meta:${encodeURIComponent(scopedBatchKey)}`).catch(() => null);
+  const cfg = getCloudflareConfig();
+  let meta: BatchSyncMetaRecord | null = null;
+  if (cfg.d1DatabaseId) {
+    await ensureD1Table();
+    const d1Job = await loadD1BatchJobWithItems(scopedBatchKey).catch(() => null);
+    if (d1Job?.meta) meta = d1Job.meta as BatchSyncMetaRecord;
+  }
+  if (!meta && cfg.kvNamespaceId) {
+    meta = await getCloudflareKV<BatchSyncMetaRecord>(`fairshare_batch_meta:${encodeURIComponent(scopedBatchKey)}`).catch(() => null);
+  }
   if (!meta || !meta.receivedAt || Date.now() - meta.receivedAt > BATCH_SYNC_TTL_MS) {
     if (meta) await deleteStoredBatchSync(scopedBatchKey, Number(meta.totalChunks || 0)).catch(() => {});
     return null;
@@ -11948,6 +12383,12 @@ async function saveStoredBatchUserIndex(
 
 async function deleteStoredBatchSync(scopedBatchKey: string, totalChunksHint = 0): Promise<void> {
   if (!isCloudflareConfigured() || !scopedBatchKey) return;
+  const cfg = getCloudflareConfig();
+  if (cfg.d1DatabaseId) {
+    await ensureD1Table();
+    await deleteD1BatchJob(scopedBatchKey).catch(() => false);
+  }
+  if (!cfg.kvNamespaceId) return;
   const meta = await getCloudflareKV<BatchSyncMetaRecord>(`fairshare_batch_meta:${encodeURIComponent(scopedBatchKey)}`).catch(() => null);
   const indices = Array.isArray(meta?.receivedChunkIndices)
     ? meta!.receivedChunkIndices
@@ -12502,7 +12943,20 @@ async function checkTxWriteRateLimit(
   const now = Date.now();
   const windowStart = now - GLOBAL_RATE_LIMIT_WINDOW_MS;
   const kvKey = `fairshare_rl:${encodeURIComponent(clientId)}`;
+  const d1RlEnabled = isCloudflareConfigured() && Boolean(getCloudflareConfig().d1DatabaseId);
   let entry = txWriteRateLimitStore.get(clientId);
+  if (!entry && d1RlEnabled) {
+    await ensureD1Table();
+    const d1Cnt = await countD1RateLimitEvents('txw', clientId, windowStart).catch(() => null);
+    if (d1Cnt === null) {
+      res.status(503).json({ success: false, retryable: true, error: 'تعذر التحقق من حد الطلبات حالياً، يرجى المحاولة مجدداً' });
+      return false;
+    }
+    if (d1Cnt > 0) {
+      entry = { timestamps: Array.from({ length: d1Cnt }, () => now) };
+      txWriteRateLimitStore.set(clientId, entry);
+    }
+  }
   if (!entry && isSecurityKvEnabled()) {
     const kvEntry = await getCloudflareKV<RateLimitEntry>(kvKey).catch(() => null);
     if (kvEntry && Array.isArray(kvEntry.timestamps)) {
@@ -12543,15 +12997,21 @@ async function checkTxWriteRateLimit(
   entry.timestamps.push(now);
   const slot = { entry, timestamp: now, kvKey, refunded: false };
   (req as any)._txWriteRateLimitSlot = slot;
-  if (isSecurityKvEnabled()) {
+  const persistTxwRl = () => {
+    if (d1RlEnabled) {
+      void recordD1RateLimitEvent('txw', clientId, GLOBAL_RATE_LIMIT_WINDOW_MS, now).catch(() => {});
+    }
+    if (isSecurityKvEnabled()) {
+      void putCloudflareKV(kvKey, { timestamps: entry!.timestamps }).catch(() => {});
+    }
+  };
+  if (d1RlEnabled || isSecurityKvEnabled()) {
     if (options?.deferKvPersist && typeof res.once === 'function') {
       res.once('finish', () => {
-        if (!slot.refunded && isSecurityKvEnabled()) {
-          void putCloudflareKV(kvKey, { timestamps: entry!.timestamps }).catch(() => {});
-        }
+        if (!slot.refunded) persistTxwRl();
       });
     } else {
-      void putCloudflareKV(kvKey, { timestamps: entry.timestamps }).catch(() => {});
+      persistTxwRl();
     }
   }
   return true;
@@ -12634,7 +13094,19 @@ app.use(async (req, res, next) => {
     const now = Date.now();
     const windowStart = now - GLOBAL_RATE_LIMIT_WINDOW_MS;
     const globalKvKey = `fairshare_rl:g:${encodeURIComponent(clientId)}`;
+    const d1GlobalRlEnabled = isCloudflareConfigured() && Boolean(getCloudflareConfig().d1DatabaseId);
     let entry = globalRateLimitStore.get(clientId);
+    if (!entry && d1GlobalRlEnabled) {
+      await ensureD1Table();
+      const d1Cnt = await countD1RateLimitEvents('global', clientId, windowStart).catch(() => null);
+      if (d1Cnt === null) {
+        return res.status(503).json({ success: false, retryable: true, error: 'تعذر التحقق من حد الطلبات حالياً، يرجى المحاولة مجدداً' });
+      }
+      if (d1Cnt > 0) {
+        entry = { timestamps: Array.from({ length: d1Cnt }, () => now) };
+        globalRateLimitStore.set(clientId, entry);
+      }
+    }
     if (!entry && isSecurityKvEnabled()) {
       const kvEntry = await getCloudflareKV<RateLimitEntry>(globalKvKey).catch(() => null);
       if (kvEntry && Array.isArray(kvEntry.timestamps)) {
@@ -12682,6 +13154,12 @@ app.use(async (req, res, next) => {
     }
 
     entry.timestamps.push(now);
+    if (d1GlobalRlEnabled && (req.method !== 'GET' || entry.timestamps.length % 10 === 1)) {
+      void recordD1RateLimitEvent('global', clientId, GLOBAL_RATE_LIMIT_WINDOW_MS, now).catch(() => {});
+      if (entry.timestamps.length % 200 === 1) {
+        void pruneD1ExpiredRateLimitEvents(now).catch(() => {});
+      }
+    }
     if (isSecurityKvEnabled() && (req.method !== 'GET' || entry.timestamps.length % 10 === 1)) {
       void putCloudflareKV(globalKvKey, { timestamps: entry.timestamps }).catch(() => {});
     }
@@ -13335,6 +13813,10 @@ app.get(['/api/test/bot-challenge-answer', '/test/bot-challenge-answer'], async 
   const now = Date.now();
   pruneBotChallengeStores(now);
   let rec = botChallenges.get(challengeId);
+  if (!rec && isCloudflareConfigured() && getCloudflareConfig().d1DatabaseId) {
+    await ensureD1Table();
+    rec = (await getD1BotChallenge(challengeId, now).catch(() => null)) || undefined;
+  }
   if (!rec && isSecurityKvEnabled()) {
     rec = (await getCloudflareKV<BotChallengeRecord>(`fairshare_bot_ch:${encodeURIComponent(challengeId)}`).catch(() => null)) || undefined;
   }
@@ -15196,6 +15678,10 @@ const handleAuthHandshake = async (req: express.Request, res: express.Response) 
       userAgent: reqUaLow,
     };
     registrationHandshakeTokens.set(token, hsRecord);
+    if (isCloudflareConfigured() && getCloudflareConfig().d1DatabaseId) {
+      await ensureD1Table();
+      await saveD1Handshake(token, hsRecord, expiresAt).catch(() => false);
+    }
     if (isSecurityKvEnabled()) {
       await putCloudflareKV(`fairshare_hs:${encodeURIComponent(token)}`, hsRecord).catch(() => {});
     }
@@ -15206,6 +15692,13 @@ const handleAuthHandshake = async (req: express.Request, res: express.Response) 
       expiresAt,
     });
   } catch (err: any) {
+    if (err?.statusCode === 503) {
+      return res.status(503).json({
+        success: false,
+        retryable: true,
+        error: err.safeClientMessage || 'تعذر التحقق من حد الطلبات حالياً، يرجى المحاولة مجدداً',
+      });
+    }
     return res.status(500).json({ success: false, error: getSafeServerErrorMessage(err, 'Server error') });
   }
 };
@@ -15305,6 +15798,14 @@ const handleCheckAvailability = async (req: express.Request, res: express.Respon
       const cleanToken = String(rawHandshakeToken).trim();
       const hsRecordKvKey = `fairshare_hs:${encodeURIComponent(cleanToken)}`;
       let session = registrationHandshakeTokens.get(cleanToken);
+      if (!session && isCloudflareConfigured() && getCloudflareConfig().d1DatabaseId) {
+        await ensureD1Table();
+        const d1Hs = await getD1Handshake(cleanToken, Date.now()).catch(() => null);
+        if (d1Hs && d1Hs.token) {
+          session = d1Hs as RegistrationHandshakeRecord;
+          registrationHandshakeTokens.set(cleanToken, session);
+        }
+      }
       if (!session && isSecurityKvEnabled()) {
         const kvSession = await getCloudflareKV<RegistrationHandshakeRecord>(hsRecordKvKey).catch(() => null);
         if (kvSession && kvSession.token) {
@@ -15447,6 +15948,20 @@ const handleCheckAvailability = async (req: express.Request, res: express.Respon
       serverVerified: true,
     });
   } catch (err: any) {
+    if (err?.statusCode === 503) {
+      return res.status(503).json({
+        success: false,
+        retryable: true,
+        error: err.safeClientMessage || 'تعذر التحقق من حد الطلبات حالياً، يرجى المحاولة مجدداً',
+        username: '',
+        usernameChecked: false,
+        usernameTaken: false,
+        email: '',
+        emailChecked: false,
+        emailTaken: false,
+        serverVerified: false,
+      });
+    }
     return res.status(500).json({
       success: false,
       error: 'خطأ أثناء التحقق من السيرفر',
@@ -16024,7 +16539,31 @@ app.post(['/api/auth/confirm-verify-email-otp', '/auth/confirm-verify-email-otp'
       }
     }
 
-    // 3. Look up from cross-serverless cloud storage (Cloudflare KV / D1 / Firestore)
+    // 3. Look up from normalized D1 pending_security_actions, then legacy KV / OTP fallback
+    if (!pending && isCloudflareConfigured() && getCloudflareConfig().d1DatabaseId) {
+      await ensureD1Table();
+      for (const d1Key of Array.from(new Set([cleanEmail, canonEmail, cleanUserId].filter(Boolean)))) {
+        const cleanD1Key = d1Key.toLowerCase();
+        if (bloomFilters.pendingEmailVerifications.isHydrated() && !bloomFilters.pendingEmailVerifications.has(cleanD1Key)) continue;
+        const d1Act = await getD1PendingSecurityAction(`verify:${cleanD1Key}`, { maxAttempts: 5 }).catch(() => null);
+        if (d1Act && d1Act.ok && d1Act.record.payload?.otp) {
+          pending = { ...(d1Act.record.payload as PendingEmailVerification), failedAttempts: d1Act.record.failedAttempts };
+          break;
+        }
+        if (d1Act && !d1Act.ok) {
+          const actReason = (d1Act as { ok: false; reason: string }).reason;
+          if (actReason === 'EXPIRED' || actReason === 'MAX_ATTEMPTS') {
+            return res.status(400).json({
+              success: false,
+              ...(actReason === 'MAX_ATTEMPTS' ? { otpExhausted: true } : {}),
+              error: actReason === 'MAX_ATTEMPTS'
+                ? 'تم استنفاذ الحد المسموح من المحاولات، يرجى طلب رمز جديد'
+                : 'انتهت صلاحية رمز التحقق، يرجى طلب رمز جديد',
+            });
+          }
+        }
+      }
+    }
     if (!pending && isCloudflareConfigured() && getCloudflareConfig().kvNamespaceId) {
       for (const kvKey of Array.from(new Set([cleanEmail, canonEmail, cleanUserId].filter(Boolean)))) {
         const cleanKvKey = kvKey.toLowerCase();
@@ -16195,9 +16734,14 @@ app.post(['/api/auth/confirm-verify-email-otp', '/auth/confirm-verify-email-otp'
         pending.email ? canonicalizeEmail(pending.email) : '',
         pending.userId,
       ].filter(Boolean) as string[]));
+      const useD1VerifInc = isCloudflareConfigured() && Boolean(getCloudflareConfig().d1DatabaseId);
       for (const vk of verifSaveKeys) {
         pendingEmailVerifications.set(vk, pending);
-        await saveStoredPendingEmailVerification(vk, pending);
+        let d1IncOk = false;
+        if (useD1VerifInc) {
+          d1IncOk = await incrementD1PendingSecurityActionFailure(`verify:${vk.toLowerCase()}`).catch(() => false);
+        }
+        await saveStoredPendingEmailVerification(vk, pending, d1IncOk ? { skipD1: true } : undefined);
         saveOtpToFirestoreCloud(vk, {
           otp: pending.otp,
           type: 'email_verification',
@@ -16487,18 +17031,22 @@ app.post(['/api/auth/register-resend-otp', '/auth/register-resend-otp', '/api/au
     const canonEmail = canonicalizeEmail(cleanEmail);
     const rawResendIdempKey = String(req.headers['x-idempotency-key'] || req.body?.idempotencyKey || '').trim().slice(0, 160);
     const scopedResendIdempKey = rawResendIdempKey ? `reg_resend:${canonEmail || cleanEmail}:${rawResendIdempKey}` : '';
-    if (scopedResendIdempKey && idempotencyCache.has(scopedResendIdempKey)) {
-      const cached = idempotencyCache.get(scopedResendIdempKey)!;
-      return res.status(cached.status).json({ ...cached.body, isIdempotentReplay: true });
+    if (scopedResendIdempKey) {
+      const cached = await resolveIdempotencyReplayAsync(scopedResendIdempKey);
+      if (cached) {
+        return res.status(cached.status).json({ ...cached.body, isIdempotentReplay: true });
+      }
     }
     const bypassCooldown = isAuthorizedTest && req.headers['x-bypass-cooldown'] === 'true';
     const now = Date.now();
 
     const regPendingLockKeys = Array.from(new Set([`reg_pending:${cleanEmail}`, canonEmail ? `reg_pending:${canonEmail}` : ''].filter(Boolean)));
     return await withUserLocks(regPendingLockKeys, async () => {
-    if (scopedResendIdempKey && idempotencyCache.has(scopedResendIdempKey)) {
-      const cached = idempotencyCache.get(scopedResendIdempKey)!;
-      return res.status(cached.status).json({ ...cached.body, isIdempotentReplay: true });
+    if (scopedResendIdempKey) {
+      const cached = await resolveIdempotencyReplayAsync(scopedResendIdempKey);
+      if (cached) {
+        return res.status(cached.status).json({ ...cached.body, isIdempotentReplay: true });
+      }
     }
 
     let ipTimestamps: number[] | null = null;
@@ -17061,8 +17609,10 @@ app.post(['/api/auth/login', '/auth/login'], async (req, res) => {
       }
 
       const callerDevId = (req.headers['x-device-id'] || req.body?.deviceId ? String(req.headers['x-device-id'] || req.body?.deviceId).trim() : threat.deviceId) || 'dev_main';
+      const prevLoginDeviceId = matchedUser.currentDeviceId;
+      const prevLoginSessions = Array.isArray(matchedUser.activeSessions) ? matchedUser.activeSessions.slice() : null;
       const { token: loginToken } = createUserSession(matchedUser, res, req, { deviceId: callerDevId });
-      await saveUserRecord(matchedUser);
+      await saveUserSessionState(matchedUser, prevLoginDeviceId, prevLoginSessions);
       return res.json({
         success: true,
         user: safeUser,
@@ -17797,6 +18347,31 @@ app.post(['/api/auth/reset-password-with-otp', '/auth/reset-password-with-otp'],
       }
     }
 
+    if (!pending && isCloudflareConfigured() && getCloudflareConfig().d1DatabaseId) {
+      await ensureD1Table();
+      for (const d1Key of Array.from(new Set([cleanEmail, canonRstEmail, userId].filter(Boolean)))) {
+        const cleanD1Key = String(d1Key).toLowerCase();
+        if (bloomFilters.pendingPasswordResets.isHydrated() && !bloomFilters.pendingPasswordResets.has(cleanD1Key)) continue;
+        const d1Act = await getD1PendingSecurityAction(`reset:${cleanD1Key}`, { maxAttempts: 5 }).catch(() => null);
+        if (d1Act && d1Act.ok && d1Act.record.payload?.otp) {
+          pending = { ...(d1Act.record.payload as PendingPasswordReset), failedAttempts: d1Act.record.failedAttempts };
+          break;
+        }
+        if (d1Act && !d1Act.ok) {
+          const actReason = (d1Act as { ok: false; reason: string }).reason;
+          if (actReason === 'EXPIRED' || actReason === 'MAX_ATTEMPTS') {
+            return res.status(400).json({
+              success: false,
+              ...(actReason === 'MAX_ATTEMPTS' ? { otpExhausted: true } : {}),
+              error: actReason === 'MAX_ATTEMPTS'
+                ? 'تم استنفاذ الحد المسموح من المحاولات، يرجى طلب رمز جديد'
+                : 'انتهت صلاحية رمز التحقق، يرجى طلب رمز جديد',
+            });
+          }
+        }
+      }
+    }
+
     if (!pending && isCloudflareConfigured() && getCloudflareConfig().kvNamespaceId) {
       for (const kvKey of Array.from(new Set([cleanEmail, canonRstEmail, userId].filter(Boolean)))) {
         const cleanKvKey = String(kvKey).toLowerCase();
@@ -17929,9 +18504,14 @@ app.post(['/api/auth/reset-password-with-otp', '/auth/reset-password-with-otp'],
         cleanEmail,
         pending.email?.toLowerCase(),
       ].filter(Boolean) as string[]));
+      const useD1ResetInc = isCloudflareConfigured() && Boolean(getCloudflareConfig().d1DatabaseId);
       for (const rk of resetSaveKeys) {
         pendingPasswordResets.set(rk, pending);
-        await saveStoredPendingPasswordReset(rk, pending);
+        let d1IncOk = false;
+        if (useD1ResetInc) {
+          d1IncOk = await incrementD1PendingSecurityActionFailure(`reset:${rk.toLowerCase()}`).catch(() => false);
+        }
+        await saveStoredPendingPasswordReset(rk, pending, d1IncOk ? { skipD1: true } : undefined);
         saveOtpToFirestoreCloud(rk, {
           otp: pending.otp,
           type: 'password_reset',
@@ -18694,9 +19274,14 @@ app.post(['/api/auth/verify-email-change', '/auth/verify-email-change'], async (
         pending.oldEmail ? canonicalizeEmail(pending.oldEmail) : '',
         pending.newEmail ? canonicalizeEmail(pending.newEmail) : '',
       ].filter(Boolean) as string[]));
+      const useD1EmailChgInc = isCloudflareConfigured() && Boolean(getCloudflareConfig().d1DatabaseId);
       for (const sk of saveKeys) {
         pendingEmailChanges.set(sk, pending);
-        await saveStoredPendingEmailChange(sk, pending);
+        let d1IncOk = false;
+        if (useD1EmailChgInc) {
+          d1IncOk = await incrementD1PendingSecurityActionFailure(`email-change:${sk.toLowerCase()}`).catch(() => false);
+        }
+        await saveStoredPendingEmailChange(sk, pending, d1IncOk ? { skipD1: true } : undefined);
         saveOtpToFirestoreCloud(sk, {
           otp: pending.otp,
           type: 'email_change',
@@ -19631,9 +20216,14 @@ app.post(['/api/auth/delete-account', '/auth/delete-account'], async (req, res) 
                 : 'Maximum attempts reached. Please request a new code.',
             });
           }
+          const useD1DelInc = isCloudflareConfigured() && Boolean(getCloudflareConfig().d1DatabaseId);
           for (const dk of delLookupKeys) {
             pendingAccountDeletions.set(dk, delPending);
-            await saveStoredPendingDeletion(dk, delPending);
+            let d1IncOk = false;
+            if (useD1DelInc) {
+              d1IncOk = await incrementD1PendingSecurityActionFailure(`delete:${dk.toLowerCase()}`).catch(() => false);
+            }
+            await saveStoredPendingDeletion(dk, delPending, d1IncOk ? { skipD1: true } : undefined);
           }
           return res.status(401).json({
             success: false,
@@ -22349,15 +22939,19 @@ app.post(['/api/sync/wallet-cash', '/sync/wallet-cash', '/api/ledger/sync-wallet
 
     const rawWalletIdempKey = String(req.headers['x-idempotency-key'] || req.body?.idempotencyKey || '').trim().slice(0, 160);
     const scopedWalletIdempKey = rawWalletIdempKey ? `wallet_cash:${String(userId).toLowerCase()}:${rawWalletIdempKey}` : '';
-    if (scopedWalletIdempKey && idempotencyCache.has(scopedWalletIdempKey)) {
-      const cached = idempotencyCache.get(scopedWalletIdempKey)!;
-      return res.status(cached.status).json({ ...cached.body, isIdempotentReplay: true });
+    if (scopedWalletIdempKey) {
+      const cached = await resolveIdempotencyReplayAsync(scopedWalletIdempKey);
+      if (cached) {
+        return res.status(cached.status).json({ ...cached.body, isIdempotentReplay: true });
+      }
     }
 
     return await withUserLocks([String(userId), String(req.body?.username || ''), String(req.body?.accountId || '')].filter(Boolean), async () => {
-      if (scopedWalletIdempKey && idempotencyCache.has(scopedWalletIdempKey)) {
-        const cached = idempotencyCache.get(scopedWalletIdempKey)!;
-        return res.status(cached.status).json({ ...cached.body, isIdempotentReplay: true });
+      if (scopedWalletIdempKey) {
+        const cached = await resolveIdempotencyReplayAsync(scopedWalletIdempKey);
+        if (cached) {
+          return res.status(cached.status).json({ ...cached.body, isIdempotentReplay: true });
+        }
       }
       const targetMode = req.body?.mode || 'ONLINE';
       const user = await getUserRecord(String(userId), { forceCloud: true });
@@ -23987,16 +24581,20 @@ app.post(['/api/sync/accounts', '/sync/accounts'], async (req, res) => {
 
     const rawAccIdempKey = String(req.headers['x-idempotency-key'] || req.body?.idempotencyKey || '').trim().slice(0, 160);
     const scopedAccIdempKey = rawAccIdempKey ? `sync_accounts:${String(userId).toLowerCase()}:${rawAccIdempKey}` : '';
-    if (scopedAccIdempKey && idempotencyCache.has(scopedAccIdempKey)) {
-      const cached = idempotencyCache.get(scopedAccIdempKey)!;
-      return res.status(cached.status).json({ ...cached.body, isIdempotentReplay: true });
+    if (scopedAccIdempKey) {
+      const cached = await resolveIdempotencyReplayAsync(scopedAccIdempKey);
+      if (cached) {
+        return res.status(cached.status).json({ ...cached.body, isIdempotentReplay: true });
+      }
     }
 
     const accountLockKeys = [String(userId), ...accounts.map((a: any) => String(a?.id || '')).filter(Boolean)];
     return await withUserLocks(accountLockKeys, async () => {
-    if (scopedAccIdempKey && idempotencyCache.has(scopedAccIdempKey)) {
-      const cached = idempotencyCache.get(scopedAccIdempKey)!;
-      return res.status(cached.status).json({ ...cached.body, isIdempotentReplay: true });
+    if (scopedAccIdempKey) {
+      const cached = await resolveIdempotencyReplayAsync(scopedAccIdempKey);
+      if (cached) {
+        return res.status(cached.status).json({ ...cached.body, isIdempotentReplay: true });
+      }
     }
     const accountHydrateKeys = Array.from(
       new Set([
@@ -24691,17 +25289,21 @@ app.post(['/api/friends/send-request', '/friends/send-request', '/api/friends/re
     const scopedFreqIdempKey = rawFreqIdempKey
       ? `${String(auth.authUser.id || cleanSender).toLowerCase()}:freq_send:${rawFreqIdempKey}`
       : '';
-    if (scopedFreqIdempKey && idempotencyCache.has(scopedFreqIdempKey)) {
-      const cachedFreq = idempotencyCache.get(scopedFreqIdempKey)!;
-      return res.status(cachedFreq.status).json({ ...cachedFreq.body, isIdempotentReplay: true });
+    if (scopedFreqIdempKey) {
+      const cachedFreq = await resolveIdempotencyReplayAsync(scopedFreqIdempKey);
+      if (cachedFreq) {
+        return res.status(cachedFreq.status).json({ ...cachedFreq.body, isIdempotentReplay: true });
+      }
     }
     const freqCloudLockHandle: CloudflareTxLockHandle = { lockKeys: [] };
     let freqCloudLockAcquired = false;
     try {
     return await withExpandedUserLocks([String(senderUserId || ''), cleanSender, cleanTarget].filter(Boolean), async () => {
-    if (scopedFreqIdempKey && idempotencyCache.has(scopedFreqIdempKey)) {
-      const cachedFreq = idempotencyCache.get(scopedFreqIdempKey)!;
-      return res.status(cachedFreq.status).json({ ...cachedFreq.body, isIdempotentReplay: true });
+    if (scopedFreqIdempKey) {
+      const cachedFreq = await resolveIdempotencyReplayAsync(scopedFreqIdempKey);
+      if (cachedFreq) {
+        return res.status(cachedFreq.status).json({ ...cachedFreq.body, isIdempotentReplay: true });
+      }
     }
     if (!freqCloudLockAcquired) {
       const freqPairKey = [cleanSender, cleanTarget].filter(Boolean).sort().join('::');
@@ -25224,6 +25826,46 @@ app.get(['/api/friends/requests', '/friends/requests'], async (req, res) => {
 
     const requests = await getUserFriendRequests([rawUsername, rawUserId, reqUser?.id, reqUser?.username].filter(Boolean) as string[]); // cleans expired requests silently
 
+    // Read confirmed friendships directly from normalized D1 `friendships` table (with legacy `friend_requests` ACCEPTED fallback)
+    const acceptedFriendsFromD1: string[] = [];
+    if (isCloudflareConfigured() && getCloudflareConfig().d1DatabaseId) {
+      await ensureD1Table();
+      const lookupKeys = Array.from(new Set([rawUserId, rawUsername].filter(Boolean)));
+      for (const lKey of lookupKeys) {
+        let offset = 0;
+        const pageSize = 200;
+        while (true) {
+          const fRows = await queryD1FriendshipsPage(lKey, { limit: pageSize, offset });
+          if (fRows === null) {
+            const err: any = new Error('Cloudflare D1 failed to load friendships');
+            err.statusCode = 503;
+            err.retryable = true;
+            err.safeClientMessage = isAr
+              ? 'تعذر تحميل قائمة الأصدقاء حالياً، يرجى المحاولة مرة أخرى'
+              : 'Unable to load friends list right now, please try again';
+            throw err;
+          }
+          for (const row of fRows) {
+            const uaId = String(row?.user_a_id || '').trim().toLowerCase();
+            const ubId = String(row?.user_b_id || '').trim().toLowerCase();
+            if ((uaId && revokedDeletedUserIds.has(uaId)) || (ubId && revokedDeletedUserIds.has(ubId))) {
+              continue;
+            }
+            const uaName = sanitizeUsername(row?.user_a_username);
+            const ubName = sanitizeUsername(row?.user_b_username);
+            const isSideA =
+              (rawUserId && uaId === rawUserId) || (rawUsername && uaName === rawUsername);
+            const peerName = isSideA ? ubName : uaName;
+            if (peerName && peerName !== rawUsername) {
+              acceptedFriendsFromD1.push(peerName);
+            }
+          }
+          if (fRows.length < pageSize) break;
+          offset += pageSize;
+        }
+      }
+    }
+
     const acceptedFriends = requests
       .filter(
         (r) =>
@@ -25241,8 +25883,8 @@ app.get(['/api/friends/requests', '/friends/requests'], async (req, res) => {
       })
       .filter(Boolean);
 
-    // Friends are STRICTLY accepted friend requests only - NEVER convert arbitrary ledger contacts into friends!
-    const uniqueFriends = Array.from(new Set(acceptedFriends));
+    // Friends are STRICTLY confirmed friendships (normalized D1 `friendships` + legacy ACCEPTED `friend_requests` during migration)
+    const uniqueFriends = Array.from(new Set([...acceptedFriendsFromD1, ...acceptedFriends]));
     const friendsSet = new Set(uniqueFriends);
 
     const modifiedReqs: FriendRequestRecord[] = [];
@@ -25402,7 +26044,12 @@ app.get(['/api/friends/requests', '/friends/requests'], async (req, res) => {
       nextFriendsCursor,
     });
   } catch (err: any) {
-    return res.status(500).json({ success: false, error: getSafeServerErrorMessage(err, 'Error fetching friend requests') });
+    const code = err?.statusCode === 503 ? 503 : 500;
+    return res.status(code).json({
+      success: false,
+      ...(code === 503 ? { retryable: true } : {}),
+      error: getSafeServerErrorMessage(err, 'Error fetching friend requests'),
+    });
   }
 });
 
@@ -25464,17 +26111,21 @@ app.post(['/api/friends/respond', '/friends/respond'], async (req, res) => {
     const scopedFrespIdempKey = rawFrespIdempKey
       ? `${String(auth.authUser.id || cleanUser).toLowerCase()}:freq_resp:${String(requestId).trim()}:${rawFrespIdempKey}`
       : '';
-    if (scopedFrespIdempKey && idempotencyCache.has(scopedFrespIdempKey)) {
-      const cachedFresp = idempotencyCache.get(scopedFrespIdempKey)!;
-      return res.status(cachedFresp.status).json({ ...cachedFresp.body, isIdempotentReplay: true });
+    if (scopedFrespIdempKey) {
+      const cachedFresp = await resolveIdempotencyReplayAsync(scopedFrespIdempKey);
+      if (cachedFresp) {
+        return res.status(cachedFresp.status).json({ ...cachedFresp.body, isIdempotentReplay: true });
+      }
     }
     const fRespCloudHandle: CloudflareTxLockHandle = { lockKeys: [] };
     let fRespCloudAcquired = false;
     try {
     return await withExpandedUserLocks(pairLockKeys, async () => {
-    if (scopedFrespIdempKey && idempotencyCache.has(scopedFrespIdempKey)) {
-      const cachedFresp = idempotencyCache.get(scopedFrespIdempKey)!;
-      return res.status(cachedFresp.status).json({ ...cachedFresp.body, isIdempotentReplay: true });
+    if (scopedFrespIdempKey) {
+      const cachedFresp = await resolveIdempotencyReplayAsync(scopedFrespIdempKey);
+      if (cachedFresp) {
+        return res.status(cachedFresp.status).json({ ...cachedFresp.body, isIdempotentReplay: true });
+      }
     }
     if (!fRespCloudAcquired) {
       if (!(await acquireCloudflareTxLocks([`fresp_${String(requestId).trim()}`], { action: 'FRIEND_RESPOND' }, fRespCloudHandle))) {
@@ -25814,9 +26465,11 @@ app.post(['/api/friends/remove', '/friends/remove', '/api/friends/unfriend', '/f
     const scopedUnfriendIdempKey = rawUnfriendIdempKey
       ? `friends_remove:${cleanActorId || cleanActorUser}:${cleanPeerId || cleanPeerUser}:${rawUnfriendIdempKey}`
       : '';
-    if (scopedUnfriendIdempKey && idempotencyCache.has(scopedUnfriendIdempKey)) {
-      const cached = idempotencyCache.get(scopedUnfriendIdempKey)!;
-      return res.status(cached.status).json({ ...cached.body, isIdempotentReplay: true });
+    if (scopedUnfriendIdempKey) {
+      const cached = await resolveIdempotencyReplayAsync(scopedUnfriendIdempKey);
+      if (cached) {
+        return res.status(cached.status).json({ ...cached.body, isIdempotentReplay: true });
+      }
     }
 
     await getUsersByKeys([cleanActorId, cleanActorUser, cleanPeerId, cleanPeerUser].filter(Boolean));
@@ -25865,9 +26518,11 @@ app.post(['/api/friends/remove', '/friends/remove', '/api/friends/unfriend', '/f
     ]);
     let unfriendCloudAcquired = false;
     return await withExpandedUserLocks(unfriendLockKeys, async () => {
-    if (scopedUnfriendIdempKey && idempotencyCache.has(scopedUnfriendIdempKey)) {
-      const cached = idempotencyCache.get(scopedUnfriendIdempKey)!;
-      return res.status(cached.status).json({ ...cached.body, isIdempotentReplay: true });
+    if (scopedUnfriendIdempKey) {
+      const cached = await resolveIdempotencyReplayAsync(scopedUnfriendIdempKey);
+      if (cached) {
+        return res.status(cached.status).json({ ...cached.body, isIdempotentReplay: true });
+      }
     }
     if (pairLockKey && !unfriendCloudAcquired) {
       if (!(await acquireCloudflareTxLocks([`unfriend_${pairLockKey}`], { action: 'UNFRIEND' }, unfriendCloudHandle))) {
@@ -26223,7 +26878,14 @@ const handleFetchNotifications = async (req: express.Request, res: express.Respo
       nextCursor: null,
     });
   } catch (err: any) {
-    return res.status(500).json({ success: false, notifications: [], deletedIds: [], error: getSafeServerErrorMessage(err, 'Error fetching notifications') });
+    const code = err?.statusCode === 503 ? 503 : 500;
+    return res.status(code).json({
+      success: false,
+      notifications: [],
+      deletedIds: [],
+      ...(code === 503 ? { retryable: true } : {}),
+      error: getSafeServerErrorMessage(err, 'Error fetching notifications'),
+    });
   }
 };
 app.get(['/api/notifications', '/notifications', '/api/notifications/poll', '/notifications/poll'], handleFetchNotifications);
@@ -26263,7 +26925,7 @@ app.post(['/api/notifications/read', '/notifications/read'], async (req, res) =>
           }
         }
       }
-      if (changed) await saveNotificationsStore(store, keys);
+      if (changed) await saveNotificationsStore(store, keys, { requireCloud: true });
       return res.json({ success: true });
     });
   } catch (err: any) {
@@ -26323,7 +26985,7 @@ app.post(['/api/notifications/delete', '/notifications/delete'], async (req, res
           store.itemsByUser[uKey] = currentList.filter((item) => !(item.id === notificationId && isItemOwnedByMe(item)));
         }
       }
-      await saveNotificationsStore(store, Array.from(dirtyKeys));
+      await saveNotificationsStore(store, Array.from(dirtyKeys), { requireCloud: true });
       return res.json({ success: true });
     });
   } catch (err: any) {
@@ -26665,12 +27327,14 @@ app.post(['/api/transactions/create-online', '/transactions/create-online'], asy
       ? `${String(auth.authUser.id || cleanSenderUser || '').toLowerCase()}:${idempotencyKey}`
       : '';
 
-    if (scopedIdempotencyKey && idempotencyCache.has(scopedIdempotencyKey)) {
-      const cached = idempotencyCache.get(scopedIdempotencyKey)!;
-      return res.status(cached.status).json({
-        ...cached.body,
-        isIdempotentReplay: true,
-      });
+    if (scopedIdempotencyKey) {
+      const cached = await resolveIdempotencyReplayAsync(scopedIdempotencyKey);
+      if (cached) {
+        return res.status(cached.status).json({
+          ...cached.body,
+          isIdempotentReplay: true,
+        });
+      }
     }
 
     // Protection 0.B: Timezone Skew & UTC Normalization (Accepts natural ±15 min clock drift)
@@ -26756,13 +27420,8 @@ app.post(['/api/transactions/create-online', '/transactions/create-online'], asy
 
     const ledgers = await getUserLedgers(bilateralLedgerKeys);
     if (scopedIdempotencyKey) {
-      const persistedCreateOp = findPersistedLedgerIdempotencyOp(ledgers, scopedIdempotencyKey);
+      const persistedCreateOp = await resolveIdempotencyReplayAsync(scopedIdempotencyKey, ledgers);
       if (persistedCreateOp) {
-        idempotencyCache.set(scopedIdempotencyKey, {
-          status: persistedCreateOp.status,
-          body: persistedCreateOp.body,
-          createdAt: Date.now(),
-        });
         return res.status(persistedCreateOp.status).json({
           ...persistedCreateOp.body,
           isIdempotentReplay: true,
@@ -28374,9 +29033,8 @@ app.post(['/api/transactions/respond-online', '/transactions/respond-online', '/
           ...Array.from(expInitResp.globalExpired.settleTxIds),
         ]);
         if (scopedRespCacheKey) {
-          const persistedRespOp = findPersistedLedgerIdempotencyOp(ledgers, scopedRespCacheKey);
+          const persistedRespOp = await resolveIdempotencyReplayAsync(scopedRespCacheKey, ledgers);
           if (persistedRespOp) {
-            idempotencyCache.set(scopedRespCacheKey, { status: persistedRespOp.status, body: persistedRespOp.body, createdAt: Date.now() });
             for (const a of respTxAliases) activeResolvingTransactions.delete(a);
             return res.status(persistedRespOp.status).json({
               ...persistedRespOp.body,
@@ -30490,7 +31148,7 @@ app.post(['/api/transactions/extend-debt', '/transactions/extend-debt'], async (
     await getUsersByKeys(extLoadKeys);
     const ledgers = await loadLedgersByTxOrUserKeys(cleanTxId, extLoadKeys, { requireCloud: true });
     if (scopedExtKey) {
-      const persistedExtOp = findPersistedLedgerIdempotencyOp(ledgers, scopedExtKey);
+      const persistedExtOp = await resolveIdempotencyReplayAsync(scopedExtKey, ledgers);
       if (persistedExtOp) {
         return res.status(persistedExtOp.status).json({
           ...persistedExtOp.body,
@@ -31230,9 +31888,8 @@ app.post('/api/transactions/send-debt-reminder', async (req, res) => {
       Object.assign(scopedLedgers, extraOrig);
     }
     if (scopedRemIdemKey) {
-      const persistedRemHit = findPersistedLedgerIdempotencyOp(scopedLedgers, scopedRemIdemKey);
+      const persistedRemHit = await resolveIdempotencyReplayAsync(scopedRemIdemKey, scopedLedgers);
       if (persistedRemHit) {
-        idempotencyCache.set(scopedRemIdemKey, { status: persistedRemHit.status, body: persistedRemHit.body, createdAt: Date.now() });
         return res.status(persistedRemHit.status).json({ ...persistedRemHit.body, isIdempotentReplay: true });
       }
     }
@@ -31639,9 +32296,8 @@ app.post('/api/transactions/edit-pending', async (req, res) => {
       }
       const ledgers = await loadLedgersByTxOrUserKeys(cleanTxId, [cleanSender, hintTargetPend, req.body?.accountId ? String(req.body.accountId) : ''].filter(Boolean), { requireCloud: true });
       if (scopedEditPendKey) {
-        const persistedEditPend = findPersistedLedgerIdempotencyOp(ledgers, scopedEditPendKey);
+        const persistedEditPend = await resolveIdempotencyReplayAsync(scopedEditPendKey, ledgers);
         if (persistedEditPend) {
-          idempotencyCache.set(scopedEditPendKey, { status: persistedEditPend.status, body: persistedEditPend.body, createdAt: Date.now() });
           return res.status(persistedEditPend.status).json({ ...persistedEditPend.body, isIdempotentReplay: true });
         }
       }
@@ -32327,9 +32983,11 @@ app.post('/api/transactions/create-direct', async (req, res) => {
     const scopedCreateDirectIdempKey = rawCreateDirectIdempKey
       ? `create_direct:${String(auth.authUser.id || cleanUid || cleanUsername).toLowerCase()}:${rawCreateDirectIdempKey}`
       : '';
-    if (scopedCreateDirectIdempKey && idempotencyCache.has(scopedCreateDirectIdempKey)) {
-      const cached = idempotencyCache.get(scopedCreateDirectIdempKey)!;
-      return res.status(cached.status).json({ ...cached.body, isIdempotentReplay: true });
+    if (scopedCreateDirectIdempKey) {
+      const cached = await resolveIdempotencyReplayAsync(scopedCreateDirectIdempKey);
+      if (cached) {
+        return res.status(cached.status).json({ ...cached.body, isIdempotentReplay: true });
+      }
     }
 
     const isRequestCfPayload = Boolean(transaction.isRequestCashflow);
@@ -32467,13 +33125,8 @@ app.post('/api/transactions/create-direct', async (req, res) => {
         { forceRefresh: true, requireCloud: true }
       );
       if (scopedCreateDirectIdempKey) {
-        if (idempotencyCache.has(scopedCreateDirectIdempKey)) {
-          const cached = idempotencyCache.get(scopedCreateDirectIdempKey)!;
-          return res.status(cached.status).json({ ...cached.body, isIdempotentReplay: true });
-        }
-        const persistedDirectOp = findPersistedLedgerIdempotencyOp(ledgers, scopedCreateDirectIdempKey);
+        const persistedDirectOp = await resolveIdempotencyReplayAsync(scopedCreateDirectIdempKey, ledgers);
         if (persistedDirectOp) {
-          setIdempotencyCacheEntry(scopedCreateDirectIdempKey, persistedDirectOp.status, persistedDirectOp.body);
           return res.status(persistedDirectOp.status).json({ ...persistedDirectOp.body, isIdempotentReplay: true });
         }
       }
@@ -33662,9 +34315,8 @@ app.post('/api/transactions/settle-direct', async (req, res) => {
 
       const ledgers = await getUserLedgers([effectiveUserId, cleanUid, cleanUsername, cleanAccId, ...txIds].filter(Boolean));
       if (scopedSettleDirKey) {
-        const persistedSettleDir = findPersistedLedgerIdempotencyOp(ledgers, scopedSettleDirKey);
+        const persistedSettleDir = await resolveIdempotencyReplayAsync(scopedSettleDirKey, ledgers);
         if (persistedSettleDir) {
-          idempotencyCache.set(scopedSettleDirKey, { status: persistedSettleDir.status, body: persistedSettleDir.body, createdAt: Date.now() });
           return res.status(persistedSettleDir.status).json({ ...persistedSettleDir.body, isIdempotentReplay: true });
         }
       }
@@ -34020,9 +34672,8 @@ app.post(['/api/transactions/delete-direct', '/api/transactions/delete'], async 
     }
     const ledgers = await loadLedgersByTxOrUserKeys(cleanTxId, [cleanUid, cleanUsername, cleanAccId].filter(Boolean));
     if (scopedDelDirKey) {
-      const persistedDelDir = findPersistedLedgerIdempotencyOp(ledgers, scopedDelDirKey);
+      const persistedDelDir = await resolveIdempotencyReplayAsync(scopedDelDirKey, ledgers);
       if (persistedDelDir) {
-        idempotencyCache.set(scopedDelDirKey, { status: persistedDelDir.status, body: persistedDelDir.body, createdAt: Date.now() });
         return res.status(persistedDelDir.status).json({ ...persistedDelDir.body, isIdempotentReplay: true });
       }
     }
@@ -34584,9 +35235,8 @@ app.post('/api/transactions/edit-direct', async (req, res) => {
     }
     const ledgers = await loadLedgersByTxOrUserKeys(cleanTxId, [cleanUid, cleanUsername, cleanAccId].filter(Boolean), { requireCloud: true });
     if (scopedEditDirKey) {
-      const persistedEditDir = findPersistedLedgerIdempotencyOp(ledgers, scopedEditDirKey);
+      const persistedEditDir = await resolveIdempotencyReplayAsync(scopedEditDirKey, ledgers);
       if (persistedEditDir) {
-        idempotencyCache.set(scopedEditDirKey, { status: persistedEditDir.status, body: persistedEditDir.body, createdAt: Date.now() });
         return res.status(persistedEditDir.status).json({ ...persistedEditDir.body, isIdempotentReplay: true });
       }
     }
@@ -35511,9 +36161,8 @@ app.post('/api/transactions/modify-debt', async (req, res) => {
     await getUsersByKeys(modLoadKeys);
     const ledgers = await loadLedgersByTxOrUserKeys(cleanTxId, modLoadKeys, { requireCloud: true });
     if (scopedModDebtKey) {
-      const persistedModDebt = findPersistedLedgerIdempotencyOp(ledgers, scopedModDebtKey);
+      const persistedModDebt = await resolveIdempotencyReplayAsync(scopedModDebtKey, ledgers);
       if (persistedModDebt) {
-        idempotencyCache.set(scopedModDebtKey, { status: persistedModDebt.status, body: persistedModDebt.body, createdAt: Date.now() });
         return res.status(persistedModDebt.status).json({ ...persistedModDebt.body, isIdempotentReplay: true });
       }
     }
@@ -37231,9 +37880,8 @@ app.post('/api/transactions/partial-repayment', async (req, res) => {
     await getUsersByKeys(prLockKeys);
     const ledgers = await loadLedgersByTxOrUserKeys(cleanPrTxId, prLockKeys, { requireCloud: true });
     if (scopedPrKey) {
-      const persistedPrHit = findPersistedLedgerIdempotencyOp(ledgers, scopedPrKey);
+      const persistedPrHit = await resolveIdempotencyReplayAsync(scopedPrKey, ledgers);
       if (persistedPrHit) {
-        idempotencyCache.set(scopedPrKey, { status: persistedPrHit.status, body: persistedPrHit.body, createdAt: Date.now() });
         return res.status(persistedPrHit.status).json({ ...persistedPrHit.body, isIdempotentReplay: true });
       }
     }
@@ -38114,9 +38762,8 @@ app.post(['/api/ledger/settle', '/api/transactions/settle'], async (req, res) =>
     await getUsersByKeys(settleLoadKeys);
     const ledgers = await loadLedgersByTxOrUserKeys(cleanTxId, settleLoadKeys, { requireCloud: true });
     if (scopedSettleIdemKey) {
-      const persistedSettleHit = findPersistedLedgerIdempotencyOp(ledgers, scopedSettleIdemKey);
+      const persistedSettleHit = await resolveIdempotencyReplayAsync(scopedSettleIdemKey, ledgers);
       if (persistedSettleHit) {
-        idempotencyCache.set(scopedSettleIdemKey, { status: persistedSettleHit.status, body: persistedSettleHit.body, createdAt: Date.now() });
         return res.status(persistedSettleHit.status).json({ ...persistedSettleHit.body, isIdempotentReplay: true });
       }
     }
@@ -38775,7 +39422,7 @@ app.post('/api/transactions/settle-multi-debt', async (req, res) => {
 
     const beforeSnap = snapshotLedgerEntries(ledgers);
     if (scopedMultiKey) {
-      const persistedMultiOp = findPersistedLedgerIdempotencyOp(ledgers, scopedMultiKey);
+      const persistedMultiOp = await resolveIdempotencyReplayAsync(scopedMultiKey, ledgers);
       if (persistedMultiOp) {
         return res.status(persistedMultiOp.status).json({
           ...persistedMultiOp.body,
@@ -39628,7 +40275,7 @@ app.post(['/api/debts/netting', '/api/transactions/netting'], async (req, res) =
     }
     const beforeSnap = snapshotLedgerEntries(ledgers);
     if (scopedNetKey) {
-      const persistedNetOp = findPersistedLedgerIdempotencyOp(ledgers, scopedNetKey);
+      const persistedNetOp = await resolveIdempotencyReplayAsync(scopedNetKey, ledgers);
       if (persistedNetOp) {
         return res.status(persistedNetOp.status).json({
           ...persistedNetOp.body,
@@ -40115,7 +40762,7 @@ app.post('/api/transactions/tri-currency-settle', async (req, res) => {
     const ledgers = await loadLedgersByTxOrUserKeys(cleanTriTxId, triLockKeys, { requireCloud: true });
     const beforeSnap = snapshotLedgerEntries(ledgers);
     if (scopedTriKey) {
-      const persistedTriOp = findPersistedLedgerIdempotencyOp(ledgers, scopedTriKey);
+      const persistedTriOp = await resolveIdempotencyReplayAsync(scopedTriKey, ledgers);
       if (persistedTriOp) {
         return res.status(persistedTriOp.status).json({
           ...persistedTriOp.body,
@@ -42050,6 +42697,18 @@ app.post('/api/transactions/sync-batch', async (req, res) => {
         storedMeta.receivedChunkIndices.push(numericChunkIndex);
       }
       storedMeta.chunkSizes[String(numericChunkIndex)] = transactionsChunk.length;
+      if (getCloudflareConfig().d1DatabaseId) {
+        await ensureD1Table();
+        await saveD1BatchJob({
+          batchKey: scopedBatchKey,
+          ownerKey: scopedOwnerLow,
+          totalChunks: batch.totalChunks,
+          status: 'PENDING',
+          meta: storedMeta,
+          expiresAt: batch.receivedAt + BATCH_SYNC_TTL_MS,
+        }).catch(() => false);
+        await saveD1BatchJobItems(scopedBatchKey, [{ chunkIndex: numericChunkIndex, payload: transactionsChunk }]).catch(() => ({ ok: false, written: 0 }));
+      }
       await putCloudflareKV(`fairshare_batch_chunk:${encodeURIComponent(scopedBatchKey)}:${numericChunkIndex}`, transactionsChunk).catch(() => false);
       await putCloudflareKV(`fairshare_batch_meta:${encodeURIComponent(scopedBatchKey)}`, storedMeta).catch(() => false);
       const filteredIdx = userIndexEntries.filter((e) => e.batchKey !== scopedBatchKey);
@@ -42064,8 +42723,21 @@ app.post('/api/transactions/sync-batch', async (req, res) => {
 
     if (totalReceivedChunks >= batch.totalChunks) {
       const allTxs: any[] = [];
+      let d1BatchItemsMap: Map<number, any[]> | null = null;
+      if (cfBatchEnabled && getCloudflareConfig().d1DatabaseId) {
+        const d1Job = await loadD1BatchJobWithItems(scopedBatchKey).catch(() => null);
+        if (d1Job && Array.isArray(d1Job.items) && d1Job.items.length > 0) {
+          d1BatchItemsMap = new Map<number, any[]>();
+          for (const it of d1Job.items) {
+            if (Array.isArray(it.payload)) d1BatchItemsMap.set(it.chunkIndex, it.payload);
+          }
+        }
+      }
       for (let i = 0; i < batch.totalChunks; i++) {
         let c = batch.chunks.get(i);
+        if ((!c || c.length === 0) && d1BatchItemsMap?.has(i)) {
+          c = d1BatchItemsMap.get(i);
+        }
         if (cfBatchEnabled && (!c || c.length === 0) && storedMeta?.chunkSizes?.[String(i)]) {
           const fetchedChunk = await getCloudflareKV<any[]>(`fairshare_batch_chunk:${encodeURIComponent(scopedBatchKey)}:${i}`).catch(() => null);
           if (Array.isArray(fetchedChunk)) c = fetchedChunk;
@@ -43349,6 +44021,10 @@ app.get('/api/auth/bot-challenge', async (req, res) => {
       userAgent: String(req.headers['user-agent'] || '').trim().toLowerCase(),
     };
     botChallenges.set(challengeId, challengeRecord);
+    if (isCloudflareConfigured() && getCloudflareConfig().d1DatabaseId) {
+      await ensureD1Table();
+      await saveD1BotChallenge(challengeId, challengeRecord, challengeRecord.expiresAt).catch(() => false);
+    }
     if (isSecurityKvEnabled()) {
       await putCloudflareKV(`fairshare_bot_ch:${encodeURIComponent(challengeId)}`, challengeRecord).catch(() => {});
     }
@@ -43443,6 +44119,13 @@ function renderBotChallengeGlyphElements(str: string, startX: number, y: number,
       ...(effectiveTurnstileSiteKey ? { turnstileSiteKey: effectiveTurnstileSiteKey } : {}),
     });
   } catch (err: any) {
+    if (err?.statusCode === 503) {
+      return res.status(503).json({
+        success: false,
+        retryable: true,
+        error: err.safeClientMessage || 'تعذر التحقق من حد الطلبات حالياً، يرجى المحاولة مجدداً',
+      });
+    }
     return res.status(500).json({ success: false, error: getSafeServerErrorMessage(err, 'Server error') });
   }
 });
@@ -43479,6 +44162,24 @@ app.post('/api/auth/verify-bot-challenge', async (req, res) => {
     const cleanChallengeId = String(challengeId).trim();
     const challengeKvKey = `fairshare_bot_ch:${encodeURIComponent(cleanChallengeId)}`;
     let record = botChallenges.get(cleanChallengeId);
+    if (isCloudflareConfigured() && getCloudflareConfig().d1DatabaseId) {
+      await ensureD1Table();
+      const d1Ch = await consumeD1BotChallenge(cleanChallengeId, now);
+      if (d1Ch.ok) {
+        if (!record && d1Ch.payload) record = d1Ch.payload as BotChallengeRecord;
+      } else {
+        const chReason = (d1Ch as { ok: false; reason: string }).reason;
+        if (chReason === 'CONSUMED' || chReason === 'EXPIRED' || chReason === 'D1_ERROR') {
+          botChallenges.delete(cleanChallengeId);
+          return res.status(chReason === 'D1_ERROR' ? 503 : 400).json({
+            success: false,
+            error: chReason === 'D1_ERROR'
+              ? 'تعذر التحقق من التحدي حالياً، يرجى المحاولة مجدداً'
+              : 'التحدي غير موجود أو انتهت صلاحيته، يرجى طلب تحدٍّ جديد',
+          });
+        }
+      }
+    }
     if (!record && isSecurityKvEnabled()) {
       const kvRec = await getCloudflareKV<BotChallengeRecord>(challengeKvKey).catch(() => null);
       if (kvRec && kvRec.challengeId) {
@@ -43602,6 +44303,13 @@ app.post('/api/auth/verify-bot-challenge', async (req, res) => {
       message: 'تم التحقق بنجاح بأنك إنسان ولست روبوتاً ✓',
     });
   } catch (err: any) {
+    if (err?.statusCode === 503) {
+      return res.status(503).json({
+        success: false,
+        retryable: true,
+        error: err.safeClientMessage || 'تعذر التحقق من حد الطلبات حالياً، يرجى المحاولة مجدداً',
+      });
+    }
     return res.status(500).json({ success: false, error: getSafeServerErrorMessage(err, 'Server error') });
   }
 });

@@ -303,7 +303,19 @@ export const D1_SCHEMA_STATEMENTS = [
   `CREATE TABLE IF NOT EXISTS pending_registrations (
     email TEXT PRIMARY KEY,
     otp_code TEXT NOT NULL,
-    user_data TEXT NOT NULL,
+    user_data TEXT NOT NULL DEFAULT '{}',
+    pending_user_id TEXT,
+    username TEXT,
+    display_name TEXT,
+    password_hash TEXT,
+    phone TEXT,
+    age INTEGER,
+    preferred_currency TEXT,
+    wallet_currency TEXT,
+    secondary_currency TEXT,
+    avatar_color TEXT,
+    avatar_image TEXT,
+    created_at_iso TEXT,
     expires_at INTEGER NOT NULL,
     failed_attempts INTEGER DEFAULT 0,
     created_at INTEGER NOT NULL
@@ -365,11 +377,120 @@ export const D1_SCHEMA_STATEMENTS = [
     created_at INTEGER NOT NULL
   );`,
   'CREATE INDEX IF NOT EXISTS idx_user_backup_codes_user_id ON user_backup_codes(user_id);',
+  `CREATE TABLE IF NOT EXISTS user_devices (
+    id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL,
+    device_signature TEXT NOT NULL,
+    device_id TEXT,
+    ip TEXT,
+    browser_family TEXT,
+    is_origin_device INTEGER NOT NULL DEFAULT 0,
+    first_seen_at INTEGER,
+    last_seen_at INTEGER,
+    is_known INTEGER NOT NULL DEFAULT 1
+  );`,
+  'CREATE INDEX IF NOT EXISTS idx_user_devices_user_id ON user_devices(user_id);',
+  `CREATE TABLE IF NOT EXISTS user_security_events (
+    id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL,
+    event_type TEXT NOT NULL,
+    timestamp INTEGER NOT NULL,
+    device_signature TEXT,
+    browser_key TEXT,
+    ip TEXT,
+    device_id TEXT,
+    method TEXT,
+    is_new_device_or_ip INTEGER NOT NULL DEFAULT 0
+  );`,
+  'CREATE INDEX IF NOT EXISTS idx_user_security_events_user_id ON user_security_events(user_id, timestamp DESC);',
+  `CREATE TABLE IF NOT EXISTS user_password_history (
+    id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL,
+    password_hash TEXT NOT NULL,
+    created_at INTEGER NOT NULL
+  );`,
+  'CREATE INDEX IF NOT EXISTS idx_user_password_history_user_id ON user_password_history(user_id, created_at ASC);',
+  `CREATE TABLE IF NOT EXISTS user_previous_emails (
+    id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL,
+    email TEXT NOT NULL,
+    created_at INTEGER NOT NULL
+  );`,
+  'CREATE INDEX IF NOT EXISTS idx_user_previous_emails_user_id ON user_previous_emails(user_id);',
+  'CREATE INDEX IF NOT EXISTS idx_user_previous_emails_email ON user_previous_emails(email);',
   `CREATE TABLE IF NOT EXISTS revoked_users (
     user_id TEXT PRIMARY KEY,
     revoked_at INTEGER NOT NULL
   );`,
   'CREATE INDEX IF NOT EXISTS idx_revoked_users_revoked_at ON revoked_users(revoked_at);',
+  `CREATE TABLE IF NOT EXISTS pending_security_actions (
+    action_key TEXT PRIMARY KEY,
+    action_type TEXT NOT NULL,
+    user_id TEXT,
+    email TEXT,
+    token_hash TEXT,
+    payload TEXT,
+    expires_at INTEGER NOT NULL,
+    failed_attempts INTEGER NOT NULL DEFAULT 0,
+    created_at INTEGER NOT NULL
+  );`,
+  'CREATE INDEX IF NOT EXISTS idx_pending_sec_actions_type_expires ON pending_security_actions(action_type, expires_at);',
+  `CREATE TABLE IF NOT EXISTS one_time_tokens (
+    token_key TEXT PRIMARY KEY,
+    token_type TEXT NOT NULL,
+    user_id TEXT,
+    action TEXT,
+    payload TEXT,
+    expires_at INTEGER NOT NULL,
+    consumed_at INTEGER,
+    created_at INTEGER NOT NULL
+  );`,
+  'CREATE INDEX IF NOT EXISTS idx_one_time_tokens_expires ON one_time_tokens(expires_at);',
+  `CREATE TABLE IF NOT EXISTS rate_limit_events (
+    id TEXT PRIMARY KEY,
+    quota_type TEXT NOT NULL,
+    owner_key TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    expires_at INTEGER NOT NULL
+  );`,
+  'CREATE INDEX IF NOT EXISTS idx_rate_limit_events_lookup ON rate_limit_events(quota_type, owner_key, created_at);',
+  'CREATE INDEX IF NOT EXISTS idx_rate_limit_events_expires ON rate_limit_events(expires_at);',
+  `CREATE TABLE IF NOT EXISTS bot_challenges (
+    challenge_id TEXT PRIMARY KEY,
+    payload TEXT NOT NULL,
+    expires_at INTEGER NOT NULL,
+    consumed_at INTEGER,
+    created_at INTEGER NOT NULL
+  );`,
+  'CREATE INDEX IF NOT EXISTS idx_bot_challenges_expires ON bot_challenges(expires_at);',
+  `CREATE TABLE IF NOT EXISTS handshakes (
+    token TEXT PRIMARY KEY,
+    payload TEXT NOT NULL,
+    expires_at INTEGER NOT NULL,
+    consumed_at INTEGER,
+    created_at INTEGER NOT NULL
+  );`,
+  'CREATE INDEX IF NOT EXISTS idx_handshakes_expires ON handshakes(expires_at);',
+  `CREATE TABLE IF NOT EXISTS batch_jobs (
+    batch_key TEXT PRIMARY KEY,
+    owner_key TEXT NOT NULL,
+    total_chunks INTEGER NOT NULL DEFAULT 0,
+    status TEXT NOT NULL DEFAULT 'PENDING',
+    meta TEXT,
+    expires_at INTEGER,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+  );`,
+  'CREATE INDEX IF NOT EXISTS idx_batch_jobs_owner ON batch_jobs(owner_key);',
+  `CREATE TABLE IF NOT EXISTS batch_job_items (
+    id TEXT PRIMARY KEY,
+    batch_key TEXT NOT NULL,
+    chunk_index INTEGER NOT NULL,
+    payload TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'READY',
+    created_at INTEGER NOT NULL
+  );`,
+  'CREATE INDEX IF NOT EXISTS idx_batch_job_items_batch ON batch_job_items(batch_key, chunk_index);',
 ];
 
 export async function ensureD1Table(): Promise<boolean> {
@@ -393,6 +514,18 @@ export async function ensureD1Table(): Promise<boolean> {
         'ALTER TABLE contacts ADD COLUMN ledger_key TEXT;',
         'ALTER TABLE transactions ADD COLUMN ledger_key TEXT;',
         'ALTER TABLE transactions ADD COLUMN tx_id TEXT;',
+        'ALTER TABLE pending_registrations ADD COLUMN pending_user_id TEXT;',
+        'ALTER TABLE pending_registrations ADD COLUMN username TEXT;',
+        'ALTER TABLE pending_registrations ADD COLUMN display_name TEXT;',
+        'ALTER TABLE pending_registrations ADD COLUMN password_hash TEXT;',
+        'ALTER TABLE pending_registrations ADD COLUMN phone TEXT;',
+        'ALTER TABLE pending_registrations ADD COLUMN age INTEGER;',
+        'ALTER TABLE pending_registrations ADD COLUMN preferred_currency TEXT;',
+        'ALTER TABLE pending_registrations ADD COLUMN wallet_currency TEXT;',
+        'ALTER TABLE pending_registrations ADD COLUMN secondary_currency TEXT;',
+        'ALTER TABLE pending_registrations ADD COLUMN avatar_color TEXT;',
+        'ALTER TABLE pending_registrations ADD COLUMN avatar_image TEXT;',
+        'ALTER TABLE pending_registrations ADD COLUMN created_at_iso TEXT;',
       ];
 
       // Fast path: Cloudflare D1 REST /query supports multi-statement SQL in 1 HTTP roundtrip
@@ -845,7 +978,18 @@ export async function clearCloudflareDatabase(): Promise<boolean> {
       await queryCloudflareD1('DELETE FROM idempotency_keys;');
       await queryCloudflareD1('DELETE FROM user_sessions;');
       await queryCloudflareD1('DELETE FROM user_backup_codes;');
+      await queryCloudflareD1('DELETE FROM user_devices;');
+      await queryCloudflareD1('DELETE FROM user_security_events;');
+      await queryCloudflareD1('DELETE FROM user_password_history;');
+      await queryCloudflareD1('DELETE FROM user_previous_emails;');
       await queryCloudflareD1('DELETE FROM revoked_users;');
+      await queryCloudflareD1('DELETE FROM pending_security_actions;');
+      await queryCloudflareD1('DELETE FROM one_time_tokens;');
+      await queryCloudflareD1('DELETE FROM rate_limit_events;');
+      await queryCloudflareD1('DELETE FROM bot_challenges;');
+      await queryCloudflareD1('DELETE FROM handshakes;');
+      await queryCloudflareD1('DELETE FROM batch_job_items;');
+      await queryCloudflareD1('DELETE FROM batch_jobs;');
       await queryCloudflareD1('DELETE FROM fairshare_kv;');
     }
     if (cfg.kvNamespaceId) {
@@ -1009,6 +1153,7 @@ export function buildD1LedgerMetadataPayload(entry: any): any {
     deletedTransactionIds: _dtx,
     deletedContactIds: _dc,
     unfriendedPeers: _up,
+    processedIdempotencyOps: _pio,
     ...meta
   } = entry || {};
   return {
@@ -1973,7 +2118,7 @@ export async function queryD1NotificationItemsPage(
   const offset = Math.max(0, Math.floor(options.offset ?? 0));
   const unreadClause = options.unreadOnly ? ' AND is_read = 0' : '';
   const rows = await queryCloudflareD1(
-    `SELECT raw_data FROM notification_items WHERE LOWER(user_key) = ?${unreadClause} ORDER BY created_at DESC LIMIT ? OFFSET ?;`,
+    `SELECT raw_data FROM notification_items WHERE LOWER(user_key) = ?${unreadClause} ORDER BY created_at DESC, notif_id DESC LIMIT ? OFFSET ?;`,
     [cleanKey, limit, offset]
   );
   if (!Array.isArray(rows)) return null;
@@ -2128,6 +2273,20 @@ export async function queryD1UserAccounts(ownerUserId: string): Promise<any[] | 
       try { return JSON.parse(r.raw_data); } catch { return null; }
     })
     .filter(Boolean);
+}
+
+/**
+ * Directly deletes unverified sub-accounts older than the given Unix-ms cutoff from D1 `user_accounts`.
+ * Returns true on success (including 0 deleted rows), or false if D1 returned an error.
+ */
+export async function deleteExpiredUnverifiedD1UserAccounts(cutoffMs: number): Promise<boolean> {
+  const safeCutoff = Math.floor(Number(cutoffMs));
+  if (!Number.isFinite(safeCutoff) || safeCutoff <= 0) return false;
+  const res = await queryCloudflareD1(
+    'DELETE FROM user_accounts WHERE is_verified = 0 AND created_at > 0 AND created_at < ?;',
+    [safeCutoff]
+  ).catch(() => null);
+  return res !== null;
 }
 
 // ============================================================================
@@ -2312,6 +2471,13 @@ export async function queryD1FriendshipsPage(
 
 export type D1TombstoneType = 'TX' | 'CONTACT' | 'UNFRIENDED_PEER';
 
+export const MAX_D1_LEDGER_TOMBSTONE_IDS = 5000;
+export const MAX_D1_UNFRIENDED_PEERS = 1000;
+
+export function getD1TombstoneCapForType(tombstoneType: D1TombstoneType): number {
+  return tombstoneType === 'UNFRIENDED_PEER' ? MAX_D1_UNFRIENDED_PEERS : MAX_D1_LEDGER_TOMBSTONE_IDS;
+}
+
 const D1_TOMBSTONE_COLUMNS = ['id', 'ledger_key', 'tombstone_type', 'target_id', 'created_at'] as const;
 const D1_TOMBSTONE_BATCH_ROWS = Math.max(1, Math.floor(90 / D1_TOMBSTONE_COLUMNS.length)); // 18 (90 params)
 
@@ -2323,9 +2489,17 @@ function collectLedgerTombstoneSet(entry: any): Map<string, { type: D1TombstoneT
   const map = new Map<string, { type: D1TombstoneType; targetId: string }>();
   const addList = (arr: any, type: D1TombstoneType) => {
     if (!Array.isArray(arr)) return;
+    const deduped: string[] = [];
+    const seen = new Set<string>();
     for (const raw of arr) {
       const tid = String(raw || '').trim();
-      if (!tid) continue;
+      if (!tid || seen.has(tid)) continue;
+      seen.add(tid);
+      deduped.push(tid);
+    }
+    const cap = getD1TombstoneCapForType(type);
+    const capped = deduped.length > cap ? deduped.slice(-cap) : deduped;
+    for (const tid of capped) {
       map.set(`${type}::${tid}`, { type, targetId: tid });
     }
   };
@@ -2412,6 +2586,25 @@ export async function upsertD1LedgerTombstones(
     }
   }
 
+  if (Array.isArray(entry?.deletedTransactionIds) && entry.deletedTransactionIds.length >= MAX_D1_LEDGER_TOMBSTONE_IDS) {
+    await queryCloudflareD1(
+      'DELETE FROM ledger_tombstones WHERE ledger_key = ? AND tombstone_type = ? AND id NOT IN (SELECT id FROM ledger_tombstones WHERE ledger_key = ? AND tombstone_type = ? ORDER BY created_at DESC, id DESC LIMIT ?);',
+      [ledgerKey, 'TX', ledgerKey, 'TX', MAX_D1_LEDGER_TOMBSTONE_IDS]
+    ).catch(() => {});
+  }
+  if (Array.isArray(entry?.deletedContactIds) && entry.deletedContactIds.length >= MAX_D1_LEDGER_TOMBSTONE_IDS) {
+    await queryCloudflareD1(
+      'DELETE FROM ledger_tombstones WHERE ledger_key = ? AND tombstone_type = ? AND id NOT IN (SELECT id FROM ledger_tombstones WHERE ledger_key = ? AND tombstone_type = ? ORDER BY created_at DESC, id DESC LIMIT ?);',
+      [ledgerKey, 'CONTACT', ledgerKey, 'CONTACT', MAX_D1_LEDGER_TOMBSTONE_IDS]
+    ).catch(() => {});
+  }
+  if (Array.isArray(entry?.unfriendedPeers) && entry.unfriendedPeers.length >= MAX_D1_UNFRIENDED_PEERS) {
+    await queryCloudflareD1(
+      'DELETE FROM ledger_tombstones WHERE ledger_key = ? AND tombstone_type = ? AND id NOT IN (SELECT id FROM ledger_tombstones WHERE ledger_key = ? AND tombstone_type = ? ORDER BY created_at DESC, id DESC LIMIT ?);',
+      [ledgerKey, 'UNFRIENDED_PEER', ledgerKey, 'UNFRIENDED_PEER', MAX_D1_UNFRIENDED_PEERS]
+    ).catch(() => {});
+  }
+
   return { ok: true, tombstoneRowIdsToDelete };
 }
 
@@ -2459,6 +2652,51 @@ export async function getD1IdempotencyEntry(
 
 export async function pruneD1ExpiredIdempotencyEntries(nowMs: number = Date.now()): Promise<void> {
   await queryCloudflareD1('DELETE FROM idempotency_keys WHERE expires_at <= ?;', [Math.floor(nowMs)]).catch(() => {});
+}
+
+const D1_IDEMP_COLUMNS = ['idemp_key', 'status_code', 'response_body', 'created_at', 'expires_at'] as const;
+const D1_IDEMP_BATCH_ROWS = Math.max(1, Math.floor(90 / D1_IDEMP_COLUMNS.length)); // 18 (90 params)
+
+export async function syncD1ProcessedIdempotencyOps(
+  ops: Array<{ key: string; status?: number; body: any; at?: string }>,
+  ttlMs: number = 24 * 60 * 60 * 1000
+): Promise<{ ok: boolean; written: number }> {
+  if (!Array.isArray(ops) || ops.length === 0) return { ok: true, written: 0 };
+  const now = Date.now();
+  const safeTtl = Math.max(1000, Math.floor(ttlMs));
+  const deduped = new Map<string, { status: number; body: any; createdAt: number; expiresAt: number }>();
+  for (const op of ops) {
+    const cleanKey = String(op?.key || '').trim();
+    if (!cleanKey || op?.body === undefined) continue;
+    const createdAt = toUnixMs(op?.at, now);
+    const expiresAt = createdAt + safeTtl;
+    if (expiresAt <= now) continue;
+    deduped.set(cleanKey, {
+      status: typeof op?.status === 'number' && Number.isFinite(op.status) ? op.status : 200,
+      body: op.body,
+      createdAt,
+      expiresAt,
+    });
+  }
+  const rows = Array.from(deduped.entries());
+  if (rows.length === 0) return { ok: true, written: 0 };
+
+  const colList = D1_IDEMP_COLUMNS.join(', ');
+  const rowPh = `(${D1_IDEMP_COLUMNS.map(() => '?').join(', ')})`;
+  let written = 0;
+  for (let i = 0; i < rows.length; i += D1_IDEMP_BATCH_ROWS) {
+    const chunk = rows.slice(i, i + D1_IDEMP_BATCH_ROWS);
+    const sql = `INSERT OR REPLACE INTO idempotency_keys (${colList}) VALUES ${chunk.map(() => rowPh).join(', ')};`;
+    const params = chunk.flatMap(([k, v]) => [k, v.status, JSON.stringify(v.body ?? null), v.createdAt, v.expiresAt]);
+    let ok = false;
+    for (let attempt = 0; attempt < 2 && !ok; attempt++) {
+      if (attempt > 0) await new Promise((r) => setTimeout(r, 80));
+      ok = (await queryCloudflareD1(sql, params)) !== null;
+    }
+    if (!ok) return { ok: false, written };
+    written += chunk.length;
+  }
+  return { ok: true, written };
 }
 
 // --- user_sessions ---
@@ -2544,7 +2782,7 @@ export async function syncD1UserSessions(
     let existingRows: any[] | null = null;
     for (let attempt = 0; attempt < 2 && !Array.isArray(existingRows); attempt++) {
       if (attempt > 0) await new Promise((r) => setTimeout(r, 80));
-      existingRows = await queryCloudflareD1('SELECT id FROM user_sessions WHERE user_id = ?;', [cleanUid]);
+      existingRows = await queryCloudflareD1('SELECT id FROM user_sessions WHERE LOWER(user_id) = ?;', [cleanUid]);
     }
     if (Array.isArray(existingRows)) {
       rowIdsToDelete = existingRows
@@ -2561,10 +2799,22 @@ export async function syncD1UserSessions(
   return { ok: true };
 }
 
-export async function deleteD1UserSessions(userId: string): Promise<void> {
+export async function deleteD1UserSessionById(userId: string, sessionId: string): Promise<boolean> {
   const cleanUid = String(userId || '').trim().toLowerCase();
-  if (!cleanUid) return;
-  await queryCloudflareD1('DELETE FROM user_sessions WHERE LOWER(user_id) = ?;', [cleanUid]).catch(() => {});
+  const cleanSid = String(sessionId || '').trim();
+  if (!cleanUid || !cleanSid) return false;
+  const res = await queryCloudflareD1(
+    'DELETE FROM user_sessions WHERE LOWER(user_id) = ? AND session_id = ?;',
+    [cleanUid, cleanSid]
+  ).catch(() => null);
+  return res !== null;
+}
+
+export async function deleteD1UserSessions(userId: string): Promise<boolean> {
+  const cleanUid = String(userId || '').trim().toLowerCase();
+  if (!cleanUid) return true;
+  const res = await queryCloudflareD1('DELETE FROM user_sessions WHERE LOWER(user_id) = ?;', [cleanUid]).catch(() => null);
+  return res !== null;
 }
 
 export async function loadD1UserSessions(userId: string): Promise<any[] | null> {
@@ -2639,7 +2889,7 @@ export async function syncD1UserBackupCodes(
     let existingRows: any[] | null = null;
     for (let attempt = 0; attempt < 2 && !Array.isArray(existingRows); attempt++) {
       if (attempt > 0) await new Promise((r) => setTimeout(r, 80));
-      existingRows = await queryCloudflareD1('SELECT id FROM user_backup_codes WHERE user_id = ?;', [cleanUid]);
+      existingRows = await queryCloudflareD1('SELECT id FROM user_backup_codes WHERE LOWER(user_id) = ?;', [cleanUid]);
     }
     if (Array.isArray(existingRows)) {
       rowIdsToDelete = existingRows
@@ -2656,10 +2906,11 @@ export async function syncD1UserBackupCodes(
   return { ok: true };
 }
 
-export async function deleteD1UserBackupCodes(userId: string): Promise<void> {
+export async function deleteD1UserBackupCodes(userId: string): Promise<boolean> {
   const cleanUid = String(userId || '').trim().toLowerCase();
-  if (!cleanUid) return;
-  await queryCloudflareD1('DELETE FROM user_backup_codes WHERE LOWER(user_id) = ?;', [cleanUid]).catch(() => {});
+  if (!cleanUid) return true;
+  const res = await queryCloudflareD1('DELETE FROM user_backup_codes WHERE LOWER(user_id) = ?;', [cleanUid]).catch(() => null);
+  return res !== null;
 }
 
 export async function loadD1UserBackupCodes(userId: string): Promise<string[] | null> {
@@ -2671,6 +2922,574 @@ export async function loadD1UserBackupCodes(userId: string): Promise<string[] | 
   ).catch(() => null);
   if (!Array.isArray(rows)) return null;
   return rows.map((r: any) => String(r?.code_hash || '')).filter(Boolean);
+}
+
+// --- user_devices ---
+
+const D1_USER_DEVICE_COLUMNS = [
+  'id',
+  'user_id',
+  'device_signature',
+  'device_id',
+  'ip',
+  'browser_family',
+  'is_origin_device',
+  'first_seen_at',
+  'last_seen_at',
+  'is_known',
+] as const;
+const D1_USER_DEVICE_BATCH_ROWS = Math.max(1, Math.floor(90 / D1_USER_DEVICE_COLUMNS.length)); // 9 (90 params)
+
+export function makeD1UserDeviceRowId(userId: string, deviceSignature: string): string {
+  const digest = crypto.createHash('sha256').update(String(deviceSignature || '')).digest('hex').slice(0, 32);
+  return `${String(userId || '').trim().toLowerCase()}::${digest}`;
+}
+
+function collectNormalizedUserDevices(
+  knownDevices: string[] | undefined,
+  deviceTrustRecords: Record<string, any> | undefined
+): Array<{
+  deviceSignature: string;
+  deviceId: string | null;
+  ip: string | null;
+  browserFamily: string | null;
+  isOriginDevice: number;
+  firstSeenAt: number | null;
+  lastSeenAt: number | null;
+  isKnown: number;
+}> {
+  const knownSet = new Set(
+    (Array.isArray(knownDevices) ? knownDevices : []).map((d) => String(d || '').trim()).filter(Boolean)
+  );
+  const trustMap = deviceTrustRecords && typeof deviceTrustRecords === 'object' ? deviceTrustRecords : {};
+  const allSigs = new Set<string>([...knownSet, ...Object.keys(trustMap).map((k) => String(k || '').trim()).filter(Boolean)]);
+  const out: Array<{
+    deviceSignature: string;
+    deviceId: string | null;
+    ip: string | null;
+    browserFamily: string | null;
+    isOriginDevice: number;
+    firstSeenAt: number | null;
+    lastSeenAt: number | null;
+    isKnown: number;
+  }> = [];
+  for (const sig of allSigs) {
+    const rec = trustMap[sig] && typeof trustMap[sig] === 'object' ? trustMap[sig] : null;
+    out.push({
+      deviceSignature: sig,
+      deviceId: rec?.deviceId ? String(rec.deviceId).slice(0, 128) : null,
+      ip: rec?.ip ? String(rec.ip).slice(0, 128) : null,
+      browserFamily: rec?.browserFamily ? String(rec.browserFamily).slice(0, 64) : null,
+      isOriginDevice: rec?.isOriginDevice ? 1 : 0,
+      firstSeenAt: rec?.firstSeenAt ? toUnixMs(rec.firstSeenAt, 0) : null,
+      lastSeenAt: rec?.lastSeenAt ? toUnixMs(rec.lastSeenAt, 0) : null,
+      isKnown: knownSet.has(sig) ? 1 : 0,
+    });
+  }
+  return out;
+}
+
+export async function syncD1UserDevices(
+  userId: string,
+  nextKnownDevices: string[] | undefined,
+  nextTrustRecords: Record<string, any> | undefined,
+  prevKnownDevices: string[] | null,
+  prevTrustRecords: Record<string, any> | null
+): Promise<{ ok: boolean }> {
+  const cleanUid = String(userId || '').trim().toLowerCase();
+  if (!cleanUid) return { ok: true };
+  const nextList = collectNormalizedUserDevices(nextKnownDevices, nextTrustRecords);
+  const hasPrev = prevKnownDevices !== null || prevTrustRecords !== null;
+  const prevBySig = new Map<string, string>();
+  if (hasPrev) {
+    for (const d of collectNormalizedUserDevices(prevKnownDevices || undefined, prevTrustRecords || undefined)) {
+      prevBySig.set(d.deviceSignature, JSON.stringify(d));
+    }
+  }
+  const toUpsert = hasPrev ? nextList.filter((d) => prevBySig.get(d.deviceSignature) !== JSON.stringify(d)) : nextList;
+  const nextSigs = new Set(nextList.map((d) => d.deviceSignature));
+  let rowIdsToDelete: string[] = hasPrev
+    ? Array.from(prevBySig.keys())
+        .filter((sig) => !nextSigs.has(sig))
+        .map((sig) => makeD1UserDeviceRowId(cleanUid, sig))
+    : [];
+
+  if (toUpsert.length > 0) {
+    const colList = D1_USER_DEVICE_COLUMNS.join(', ');
+    const rowPh = `(${D1_USER_DEVICE_COLUMNS.map(() => '?').join(', ')})`;
+    for (let i = 0; i < toUpsert.length; i += D1_USER_DEVICE_BATCH_ROWS) {
+      const chunk = toUpsert.slice(i, i + D1_USER_DEVICE_BATCH_ROWS);
+      const sql = `INSERT OR REPLACE INTO user_devices (${colList}) VALUES ${chunk.map(() => rowPh).join(', ')};`;
+      const params = chunk.flatMap((d) => [
+        makeD1UserDeviceRowId(cleanUid, d.deviceSignature),
+        cleanUid,
+        d.deviceSignature,
+        d.deviceId,
+        d.ip,
+        d.browserFamily,
+        d.isOriginDevice,
+        d.firstSeenAt,
+        d.lastSeenAt,
+        d.isKnown,
+      ]);
+      let ok = false;
+      for (let attempt = 0; attempt < 2 && !ok; attempt++) {
+        if (attempt > 0) await new Promise((r) => setTimeout(r, 80));
+        ok = (await queryCloudflareD1(sql, params)) !== null;
+      }
+      if (!ok) return { ok: false };
+    }
+  }
+
+  if (!hasPrev) {
+    const keepIds = new Set(nextList.map((d) => makeD1UserDeviceRowId(cleanUid, d.deviceSignature)));
+    let existingRows: any[] | null = null;
+    for (let attempt = 0; attempt < 2 && !Array.isArray(existingRows); attempt++) {
+      if (attempt > 0) await new Promise((r) => setTimeout(r, 80));
+      existingRows = await queryCloudflareD1('SELECT id FROM user_devices WHERE LOWER(user_id) = ?;', [cleanUid]);
+    }
+    if (Array.isArray(existingRows)) {
+      rowIdsToDelete = existingRows
+        .map((r: any) => String(r?.id || ''))
+        .filter((id: string) => id && !keepIds.has(id));
+    }
+  }
+
+  for (let i = 0; i < rowIdsToDelete.length; i += D1_IN_CHUNK_SIZE) {
+    const chunk = rowIdsToDelete.slice(i, i + D1_IN_CHUNK_SIZE);
+    const ph = chunk.map(() => '?').join(', ');
+    await queryCloudflareD1(`DELETE FROM user_devices WHERE id IN (${ph});`, chunk).catch(() => {});
+  }
+  return { ok: true };
+}
+
+export async function deleteD1UserDevices(userId: string): Promise<boolean> {
+  const cleanUid = String(userId || '').trim().toLowerCase();
+  if (!cleanUid) return true;
+  const res = await queryCloudflareD1('DELETE FROM user_devices WHERE LOWER(user_id) = ?;', [cleanUid]).catch(() => null);
+  return res !== null;
+}
+
+export async function loadD1UserDevices(
+  userId: string
+): Promise<{ knownDevices: string[]; deviceTrustRecords: Record<string, any> } | null> {
+  const cleanUid = String(userId || '').trim().toLowerCase();
+  if (!cleanUid) return { knownDevices: [], deviceTrustRecords: {} };
+  const rows = await queryCloudflareD1(
+    'SELECT device_signature, device_id, ip, browser_family, is_origin_device, first_seen_at, last_seen_at, is_known FROM user_devices WHERE LOWER(user_id) = ?;',
+    [cleanUid]
+  ).catch(() => null);
+  if (!Array.isArray(rows)) return null;
+  const knownDevices: string[] = [];
+  const deviceTrustRecords: Record<string, any> = {};
+  for (const r of rows) {
+    const sig = String(r?.device_signature || '').trim();
+    if (!sig) continue;
+    if (Number(r?.is_known ?? 1) !== 0) {
+      knownDevices.push(sig);
+    }
+    if (r?.first_seen_at !== null && r?.first_seen_at !== undefined) {
+      deviceTrustRecords[sig] = {
+        firstSeenAt: Number(r.first_seen_at || 0),
+        lastSeenAt: Number(r.last_seen_at || r.first_seen_at || 0),
+        ip: String(r.ip || ''),
+        deviceId: String(r.device_id || ''),
+        ...(r.browser_family ? { browserFamily: String(r.browser_family) } : {}),
+        ...(Number(r.is_origin_device || 0) !== 0 ? { isOriginDevice: true } : {}),
+      };
+    }
+  }
+  return { knownDevices, deviceTrustRecords };
+}
+
+// --- user_security_events ---
+
+const D1_SEC_EVENT_COLUMNS = [
+  'id',
+  'user_id',
+  'event_type',
+  'timestamp',
+  'device_signature',
+  'browser_key',
+  'ip',
+  'device_id',
+  'method',
+  'is_new_device_or_ip',
+] as const;
+const D1_SEC_EVENT_BATCH_ROWS = Math.max(1, Math.floor(90 / D1_SEC_EVENT_COLUMNS.length)); // 9 (90 params)
+
+export function makeD1UserSecurityEventRowId(userId: string, ev: any): string {
+  const key = `${ev?.timestamp || 0}|${ev?.deviceSignature || ''}|${ev?.deviceId || ''}|${ev?.ip || ''}|${ev?.method || ''}`;
+  const digest = crypto.createHash('sha256').update(key).digest('hex').slice(0, 32);
+  return `${String(userId || '').trim().toLowerCase()}::PASSWORD_CHANGE::${digest}`;
+}
+
+export async function syncD1UserSecurityEvents(
+  userId: string,
+  nextEvents: any[] | undefined,
+  prevEvents: any[] | null
+): Promise<{ ok: boolean }> {
+  const cleanUid = String(userId || '').trim().toLowerCase();
+  if (!cleanUid) return { ok: true };
+  const nextArr = (Array.isArray(nextEvents) ? nextEvents : []).filter((e) => e && typeof e === 'object');
+  const prevById = new Map<string, string>();
+  if (Array.isArray(prevEvents)) {
+    for (const e of prevEvents) {
+      if (!e || typeof e !== 'object') continue;
+      prevById.set(makeD1UserSecurityEventRowId(cleanUid, e), JSON.stringify(e));
+    }
+  }
+  const nextById = new Map<string, any>();
+  for (const e of nextArr) {
+    nextById.set(makeD1UserSecurityEventRowId(cleanUid, e), e);
+  }
+  const toUpsert = prevEvents
+    ? Array.from(nextById.entries()).filter(([id, e]) => prevById.get(id) !== JSON.stringify(e))
+    : Array.from(nextById.entries());
+  let rowIdsToDelete = prevEvents
+    ? Array.from(prevById.keys()).filter((id) => !nextById.has(id))
+    : [];
+
+  if (toUpsert.length > 0) {
+    const now = Date.now();
+    const colList = D1_SEC_EVENT_COLUMNS.join(', ');
+    const rowPh = `(${D1_SEC_EVENT_COLUMNS.map(() => '?').join(', ')})`;
+    for (let i = 0; i < toUpsert.length; i += D1_SEC_EVENT_BATCH_ROWS) {
+      const chunk = toUpsert.slice(i, i + D1_SEC_EVENT_BATCH_ROWS);
+      const sql = `INSERT OR REPLACE INTO user_security_events (${colList}) VALUES ${chunk.map(() => rowPh).join(', ')};`;
+      const params = chunk.flatMap(([rowId, e]) => [
+        rowId,
+        cleanUid,
+        'PASSWORD_CHANGE',
+        toUnixMs(e?.timestamp, now),
+        e?.deviceSignature ? String(e.deviceSignature).slice(0, 256) : null,
+        e?.browserKey ? String(e.browserKey).slice(0, 128) : null,
+        e?.ip ? String(e.ip).slice(0, 128) : null,
+        e?.deviceId ? String(e.deviceId).slice(0, 128) : null,
+        e?.method ? String(e.method).slice(0, 32) : null,
+        e?.isNewDeviceOrIp ? 1 : 0,
+      ]);
+      let ok = false;
+      for (let attempt = 0; attempt < 2 && !ok; attempt++) {
+        if (attempt > 0) await new Promise((r) => setTimeout(r, 80));
+        ok = (await queryCloudflareD1(sql, params)) !== null;
+      }
+      if (!ok) return { ok: false };
+    }
+  }
+
+  if (!prevEvents) {
+    let existingRows: any[] | null = null;
+    for (let attempt = 0; attempt < 2 && !Array.isArray(existingRows); attempt++) {
+      if (attempt > 0) await new Promise((r) => setTimeout(r, 80));
+      existingRows = await queryCloudflareD1('SELECT id FROM user_security_events WHERE LOWER(user_id) = ?;', [cleanUid]);
+    }
+    if (Array.isArray(existingRows)) {
+      rowIdsToDelete = existingRows
+        .map((r: any) => String(r?.id || ''))
+        .filter((id: string) => id && !nextById.has(id));
+    }
+  }
+
+  for (let i = 0; i < rowIdsToDelete.length; i += D1_IN_CHUNK_SIZE) {
+    const chunk = rowIdsToDelete.slice(i, i + D1_IN_CHUNK_SIZE);
+    const ph = chunk.map(() => '?').join(', ');
+    await queryCloudflareD1(`DELETE FROM user_security_events WHERE id IN (${ph});`, chunk).catch(() => {});
+  }
+  return { ok: true };
+}
+
+export async function deleteD1UserSecurityEvents(userId: string): Promise<boolean> {
+  const cleanUid = String(userId || '').trim().toLowerCase();
+  if (!cleanUid) return true;
+  const res = await queryCloudflareD1('DELETE FROM user_security_events WHERE LOWER(user_id) = ?;', [cleanUid]).catch(() => null);
+  return res !== null;
+}
+
+export async function loadD1UserSecurityEvents(userId: string): Promise<any[] | null> {
+  const cleanUid = String(userId || '').trim().toLowerCase();
+  if (!cleanUid) return [];
+  const rows = await queryCloudflareD1(
+    'SELECT timestamp, device_signature, browser_key, ip, device_id, method, is_new_device_or_ip FROM user_security_events WHERE LOWER(user_id) = ? ORDER BY timestamp ASC;',
+    [cleanUid]
+  ).catch(() => null);
+  if (!Array.isArray(rows)) return null;
+  return rows.map((r: any) => ({
+    timestamp: Number(r.timestamp || 0),
+    deviceSignature: String(r.device_signature || ''),
+    ...(r.browser_key ? { browserKey: String(r.browser_key) } : {}),
+    ip: String(r.ip || ''),
+    deviceId: String(r.device_id || ''),
+    method: r.method === 'OTP' ? 'OTP' : 'DIRECT',
+    isNewDeviceOrIp: Number(r.is_new_device_or_ip || 0) !== 0,
+  }));
+}
+
+// --- user_password_history ---
+
+const D1_PW_HIST_COLUMNS = ['id', 'user_id', 'password_hash', 'created_at'] as const;
+const D1_PW_HIST_BATCH_ROWS = Math.max(1, Math.floor(90 / D1_PW_HIST_COLUMNS.length)); // 22 (88 params)
+
+export function makeD1PasswordHistoryRowId(userId: string, passwordHash: string): string {
+  const digest = crypto.createHash('sha256').update(String(passwordHash || '')).digest('hex').slice(0, 32);
+  return `${String(userId || '').trim().toLowerCase()}::${digest}`;
+}
+
+export async function syncD1UserPasswordHistory(
+  userId: string,
+  nextHistory: string[] | undefined,
+  prevHistory: string[] | null
+): Promise<{ ok: boolean }> {
+  const cleanUid = String(userId || '').trim().toLowerCase();
+  if (!cleanUid) return { ok: true };
+  const nextArr = Array.from(
+    new Set((Array.isArray(nextHistory) ? nextHistory : []).filter((h) => typeof h === 'string' && h.trim()))
+  );
+  const prevSet = new Set(
+    Array.isArray(prevHistory) ? prevHistory.filter((h) => typeof h === 'string' && h.trim()) : []
+  );
+  const nextSet = new Set(nextArr);
+  const toUpsert = prevHistory ? nextArr.filter((h) => !prevSet.has(h)) : nextArr;
+  let rowIdsToDelete = prevHistory
+    ? Array.from(prevSet)
+        .filter((h) => !nextSet.has(h))
+        .map((h) => makeD1PasswordHistoryRowId(cleanUid, h))
+    : [];
+
+  if (toUpsert.length > 0) {
+    const baseNow = Date.now();
+    const colList = D1_PW_HIST_COLUMNS.join(', ');
+    const rowPh = `(${D1_PW_HIST_COLUMNS.map(() => '?').join(', ')})`;
+    for (let i = 0; i < toUpsert.length; i += D1_PW_HIST_BATCH_ROWS) {
+      const chunk = toUpsert.slice(i, i + D1_PW_HIST_BATCH_ROWS);
+      const sql = `INSERT OR REPLACE INTO user_password_history (${colList}) VALUES ${chunk.map(() => rowPh).join(', ')};`;
+      const params = chunk.flatMap((hash, idx) => [
+        makeD1PasswordHistoryRowId(cleanUid, hash),
+        cleanUid,
+        hash,
+        baseNow + i + idx,
+      ]);
+      let ok = false;
+      for (let attempt = 0; attempt < 2 && !ok; attempt++) {
+        if (attempt > 0) await new Promise((r) => setTimeout(r, 80));
+        ok = (await queryCloudflareD1(sql, params)) !== null;
+      }
+      if (!ok) return { ok: false };
+    }
+  }
+
+  if (!prevHistory) {
+    const keepIds = new Set(nextArr.map((h) => makeD1PasswordHistoryRowId(cleanUid, h)));
+    let existingRows: any[] | null = null;
+    for (let attempt = 0; attempt < 2 && !Array.isArray(existingRows); attempt++) {
+      if (attempt > 0) await new Promise((r) => setTimeout(r, 80));
+      existingRows = await queryCloudflareD1('SELECT id FROM user_password_history WHERE LOWER(user_id) = ?;', [cleanUid]);
+    }
+    if (Array.isArray(existingRows)) {
+      rowIdsToDelete = existingRows
+        .map((r: any) => String(r?.id || ''))
+        .filter((id: string) => id && !keepIds.has(id));
+    }
+  }
+
+  for (let i = 0; i < rowIdsToDelete.length; i += D1_IN_CHUNK_SIZE) {
+    const chunk = rowIdsToDelete.slice(i, i + D1_IN_CHUNK_SIZE);
+    const ph = chunk.map(() => '?').join(', ');
+    await queryCloudflareD1(`DELETE FROM user_password_history WHERE id IN (${ph});`, chunk).catch(() => {});
+  }
+  return { ok: true };
+}
+
+export async function deleteD1UserPasswordHistory(userId: string): Promise<boolean> {
+  const cleanUid = String(userId || '').trim().toLowerCase();
+  if (!cleanUid) return true;
+  const res = await queryCloudflareD1('DELETE FROM user_password_history WHERE LOWER(user_id) = ?;', [cleanUid]).catch(() => null);
+  return res !== null;
+}
+
+export async function loadD1UserPasswordHistory(userId: string): Promise<string[] | null> {
+  const cleanUid = String(userId || '').trim().toLowerCase();
+  if (!cleanUid) return [];
+  const rows = await queryCloudflareD1(
+    'SELECT password_hash FROM user_password_history WHERE LOWER(user_id) = ? ORDER BY created_at ASC;',
+    [cleanUid]
+  ).catch(() => null);
+  if (!Array.isArray(rows)) return null;
+  return rows.map((r: any) => String(r?.password_hash || '')).filter(Boolean);
+}
+
+// --- user_previous_emails ---
+
+const D1_PREV_EMAIL_COLUMNS = ['id', 'user_id', 'email', 'created_at'] as const;
+const D1_PREV_EMAIL_BATCH_ROWS = Math.max(1, Math.floor(90 / D1_PREV_EMAIL_COLUMNS.length)); // 22 (88 params)
+
+export function makeD1PreviousEmailRowId(userId: string, email: string): string {
+  const digest = crypto.createHash('sha256').update(String(email || '').trim().toLowerCase()).digest('hex').slice(0, 32);
+  return `${String(userId || '').trim().toLowerCase()}::${digest}`;
+}
+
+export async function syncD1UserPreviousEmails(
+  userId: string,
+  nextEmails: string[] | undefined,
+  prevEmails: string[] | null
+): Promise<{ ok: boolean }> {
+  const cleanUid = String(userId || '').trim().toLowerCase();
+  if (!cleanUid) return { ok: true };
+  const nextArr = Array.from(
+    new Set((Array.isArray(nextEmails) ? nextEmails : []).map((e) => String(e || '').trim().toLowerCase()).filter(Boolean))
+  );
+  const prevSet = new Set(
+    Array.isArray(prevEmails) ? prevEmails.map((e) => String(e || '').trim().toLowerCase()).filter(Boolean) : []
+  );
+  const nextSet = new Set(nextArr);
+  const toUpsert = prevEmails ? nextArr.filter((e) => !prevSet.has(e)) : nextArr;
+  let rowIdsToDelete = prevEmails
+    ? Array.from(prevSet)
+        .filter((e) => !nextSet.has(e))
+        .map((e) => makeD1PreviousEmailRowId(cleanUid, e))
+    : [];
+
+  if (toUpsert.length > 0) {
+    const baseNow = Date.now();
+    const colList = D1_PREV_EMAIL_COLUMNS.join(', ');
+    const rowPh = `(${D1_PREV_EMAIL_COLUMNS.map(() => '?').join(', ')})`;
+    for (let i = 0; i < toUpsert.length; i += D1_PREV_EMAIL_BATCH_ROWS) {
+      const chunk = toUpsert.slice(i, i + D1_PREV_EMAIL_BATCH_ROWS);
+      const sql = `INSERT OR REPLACE INTO user_previous_emails (${colList}) VALUES ${chunk.map(() => rowPh).join(', ')};`;
+      const params = chunk.flatMap((email, idx) => [
+        makeD1PreviousEmailRowId(cleanUid, email),
+        cleanUid,
+        email,
+        baseNow + i + idx,
+      ]);
+      let ok = false;
+      for (let attempt = 0; attempt < 2 && !ok; attempt++) {
+        if (attempt > 0) await new Promise((r) => setTimeout(r, 80));
+        ok = (await queryCloudflareD1(sql, params)) !== null;
+      }
+      if (!ok) return { ok: false };
+    }
+  }
+
+  if (!prevEmails) {
+    const keepIds = new Set(nextArr.map((e) => makeD1PreviousEmailRowId(cleanUid, e)));
+    let existingRows: any[] | null = null;
+    for (let attempt = 0; attempt < 2 && !Array.isArray(existingRows); attempt++) {
+      if (attempt > 0) await new Promise((r) => setTimeout(r, 80));
+      existingRows = await queryCloudflareD1('SELECT id FROM user_previous_emails WHERE LOWER(user_id) = ?;', [cleanUid]);
+    }
+    if (Array.isArray(existingRows)) {
+      rowIdsToDelete = existingRows
+        .map((r: any) => String(r?.id || ''))
+        .filter((id: string) => id && !keepIds.has(id));
+    }
+  }
+
+  for (let i = 0; i < rowIdsToDelete.length; i += D1_IN_CHUNK_SIZE) {
+    const chunk = rowIdsToDelete.slice(i, i + D1_IN_CHUNK_SIZE);
+    const ph = chunk.map(() => '?').join(', ');
+    await queryCloudflareD1(`DELETE FROM user_previous_emails WHERE id IN (${ph});`, chunk).catch(() => {});
+  }
+  return { ok: true };
+}
+
+export async function deleteD1UserPreviousEmails(userId: string): Promise<boolean> {
+  const cleanUid = String(userId || '').trim().toLowerCase();
+  if (!cleanUid) return true;
+  const res = await queryCloudflareD1('DELETE FROM user_previous_emails WHERE LOWER(user_id) = ?;', [cleanUid]).catch(() => null);
+  return res !== null;
+}
+
+export async function loadD1UserPreviousEmails(userId: string): Promise<string[] | null> {
+  const cleanUid = String(userId || '').trim().toLowerCase();
+  if (!cleanUid) return [];
+  const rows = await queryCloudflareD1(
+    'SELECT email FROM user_previous_emails WHERE LOWER(user_id) = ? ORDER BY created_at ASC;',
+    [cleanUid]
+  ).catch(() => null);
+  if (!Array.isArray(rows)) return null;
+  return rows.map((r: any) => String(r?.email || '').trim().toLowerCase()).filter(Boolean);
+}
+
+export const D1_USER_STORAGE_VERSION = 3;
+
+export function buildD1UserRawDataPayload(user: any): any {
+  const {
+    activeSessions: _as,
+    twoFactorBackupCodes: _bc,
+    knownDevices: _kd,
+    deviceTrustRecords: _dt,
+    passwordChangeEvents: _pe,
+    passwordHistory: _ph,
+    previousEmails: _pm,
+    ...rest
+  } = user || {};
+  return {
+    ...rest,
+    d1StorageVersion: D1_USER_STORAGE_VERSION,
+  };
+}
+
+export async function hydrateD1UserFromChildren<T extends Record<string, any>>(user: T): Promise<T> {
+  if (!user || !user.id) return user;
+  const cleanUid = String(user.id).trim().toLowerCase();
+  const ver = Number(user.d1StorageVersion || 0);
+  const isV2 = ver >= 2;
+  const isV3 = ver >= D1_USER_STORAGE_VERSION;
+  const [sessions, backupCodes, devices, secEvents, pwHistory, prevEmails] = await Promise.all([
+    loadD1UserSessions(cleanUid),
+    loadD1UserBackupCodes(cleanUid),
+    loadD1UserDevices(cleanUid),
+    loadD1UserSecurityEvents(cleanUid),
+    loadD1UserPasswordHistory(cleanUid),
+    loadD1UserPreviousEmails(cleanUid),
+  ]);
+
+  const throw503 = (table: string) => {
+    const err: any = new Error(`Failed to load normalized ${table} for user ${cleanUid}`);
+    err.statusCode = 503;
+    err.retryable = true;
+    throw err;
+  };
+
+  if (sessions === null) {
+    if (isV2) throw503('user_sessions');
+  } else if (sessions.length > 0 || isV2) {
+    (user as any).activeSessions = sessions;
+  }
+
+  if (backupCodes === null) {
+    if (isV2) throw503('user_backup_codes');
+  } else if (backupCodes.length > 0 || isV2) {
+    (user as any).twoFactorBackupCodes = backupCodes;
+  }
+
+  if (devices === null) {
+    if (isV3) throw503('user_devices');
+  } else if (devices.knownDevices.length > 0 || Object.keys(devices.deviceTrustRecords).length > 0 || isV3) {
+    (user as any).knownDevices = devices.knownDevices;
+    (user as any).deviceTrustRecords = devices.deviceTrustRecords;
+  }
+
+  if (secEvents === null) {
+    if (isV3) throw503('user_security_events');
+  } else if (secEvents.length > 0 || isV3) {
+    (user as any).passwordChangeEvents = secEvents;
+  }
+
+  if (pwHistory === null) {
+    if (isV3) throw503('user_password_history');
+  } else if (pwHistory.length > 0 || isV3) {
+    (user as any).passwordHistory = pwHistory;
+  }
+
+  if (prevEmails === null) {
+    if (isV3) throw503('user_previous_emails');
+  } else if (prevEmails.length > 0 || isV3) {
+    (user as any).previousEmails = prevEmails;
+  }
+
+  return user;
 }
 
 // --- revoked_users ---
@@ -2703,4 +3522,543 @@ export async function isD1UserRevoked(userId: string): Promise<boolean | null> {
   ).catch(() => null);
   if (!Array.isArray(rows)) return null;
   return rows.length > 0;
+}
+
+// ============================================================================
+// Phase 4 / Point 6 Normalized D1 Tables:
+//   pending_registrations (explicit columns), pending_security_actions,
+//   one_time_tokens, rate_limit_events, bot_challenges, handshakes,
+//   batch_jobs & batch_job_items
+// ============================================================================
+
+export async function saveD1PendingRegistration(
+  email: string,
+  data: { otp: string; userData: any; expiresAt: number; failedAttempts?: number; lastSentAt?: number }
+): Promise<boolean> {
+  const cleanEmail = String(email || '').trim().toLowerCase();
+  if (!cleanEmail) return false;
+  const u = data?.userData && typeof data.userData === 'object' ? data.userData : {};
+  const hashedPw = u.passwordHash ?? u.password ?? null;
+  const sql = `INSERT OR REPLACE INTO pending_registrations (
+    email, otp_code, user_data,
+    pending_user_id, username, display_name, password_hash, phone, age,
+    preferred_currency, wallet_currency, secondary_currency,
+    avatar_color, avatar_image, created_at_iso,
+    expires_at, failed_attempts, created_at
+  ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);`;
+  const params = [
+    cleanEmail,
+    String(data?.otp || ''),
+    '{}',
+    u.id ? String(u.id) : null,
+    u.username ? String(u.username) : null,
+    u.name ? String(u.name) : null,
+    hashedPw ? String(hashedPw) : null,
+    u.phone ? String(u.phone) : null,
+    typeof u.age === 'number' && Number.isFinite(u.age) ? u.age : null,
+    u.preferredCurrency ? String(u.preferredCurrency) : null,
+    u.walletCurrency ? String(u.walletCurrency) : null,
+    u.secondaryCurrency ? String(u.secondaryCurrency) : null,
+    u.avatarColor ? String(u.avatarColor) : null,
+    u.avatarImage ? String(u.avatarImage) : null,
+    u.createdAt ? String(u.createdAt) : null,
+    Number(data?.expiresAt || 0),
+    Number(data?.failedAttempts || 0),
+    Number(data?.lastSentAt || Date.now()),
+  ];
+  const res = await queryCloudflareD1(sql, params).catch(() => null);
+  return res !== null;
+}
+
+export async function loadD1PendingRegistration(
+  candidates: string[]
+): Promise<{
+  email: string;
+  userData: any;
+  otp: string;
+  expiresAt: number;
+  lastSentAt: number;
+  failedAttempts: number;
+} | null> {
+  const cleanCandidates = Array.from(
+    new Set((candidates || []).map((c) => String(c || '').trim().toLowerCase()).filter(Boolean))
+  );
+  if (cleanCandidates.length === 0) return null;
+  const ph = cleanCandidates.map(() => '?').join(', ');
+  const rows = await queryCloudflareD1(
+    `SELECT email, otp_code, user_data, pending_user_id, username, display_name, password_hash, phone, age, preferred_currency, wallet_currency, secondary_currency, avatar_color, avatar_image, created_at_iso, expires_at, failed_attempts, created_at FROM pending_registrations WHERE LOWER(email) IN (${ph}) LIMIT 1;`,
+    cleanCandidates
+  ).catch(() => null);
+  if (!Array.isArray(rows) || !rows[0]) return null;
+  const r = rows[0];
+  let legacyData: Record<string, any> = {};
+  if (r.user_data && String(r.user_data).trim() && String(r.user_data).trim() !== '{}') {
+    try {
+      const parsed = JSON.parse(String(r.user_data));
+      if (parsed && typeof parsed === 'object') legacyData = parsed;
+    } catch {}
+  }
+  const hasExplicitCols = Boolean(r.pending_user_id || r.username || r.display_name || r.password_hash);
+  const userData = hasExplicitCols
+    ? {
+        ...legacyData,
+        ...(r.pending_user_id ? { id: String(r.pending_user_id) } : {}),
+        email: String(r.email || legacyData.email || ''),
+        ...(r.username ? { username: String(r.username) } : {}),
+        ...(r.display_name ? { name: String(r.display_name) } : {}),
+        ...(r.password_hash ? { password: String(r.password_hash), passwordHash: String(r.password_hash) } : {}),
+        ...(r.phone !== null && r.phone !== undefined ? { phone: String(r.phone) } : {}),
+        ...(r.age !== null && r.age !== undefined ? { age: Number(r.age) } : {}),
+        ...(r.preferred_currency ? { preferredCurrency: String(r.preferred_currency) } : {}),
+        ...(r.wallet_currency ? { walletCurrency: String(r.wallet_currency) } : {}),
+        ...(r.secondary_currency ? { secondaryCurrency: String(r.secondary_currency) } : {}),
+        ...(r.avatar_color ? { avatarColor: String(r.avatar_color) } : {}),
+        ...(r.avatar_image ? { avatarImage: String(r.avatar_image) } : {}),
+        ...(r.created_at_iso ? { createdAt: String(r.created_at_iso) } : {}),
+      }
+    : legacyData;
+  return {
+    email: String(r.email || cleanCandidates[0]),
+    userData,
+    otp: String(r.otp_code || ''),
+    expiresAt: Number(r.expires_at || 0),
+    lastSentAt: Number(r.created_at || Date.now()),
+    failedAttempts: Number(r.failed_attempts || 0),
+  };
+}
+
+// --- pending_security_actions ---
+
+export type D1SecurityActionType = 'verify' | 'reset' | 'email-change' | 'delete';
+
+export async function saveD1PendingSecurityAction(input: {
+  actionKey: string;
+  actionType: D1SecurityActionType;
+  userId?: string;
+  email?: string;
+  tokenHash?: string;
+  payload?: any;
+  expiresAt: number;
+  failedAttempts?: number;
+}): Promise<boolean> {
+  const cleanKey = String(input?.actionKey || '').trim();
+  if (!cleanKey) return false;
+  const now = Date.now();
+  const res = await queryCloudflareD1(
+    'INSERT OR REPLACE INTO pending_security_actions (action_key, action_type, user_id, email, token_hash, payload, expires_at, failed_attempts, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?);',
+    [
+      cleanKey,
+      String(input.actionType),
+      input.userId ? String(input.userId).toLowerCase() : null,
+      input.email ? String(input.email).toLowerCase() : null,
+      input.tokenHash ? String(input.tokenHash) : null,
+      input.payload !== undefined ? JSON.stringify(input.payload) : null,
+      Math.floor(Number(input.expiresAt || 0)),
+      Math.max(0, Math.floor(Number(input.failedAttempts || 0))),
+      now,
+    ]
+  ).catch(() => null);
+  return res !== null;
+}
+
+export async function getD1PendingSecurityAction(
+  actionKey: string,
+  options: { maxAttempts?: number; nowMs?: number } = {}
+): Promise<
+  | { ok: true; record: { actionKey: string; actionType: string; userId?: string; email?: string; tokenHash?: string; payload: any; expiresAt: number; failedAttempts: number } }
+  | { ok: false; reason: 'NOT_FOUND' | 'EXPIRED' | 'MAX_ATTEMPTS' | 'D1_ERROR' }
+> {
+  const cleanKey = String(actionKey || '').trim();
+  if (!cleanKey) return { ok: false, reason: 'NOT_FOUND' };
+  const rows = await queryCloudflareD1(
+    'SELECT action_key, action_type, user_id, email, token_hash, payload, expires_at, failed_attempts FROM pending_security_actions WHERE action_key = ? LIMIT 1;',
+    [cleanKey]
+  ).catch(() => null);
+  if (!Array.isArray(rows)) return { ok: false, reason: 'D1_ERROR' };
+  const r = rows[0];
+  if (!r) return { ok: false, reason: 'NOT_FOUND' };
+  const now = options.nowMs ?? Date.now();
+  const expiresAt = Number(r.expires_at || 0);
+  const failedAttempts = Number(r.failed_attempts || 0);
+  const maxAttempts = options.maxAttempts ?? 5;
+  if (expiresAt <= now) return { ok: false, reason: 'EXPIRED' };
+  if (failedAttempts >= maxAttempts) return { ok: false, reason: 'MAX_ATTEMPTS' };
+  let payload: any = null;
+  if (r.payload) {
+    try { payload = JSON.parse(String(r.payload)); } catch { payload = null; }
+  }
+  return {
+    ok: true,
+    record: {
+      actionKey: String(r.action_key),
+      actionType: String(r.action_type),
+      ...(r.user_id ? { userId: String(r.user_id) } : {}),
+      ...(r.email ? { email: String(r.email) } : {}),
+      ...(r.token_hash ? { tokenHash: String(r.token_hash) } : {}),
+      payload,
+      expiresAt,
+      failedAttempts,
+    },
+  };
+}
+
+export async function incrementD1PendingSecurityActionFailure(actionKey: string): Promise<boolean> {
+  const cleanKey = String(actionKey || '').trim();
+  if (!cleanKey) return false;
+  const res = await queryCloudflareD1(
+    'UPDATE pending_security_actions SET failed_attempts = failed_attempts + 1 WHERE action_key = ? RETURNING action_key;',
+    [cleanKey]
+  ).catch(() => null);
+  return Array.isArray(res) && res.length > 0;
+}
+
+export async function deleteD1PendingSecurityAction(actionKey: string): Promise<boolean> {
+  const cleanKey = String(actionKey || '').trim();
+  if (!cleanKey) return false;
+  const res = await queryCloudflareD1(
+    'DELETE FROM pending_security_actions WHERE action_key = ?;',
+    [cleanKey]
+  ).catch(() => null);
+  return res !== null;
+}
+
+// --- one_time_tokens (replacing fairshare_q:* step-up tokens) ---
+
+export async function saveD1OneTimeToken(input: {
+  tokenKey: string;
+  tokenType: string;
+  userId?: string;
+  action?: string;
+  payload?: any;
+  expiresAt: number;
+}): Promise<boolean> {
+  const cleanKey = String(input?.tokenKey || '').trim();
+  if (!cleanKey) return false;
+  const res = await queryCloudflareD1(
+    'INSERT OR REPLACE INTO one_time_tokens (token_key, token_type, user_id, action, payload, expires_at, consumed_at, created_at) VALUES (?, ?, ?, ?, ?, ?, NULL, ?);',
+    [
+      cleanKey,
+      String(input.tokenType || 'STEP_UP'),
+      input.userId ? String(input.userId).toLowerCase() : null,
+      input.action ? String(input.action) : null,
+      input.payload !== undefined ? JSON.stringify(input.payload) : null,
+      Math.floor(Number(input.expiresAt || 0)),
+      Date.now(),
+    ]
+  ).catch(() => null);
+  return res !== null;
+}
+
+export async function consumeD1OneTimeTokenAtomic(
+  tokenKey: string,
+  nowMs: number = Date.now()
+): Promise<
+  | { ok: true; payload: any; userId?: string; action?: string; expiresAt: number }
+  | { ok: false; reason: 'NOT_FOUND' | 'CONSUMED' | 'EXPIRED' | 'D1_ERROR' }
+> {
+  const cleanKey = String(tokenKey || '').trim();
+  if (!cleanKey) return { ok: false, reason: 'NOT_FOUND' };
+  const rows = await queryCloudflareD1(
+    'SELECT user_id, action, payload, expires_at, consumed_at FROM one_time_tokens WHERE token_key = ? LIMIT 1;',
+    [cleanKey]
+  ).catch(() => null);
+  if (!Array.isArray(rows)) return { ok: false, reason: 'D1_ERROR' };
+  const r = rows[0];
+  if (!r) return { ok: false, reason: 'NOT_FOUND' };
+  if (r.consumed_at !== null && r.consumed_at !== undefined) return { ok: false, reason: 'CONSUMED' };
+  const expiresAt = Number(r.expires_at || 0);
+  if (expiresAt <= nowMs) return { ok: false, reason: 'EXPIRED' };
+  const upd = await queryCloudflareD1(
+    'UPDATE one_time_tokens SET consumed_at = ? WHERE token_key = ? AND consumed_at IS NULL AND expires_at > ? RETURNING token_key;',
+    [Math.floor(nowMs), cleanKey, Math.floor(nowMs)]
+  ).catch(() => null);
+  if (upd === null) return { ok: false, reason: 'D1_ERROR' };
+  if (Array.isArray(upd) && upd.length === 0) return { ok: false, reason: 'CONSUMED' };
+  let payload: any = null;
+  if (r.payload) {
+    try { payload = JSON.parse(String(r.payload)); } catch { payload = null; }
+  }
+  return {
+    ok: true,
+    payload,
+    ...(r.user_id ? { userId: String(r.user_id) } : {}),
+    ...(r.action ? { action: String(r.action) } : {}),
+    expiresAt,
+  };
+}
+
+// --- rate_limit_events (replacing fairshare_rl:* & quota counters) ---
+
+export async function recordD1RateLimitEvent(
+  quotaType: string,
+  ownerKey: string,
+  windowMs: number,
+  nowMs: number = Date.now()
+): Promise<boolean> {
+  const cleanType = String(quotaType || '').trim().toLowerCase();
+  const cleanOwner = String(ownerKey || '').trim().toLowerCase();
+  if (!cleanType || !cleanOwner) return false;
+  const eventId = `${cleanType}::${cleanOwner}::${Math.floor(nowMs)}::${crypto.randomBytes(6).toString('hex')}`;
+  const expiresAt = Math.floor(nowMs) + Math.max(1000, Math.floor(windowMs));
+  const res = await queryCloudflareD1(
+    'INSERT INTO rate_limit_events (id, quota_type, owner_key, created_at, expires_at) VALUES (?, ?, ?, ?, ?);',
+    [eventId, cleanType, cleanOwner, Math.floor(nowMs), expiresAt]
+  ).catch(() => null);
+  return res !== null;
+}
+
+export async function countD1RateLimitEvents(
+  quotaType: string,
+  ownerKey: string,
+  windowStartMs: number
+): Promise<number | null> {
+  const cleanType = String(quotaType || '').trim().toLowerCase();
+  const cleanOwner = String(ownerKey || '').trim().toLowerCase();
+  if (!cleanType || !cleanOwner) return 0;
+  const rows = await queryCloudflareD1(
+    'SELECT COUNT(*) AS cnt FROM rate_limit_events WHERE quota_type = ? AND owner_key = ? AND created_at >= ?;',
+    [cleanType, cleanOwner, Math.floor(windowStartMs)]
+  ).catch(() => null);
+  if (!Array.isArray(rows)) return null; // Fail-closed signal
+  return Number(rows[0]?.cnt ?? 0);
+}
+
+export async function pruneD1ExpiredRateLimitEvents(nowMs: number = Date.now()): Promise<boolean> {
+  const res = await queryCloudflareD1(
+    'DELETE FROM rate_limit_events WHERE expires_at <= ?;',
+    [Math.floor(nowMs)]
+  ).catch(() => null);
+  return res !== null;
+}
+
+// --- bot_challenges ---
+
+export async function saveD1BotChallenge(
+  challengeId: string,
+  payload: any,
+  expiresAt: number
+): Promise<boolean> {
+  const cleanId = String(challengeId || '').trim();
+  if (!cleanId) return false;
+  const res = await queryCloudflareD1(
+    'INSERT OR REPLACE INTO bot_challenges (challenge_id, payload, expires_at, consumed_at, created_at) VALUES (?, ?, ?, NULL, ?);',
+    [cleanId, JSON.stringify(payload ?? {}), Math.floor(Number(expiresAt || 0)), Date.now()]
+  ).catch(() => null);
+  return res !== null;
+}
+
+export async function getD1BotChallenge(
+  challengeId: string,
+  nowMs: number = Date.now()
+): Promise<any | null> {
+  const cleanId = String(challengeId || '').trim();
+  if (!cleanId) return null;
+  const rows = await queryCloudflareD1(
+    'SELECT payload, expires_at, consumed_at FROM bot_challenges WHERE challenge_id = ? LIMIT 1;',
+    [cleanId]
+  ).catch(() => null);
+  if (!Array.isArray(rows) || !rows[0]) return null;
+  const r = rows[0];
+  if (r.consumed_at !== null && r.consumed_at !== undefined) return null;
+  if (Number(r.expires_at || 0) <= nowMs) return null;
+  try { return JSON.parse(String(r.payload || '{}')); } catch { return null; }
+}
+
+export async function consumeD1BotChallenge(
+  challengeId: string,
+  nowMs: number = Date.now()
+): Promise<{ ok: true; payload: any } | { ok: false; reason: 'NOT_FOUND' | 'CONSUMED' | 'EXPIRED' | 'D1_ERROR' }> {
+  const cleanId = String(challengeId || '').trim();
+  if (!cleanId) return { ok: false, reason: 'NOT_FOUND' };
+  const rows = await queryCloudflareD1(
+    'SELECT payload, expires_at, consumed_at FROM bot_challenges WHERE challenge_id = ? LIMIT 1;',
+    [cleanId]
+  ).catch(() => null);
+  if (!Array.isArray(rows)) return { ok: false, reason: 'D1_ERROR' };
+  const r = rows[0];
+  if (!r) return { ok: false, reason: 'NOT_FOUND' };
+  if (r.consumed_at !== null && r.consumed_at !== undefined) return { ok: false, reason: 'CONSUMED' };
+  if (Number(r.expires_at || 0) <= nowMs) return { ok: false, reason: 'EXPIRED' };
+  const upd = await queryCloudflareD1(
+    'UPDATE bot_challenges SET consumed_at = ? WHERE challenge_id = ? AND consumed_at IS NULL AND expires_at > ? RETURNING challenge_id;',
+    [Math.floor(nowMs), cleanId, Math.floor(nowMs)]
+  ).catch(() => null);
+  if (upd === null) return { ok: false, reason: 'D1_ERROR' };
+  if (Array.isArray(upd) && upd.length === 0) return { ok: false, reason: 'CONSUMED' };
+  let payload: any = null;
+  try { payload = JSON.parse(String(r.payload || '{}')); } catch { payload = null; }
+  return { ok: true, payload };
+}
+
+// --- handshakes ---
+
+export async function saveD1Handshake(
+  token: string,
+  payload: any,
+  expiresAt: number
+): Promise<boolean> {
+  const cleanTok = String(token || '').trim();
+  if (!cleanTok) return false;
+  const res = await queryCloudflareD1(
+    'INSERT OR REPLACE INTO handshakes (token, payload, expires_at, consumed_at, created_at) VALUES (?, ?, ?, NULL, ?);',
+    [cleanTok, JSON.stringify(payload ?? {}), Math.floor(Number(expiresAt || 0)), Date.now()]
+  ).catch(() => null);
+  return res !== null;
+}
+
+export async function getD1Handshake(
+  token: string,
+  nowMs: number = Date.now()
+): Promise<any | null> {
+  const cleanTok = String(token || '').trim();
+  if (!cleanTok) return null;
+  const rows = await queryCloudflareD1(
+    'SELECT payload, expires_at, consumed_at FROM handshakes WHERE token = ? LIMIT 1;',
+    [cleanTok]
+  ).catch(() => null);
+  if (!Array.isArray(rows) || !rows[0]) return null;
+  const r = rows[0];
+  if (r.consumed_at !== null && r.consumed_at !== undefined) return null;
+  if (Number(r.expires_at || 0) <= nowMs) return null;
+  try { return JSON.parse(String(r.payload || '{}')); } catch { return null; }
+}
+
+export async function consumeD1Handshake(
+  token: string,
+  nowMs: number = Date.now()
+): Promise<{ ok: true; payload: any } | { ok: false; reason: 'NOT_FOUND' | 'CONSUMED' | 'EXPIRED' | 'D1_ERROR' }> {
+  const cleanTok = String(token || '').trim();
+  if (!cleanTok) return { ok: false, reason: 'NOT_FOUND' };
+  const rows = await queryCloudflareD1(
+    'SELECT payload, expires_at, consumed_at FROM handshakes WHERE token = ? LIMIT 1;',
+    [cleanTok]
+  ).catch(() => null);
+  if (!Array.isArray(rows)) return { ok: false, reason: 'D1_ERROR' };
+  const r = rows[0];
+  if (!r) return { ok: false, reason: 'NOT_FOUND' };
+  if (r.consumed_at !== null && r.consumed_at !== undefined) return { ok: false, reason: 'CONSUMED' };
+  if (Number(r.expires_at || 0) <= nowMs) return { ok: false, reason: 'EXPIRED' };
+  const upd = await queryCloudflareD1(
+    'UPDATE handshakes SET consumed_at = ? WHERE token = ? AND consumed_at IS NULL AND expires_at > ? RETURNING token;',
+    [Math.floor(nowMs), cleanTok, Math.floor(nowMs)]
+  ).catch(() => null);
+  if (upd === null) return { ok: false, reason: 'D1_ERROR' };
+  if (Array.isArray(upd) && upd.length === 0) return { ok: false, reason: 'CONSUMED' };
+  let payload: any = null;
+  try { payload = JSON.parse(String(r.payload || '{}')); } catch { payload = null; }
+  return { ok: true, payload };
+}
+
+// --- batch_jobs & batch_job_items ---
+
+const D1_BATCH_ITEM_COLUMNS = ['id', 'batch_key', 'chunk_index', 'payload', 'status', 'created_at'] as const;
+const D1_BATCH_ITEM_BATCH_ROWS = Math.max(1, Math.floor(90 / D1_BATCH_ITEM_COLUMNS.length)); // 15 (90 params)
+
+export async function saveD1BatchJob(input: {
+  batchKey: string;
+  ownerKey: string;
+  totalChunks: number;
+  status?: string;
+  meta?: any;
+  expiresAt?: number;
+}): Promise<boolean> {
+  const cleanKey = String(input?.batchKey || '').trim();
+  const cleanOwner = String(input?.ownerKey || '').trim().toLowerCase();
+  if (!cleanKey || !cleanOwner) return false;
+  const now = Date.now();
+  const res = await queryCloudflareD1(
+    'INSERT OR REPLACE INTO batch_jobs (batch_key, owner_key, total_chunks, status, meta, expires_at, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?);',
+    [
+      cleanKey,
+      cleanOwner,
+      Math.max(0, Math.floor(Number(input.totalChunks || 0))),
+      String(input.status || 'PENDING'),
+      input.meta !== undefined ? JSON.stringify(input.meta) : null,
+      input.expiresAt ? Math.floor(Number(input.expiresAt)) : null,
+      now,
+      now,
+    ]
+  ).catch(() => null);
+  return res !== null;
+}
+
+export async function saveD1BatchJobItems(
+  batchKey: string,
+  items: Array<{ chunkIndex: number; payload: any; status?: string }>
+): Promise<{ ok: boolean; written: number }> {
+  const cleanKey = String(batchKey || '').trim();
+  if (!cleanKey || !Array.isArray(items) || items.length === 0) return { ok: true, written: 0 };
+  const now = Date.now();
+  const colList = D1_BATCH_ITEM_COLUMNS.join(', ');
+  const rowPh = `(${D1_BATCH_ITEM_COLUMNS.map(() => '?').join(', ')})`;
+  let written = 0;
+  for (let i = 0; i < items.length; i += D1_BATCH_ITEM_BATCH_ROWS) {
+    const chunk = items.slice(i, i + D1_BATCH_ITEM_BATCH_ROWS);
+    const sql = `INSERT OR REPLACE INTO batch_job_items (${colList}) VALUES ${chunk.map(() => rowPh).join(', ')};`;
+    const params = chunk.flatMap((it) => [
+      `${cleanKey}::${Math.floor(it.chunkIndex)}`,
+      cleanKey,
+      Math.floor(it.chunkIndex),
+      JSON.stringify(it.payload ?? null),
+      String(it.status || 'READY'),
+      now,
+    ]);
+    let ok = false;
+    for (let attempt = 0; attempt < 2 && !ok; attempt++) {
+      if (attempt > 0) await new Promise((r) => setTimeout(r, 80));
+      ok = (await queryCloudflareD1(sql, params)) !== null;
+    }
+    if (!ok) return { ok: false, written };
+    written += chunk.length;
+  }
+  return { ok: true, written };
+}
+
+export async function loadD1BatchJobWithItems(
+  batchKey: string
+): Promise<{ meta: any; ownerKey: string; totalChunks: number; status: string; items: Array<{ chunkIndex: number; payload: any; status: string }> } | null> {
+  const cleanKey = String(batchKey || '').trim();
+  if (!cleanKey) return null;
+  const [jobRows, itemRows] = await Promise.all([
+    queryCloudflareD1(
+      'SELECT owner_key, total_chunks, status, meta FROM batch_jobs WHERE batch_key = ? LIMIT 1;',
+      [cleanKey]
+    ).catch(() => null),
+    queryCloudflareD1(
+      'SELECT chunk_index, payload, status FROM batch_job_items WHERE batch_key = ? ORDER BY chunk_index ASC;',
+      [cleanKey]
+    ).catch(() => null),
+  ]);
+  if (!Array.isArray(jobRows) || !jobRows[0] || !Array.isArray(itemRows)) return null;
+  const job = jobRows[0];
+  let meta: any = null;
+  if (job.meta) {
+    try { meta = JSON.parse(String(job.meta)); } catch { meta = null; }
+  }
+  const items = itemRows.map((r: any) => {
+    let payload: any = null;
+    try { payload = JSON.parse(String(r.payload || 'null')); } catch { payload = null; }
+    return {
+      chunkIndex: Number(r.chunk_index || 0),
+      payload,
+      status: String(r.status || 'READY'),
+    };
+  });
+  return {
+    meta,
+    ownerKey: String(job.owner_key || ''),
+    totalChunks: Number(job.total_chunks || 0),
+    status: String(job.status || 'PENDING'),
+    items,
+  };
+}
+
+export async function deleteD1BatchJob(batchKey: string): Promise<boolean> {
+  const cleanKey = String(batchKey || '').trim();
+  if (!cleanKey) return false;
+  const [itemsRes, jobRes] = await Promise.all([
+    queryCloudflareD1('DELETE FROM batch_job_items WHERE batch_key = ?;', [cleanKey]).catch(() => null),
+    queryCloudflareD1('DELETE FROM batch_jobs WHERE batch_key = ?;', [cleanKey]).catch(() => null),
+  ]);
+  return itemsRes !== null && jobRes !== null;
 }
