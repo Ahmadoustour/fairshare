@@ -64,6 +64,61 @@ function dedupeRead<T>(key: string, fn: () => Promise<T>): Promise<T> {
   return promise;
 }
 
+const syncVersionCache = new Map<string, string>();
+const avatarHashCache = new Map<string, { hash: string; image: string }>();
+
+function clearDeltaSyncCaches(userId?: string): void {
+  if (!userId) {
+    syncVersionCache.clear();
+    avatarHashCache.clear();
+    return;
+  }
+  const uPrefix = `${String(userId).trim().toLowerCase()}::`;
+  for (const key of Array.from(syncVersionCache.keys())) {
+    if (key.includes(`:${String(userId).trim()}:`) || key.includes(`:${String(userId).trim().toLowerCase()}:`)) {
+      syncVersionCache.delete(key);
+    }
+  }
+  for (const key of Array.from(avatarHashCache.keys())) {
+    if (key.startsWith(uPrefix)) avatarHashCache.delete(key);
+  }
+}
+
+function getKnownAvatarHashesForUser(userId: string, maxKeys: number = 100): Record<string, string> {
+  const out: Record<string, string> = {};
+  const uPrefix = `${String(userId || '').trim().toLowerCase()}::`;
+  if (!uPrefix || uPrefix === '::') return out;
+  let count = 0;
+  for (const [k, v] of avatarHashCache.entries()) {
+    if (count >= maxKeys) break;
+    if (!k.startsWith(uPrefix) || !v?.hash || !v?.image) continue;
+    const peer = k.slice(uPrefix.length);
+    if (peer) {
+      out[peer] = v.hash;
+      count++;
+    }
+  }
+  return out;
+}
+
+function recordCachedAvatar(userId: string, peerUsername: string, hash: string, image?: string): void {
+  const uKey = String(userId || '').trim().toLowerCase();
+  const pKey = String(peerUsername || '').trim().toLowerCase().replace(/^@+/, '');
+  if (!uKey || !pKey || !hash || !image) return;
+  avatarHashCache.set(`${uKey}::${pKey}`, { hash, image });
+}
+
+function getCachedAvatar(userId: string, peerUsername: string): string | undefined {
+  const uKey = String(userId || '').trim().toLowerCase();
+  const pKey = String(peerUsername || '').trim().toLowerCase().replace(/^@+/, '');
+  if (!uKey || !pKey) return undefined;
+  return avatarHashCache.get(`${uKey}::${pKey}`)?.image;
+}
+
+export function invalidateLedgerSyncVersion(userId: string, accountId: string, mode: AppSyncMode = 'ONLINE'): void {
+  syncVersionCache.delete(`ledger:${userId}:${accountId}:${mode}`);
+}
+
 function isBackupScopeCancelled(userId?: string, accountId?: string, startedAt: number = 0): boolean {
   const globalTs = cancelledBackupTimestamps.get('__all__') || 0;
   if (globalTs >= startedAt && globalTs > 0) return true;
@@ -1212,6 +1267,9 @@ export interface SyncResponse {
   unfriendedPeers?: string[];
   deletedContactIds?: string[];
   deletedTransactionIds?: string[];
+  unchanged?: boolean;
+  syncVersion?: string;
+  avatarHashes?: Record<string, string>;
 }
 
 const AUTH_STORAGE_KEY = 'fairshare_auth_session_v1';
@@ -1365,6 +1423,7 @@ export const apiService = {
   clearSession() {
     inMemoryAuthToken = '';
     inMemoryTokensByUserId.clear();
+    clearDeltaSyncCaches();
     localStorage.removeItem(AUTH_STORAGE_KEY);
   },
 
@@ -2831,15 +2890,39 @@ export const apiService = {
     userId: string;
     accountId: string;
     mode: AppSyncMode;
+    useDelta?: boolean;
+    sinceVersion?: string;
+    omitAvatars?: boolean;
   }): Promise<SyncResponse> {
-    const dedupeKey = `restoreLedger:${params.userId}:${params.accountId}:${params.mode}`;
+    const callerManagesVersion = params.sinceVersion !== undefined;
+    const versionKey = `ledger:${params.userId}:${params.accountId}:${params.mode}`;
+    const effSinceVersion = callerManagesVersion
+      ? (params.sinceVersion || '')
+      : (params.useDelta ? (syncVersionCache.get(versionKey) || '') : '');
+    const dedupeKey = `restoreLedger:${params.userId}:${params.accountId}:${params.mode}:${params.useDelta ? 'd' : 'f'}:${effSinceVersion}`;
     return dedupeRead(dedupeKey, async () => {
+      const requestPayload: Record<string, any> = {
+        userId: params.userId,
+        accountId: params.accountId,
+        mode: params.mode,
+      };
+      if (effSinceVersion) {
+        requestPayload.sinceVersion = effSinceVersion;
+      }
+      if (params.useDelta) {
+        const knownHashes = getKnownAvatarHashesForUser(params.userId, 120);
+        if (Object.keys(knownHashes).length > 0) {
+          requestPayload.knownAvatarHashes = knownHashes;
+        }
+      }
+      if (params.omitAvatars) requestPayload.omitAvatars = true;
+
       const execRestore = async () => {
         const res = await fetch('/api/sync/restore', {
           method: 'POST',
           headers: getAuthHeadersSnapshot(undefined, params.userId),
           credentials: 'include',
-          body: JSON.stringify(params),
+          body: JSON.stringify(requestPayload),
         });
         const { data, isNonJson } = await safeParseJsonResponse(res);
         return { res, data, isNonJson };
@@ -2866,6 +2949,35 @@ export const apiService = {
               success: false,
               error: getPoliteApiErrorMessage(res.status, data?.error || data?.message, 'تعذر استرجاع السجلات من السيرفر', 'Unable to restore records from server'),
             };
+          }
+          if (!callerManagesVersion && data?.success && typeof data.syncVersion === 'string' && data.syncVersion) {
+            syncVersionCache.set(versionKey, data.syncVersion);
+          }
+          if (data?.success && !data.unchanged && Array.isArray(data.contacts)) {
+            const hashes = (data.avatarHashes && typeof data.avatarHashes === 'object') ? data.avatarHashes : {};
+            data.contacts = data.contacts.map((c: any) => {
+              if (!c) return c;
+              const isLocalC =
+                c.isFriend === false ||
+                c.isOnlineLocal === true ||
+                String(c.id || '').startsWith('c-online-local-') ||
+                String(c.id || '').startsWith('c-local-');
+              if (isLocalC) return c;
+              const uClean = String(c.username || c.name || '').trim().toLowerCase().replace(/^@+/, '').replace(/@+$/, '');
+              const digest = uClean ? hashes[uClean] : '';
+              if (c.avatarImage && uClean && digest) {
+                recordCachedAvatar(params.userId, uClean, digest, c.avatarImage);
+                return c;
+              }
+              if (c.avatarUnchanged && !c.avatarImage && uClean) {
+                const cached = getCachedAvatar(params.userId, uClean);
+                if (cached) {
+                  const { avatarUnchanged: _u, ...rest } = c;
+                  return { ...rest, avatarImage: cached };
+                }
+              }
+              return c;
+            });
           }
           return data;
         } catch {
@@ -5233,26 +5345,57 @@ export const apiService = {
   /**
    * Get Pending Friend Requests (Incoming & Outgoing with 48h TTL)
    */
-  async getFriendRequests(username: string, userId?: string): Promise<{
+  async getFriendRequests(
+    username: string,
+    userId?: string,
+    options?: { useDelta?: boolean; sinceVersion?: string; limit?: number; cursor?: string }
+  ): Promise<{
     success: boolean;
+    unchanged?: boolean;
+    syncVersion?: string;
     incoming: any[];
     outgoing: any[];
     friends: string[];
     friendsProfiles?: any[];
+    friendsTotal?: number;
+    hasMoreFriends?: boolean;
+    nextFriendsCursor?: string | null;
     unfriendedPeers?: string[];
     accountDeleted?: boolean;
     sessionRevoked?: boolean;
     retryable?: boolean;
     error?: string;
   }> {
-    const dedupeKey = `getFriendRequests:${userId || ''}:${username.toLowerCase()}`;
+    const callerManagesVersion = options?.sinceVersion !== undefined;
+    const versionKey = `friends:${userId || ''}:${username.toLowerCase()}`;
+    const isPaged = options?.limit !== undefined || Boolean(options?.cursor);
+    const effSinceVersion = isPaged
+      ? ''
+      : callerManagesVersion
+        ? (options?.sinceVersion || '')
+        : (options?.useDelta ? (syncVersionCache.get(versionKey) || '') : '');
+    const dedupeKey = isPaged
+      ? `getFriendRequests:${userId || ''}:${username.toLowerCase()}:p:${options?.limit ?? ''}:${options?.cursor ?? ''}`
+      : `getFriendRequests:${userId || ''}:${username.toLowerCase()}:${options?.useDelta ? 'd' : 'f'}:${effSinceVersion}`;
     return dedupeRead(dedupeKey, async () => {
     const doGet = async () => {
       const headers = getAuthHeadersSnapshot(undefined, userId);
       const query = new URLSearchParams({ username, ...(userId ? { userId } : {}) });
+      if (effSinceVersion) {
+        query.set('sinceVersion', effSinceVersion);
+      }
+      if (options?.limit !== undefined) query.set('limit', String(options.limit));
+      if (options?.cursor) query.set('cursor', options.cursor);
+      const requestHeaders: Record<string, string> = { ...headers };
+      if (options?.useDelta && userId) {
+        const knownHashes = getKnownAvatarHashesForUser(userId, 50);
+        if (Object.keys(knownHashes).length > 0) {
+          requestHeaders['x-avatar-hashes'] = JSON.stringify(knownHashes);
+        }
+      }
       const res = await fetch(`/api/friends/requests?${query.toString()}`, {
         method: 'GET',
-        headers,
+        headers: requestHeaders,
         credentials: 'include',
       });
       const { data, isNonJson } = await safeParseJsonResponse(res);
@@ -5294,12 +5437,71 @@ export const apiService = {
             ),
           };
         }
+        if (!callerManagesVersion && data?.success && typeof data.syncVersion === 'string' && data.syncVersion && !isPaged) {
+          syncVersionCache.set(versionKey, data.syncVersion);
+        }
+        if (data?.unchanged) {
+          return {
+            success: true,
+            unchanged: true,
+            syncVersion: data.syncVersion,
+            incoming: [],
+            outgoing: [],
+            friends: [],
+            friendsProfiles: [],
+            friendsTotal: typeof data.friendsTotal === 'number' ? data.friendsTotal : undefined,
+          };
+        }
+        const hashes = (data?.avatarHashes && typeof data.avatarHashes === 'object') ? data.avatarHashes : {};
+        const cacheOwnerId = userId || '';
+        const hydratedIncoming = Array.isArray(data?.incoming)
+          ? data.incoming.map((r: any) => {
+              if (!r) return r;
+              const sClean = String(r.senderUsername || '').trim().toLowerCase().replace(/^@+/, '');
+              const digest = sClean ? hashes[sClean] : '';
+              if (r.senderAvatarImage && sClean && digest && cacheOwnerId) {
+                recordCachedAvatar(cacheOwnerId, sClean, digest, r.senderAvatarImage);
+                return r;
+              }
+              if (r.senderAvatarUnchanged && !r.senderAvatarImage && sClean && cacheOwnerId) {
+                const cached = getCachedAvatar(cacheOwnerId, sClean);
+                if (cached) {
+                  const { senderAvatarUnchanged: _u, ...rest } = r;
+                  return { ...rest, senderAvatarImage: cached };
+                }
+              }
+              return r;
+            })
+          : [];
+        const hydratedProfiles = Array.isArray(data?.friendsProfiles)
+          ? data.friendsProfiles.map((p: any) => {
+              if (!p) return p;
+              const pClean = String(p.username || '').trim().toLowerCase().replace(/^@+/, '');
+              const digest = pClean ? hashes[pClean] : '';
+              if (p.avatarImage && pClean && digest && cacheOwnerId) {
+                recordCachedAvatar(cacheOwnerId, pClean, digest, p.avatarImage);
+                return p;
+              }
+              if (p.avatarUnchanged && !p.avatarImage && pClean && cacheOwnerId) {
+                const cached = getCachedAvatar(cacheOwnerId, pClean);
+                if (cached) {
+                  const { avatarUnchanged: _u, ...rest } = p;
+                  return { ...rest, avatarImage: cached };
+                }
+              }
+              return p;
+            })
+          : [];
         return {
           success: Boolean(data?.success),
-          incoming: data?.incoming || [],
+          syncVersion: data?.syncVersion,
+          incoming: hydratedIncoming,
           outgoing: data?.outgoing || [],
           friends: data?.friends || [],
-          friendsProfiles: data?.friendsProfiles || [],
+          friendsProfiles: hydratedProfiles,
+          friendsTotal: typeof data?.friendsTotal === 'number' ? data.friendsTotal : undefined,
+          hasMoreFriends: Boolean(data?.hasMoreFriends),
+          nextFriendsCursor: data?.nextFriendsCursor ?? null,
           unfriendedPeers: Array.isArray(data?.unfriendedPeers) ? data.unfriendedPeers : undefined,
         };
       } catch {
@@ -5486,8 +5688,17 @@ export const apiService = {
   /**
    * Fetch persistent online notifications from server (7-day retention unless deleted by user)
    */
-  async getServerNotifications(username: string, userId?: string): Promise<{
+  async getServerNotifications(
+    username: string,
+    userId?: string,
+    options?: { useDelta?: boolean; sinceVersion?: string; limit?: number; cursor?: string; since?: string }
+  ): Promise<{
     success: boolean;
+    unchanged?: boolean;
+    syncVersion?: string;
+    totalCount?: number;
+    hasMore?: boolean;
+    nextCursor?: string | null;
     notifications: any[];
     deletedIds?: string[];
     accountDeleted?: boolean;
@@ -5495,10 +5706,27 @@ export const apiService = {
     retryable?: boolean;
     error?: string;
   }> {
-    return dedupeRead(`getServerNotifications:${userId || ''}:${username.toLowerCase()}`, async () => {
+    const callerManagesVersion = options?.sinceVersion !== undefined;
+    const versionKey = `notifs:${userId || ''}:${username.toLowerCase()}`;
+    const isPaged = options?.limit !== undefined || Boolean(options?.cursor) || Boolean(options?.since);
+    const effSinceVersion = isPaged
+      ? ''
+      : callerManagesVersion
+        ? (options?.sinceVersion || '')
+        : (options?.useDelta ? (syncVersionCache.get(versionKey) || '') : '');
+    const dedupeKey = isPaged
+      ? `getServerNotifications:${userId || ''}:${username.toLowerCase()}:p:${options?.limit ?? ''}:${options?.cursor ?? ''}:${options?.since ?? ''}`
+      : `getServerNotifications:${userId || ''}:${username.toLowerCase()}:${options?.useDelta ? 'd' : 'f'}:${effSinceVersion}`;
+    return dedupeRead(dedupeKey, async () => {
     const doFetch = async () => {
       const headers = getAuthHeadersSnapshot(undefined, userId);
       const query = new URLSearchParams({ username, ...(userId ? { userId } : {}) });
+      if (effSinceVersion) {
+        query.set('sinceVersion', effSinceVersion);
+      }
+      if (options?.limit !== undefined) query.set('limit', String(options.limit));
+      if (options?.cursor) query.set('cursor', options.cursor);
+      if (options?.since) query.set('since', options.since);
       const res = await fetch(`/api/notifications?${query.toString()}`, {
         method: 'GET',
         headers,
@@ -5539,8 +5767,25 @@ export const apiService = {
             ),
           };
         }
+        if (!callerManagesVersion && data?.success && typeof data.syncVersion === 'string' && data.syncVersion && !isPaged) {
+          syncVersionCache.set(versionKey, data.syncVersion);
+        }
+        if (data?.unchanged) {
+          return {
+            success: true,
+            unchanged: true,
+            syncVersion: data.syncVersion,
+            totalCount: typeof data.totalCount === 'number' ? data.totalCount : undefined,
+            notifications: [],
+            deletedIds: [],
+          };
+        }
         return {
           success: Boolean(data?.success),
+          syncVersion: data?.syncVersion,
+          totalCount: typeof data?.totalCount === 'number' ? data.totalCount : undefined,
+          hasMore: Boolean(data?.hasMore),
+          nextCursor: data?.nextCursor ?? null,
           notifications: Array.isArray(data?.notifications) ? data.notifications : [],
           deletedIds: Array.isArray(data?.deletedIds) ? data.deletedIds : [],
         };

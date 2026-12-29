@@ -1218,6 +1218,8 @@ export default function App() {
     }
 
     let isSyncingFriends = false;
+    let lastFriendsSyncVersion = '';
+    let lastNotifsSyncVersion = '';
     const myClean = authUser.username.trim().toLowerCase().replace(/^@+/, '');
 
     const syncFriends = async () => {
@@ -1242,8 +1244,8 @@ export default function App() {
       isSyncingFriends = true;
       try {
         const [res, notifRes] = await Promise.all([
-          apiService.getFriendRequests(authUser.username, syncUid),
-          apiService.getServerNotifications(authUser.username, syncUid),
+          apiService.getFriendRequests(authUser.username, syncUid, { useDelta: true, sinceVersion: lastFriendsSyncVersion }),
+          apiService.getServerNotifications(authUser.username, syncUid, { useDelta: true, sinceVersion: lastNotifsSyncVersion }),
         ]);
 
         if (
@@ -1266,7 +1268,8 @@ export default function App() {
           return;
         }
 
-        if (notifRes && notifRes.success) {
+        if (notifRes && notifRes.success && !notifRes.unchanged) {
+          if (notifRes.syncVersion) lastNotifsSyncVersion = notifRes.syncVersion;
           notificationService.mergeServerNotifications(
             Array.isArray(notifRes.notifications) ? notifRes.notifications : [],
             syncAccId,
@@ -1275,7 +1278,8 @@ export default function App() {
           );
         }
 
-        if (res && res.success) {
+        if (res && res.success && !res.unchanged) {
+          if (res.syncVersion) lastFriendsSyncVersion = res.syncVersion;
           if (Array.isArray(res.unfriendedPeers)) {
             const cleanUnfriended = Array.from(new Set(res.unfriendedPeers.map((u) => cleanUsername(u)).filter(Boolean)));
             unfriendedPeersRef.current = cleanUnfriended;
@@ -1479,8 +1483,10 @@ export default function App() {
             }
           });
         }
-        // Immediately update notification UI state in real time
-        setNotifications(notificationService.getNotifications(activeAccount.id));
+        // Only refresh notification UI state when server payload actually changed
+        if ((notifRes && notifRes.success && !notifRes.unchanged) || (res && res.success && !res.unchanged)) {
+          setNotifications(notificationService.getNotifications(activeAccount.id));
+        }
       } catch {} finally {
           isSyncingFriends = false;
         }
@@ -3733,6 +3739,7 @@ export default function App() {
     }
 
     let isSyncing = false;
+    let lastLedgerSyncVersion = '';
     const pollLedger = async () => {
       const pollUid = authUser.id;
       const pollEpoch = activeAccountEpochRef.current;
@@ -3767,6 +3774,8 @@ export default function App() {
           userId: pollUid,
           accountId: pollAccId,
           mode: 'ONLINE',
+          useDelta: true,
+          sinceVersion: lastLedgerSyncVersion,
         });
         if (
           !initialRestoreCompletedRef.current ||
@@ -3796,7 +3805,7 @@ export default function App() {
         ) {
           return;
         }
-        if (res.success) {
+        if (res.success && !res.unchanged) {
           if (Array.isArray(res.unfriendedPeers)) {
             const cleanUnf = Array.from(new Set(res.unfriendedPeers.map((u) => cleanUsername(u)).filter(Boolean)));
             unfriendedPeersRef.current = cleanUnf;
@@ -4774,6 +4783,9 @@ export default function App() {
             contactsRef.current = recalculated;
             setContacts(recalculated);
             storageService.saveContacts(recalculated, activeAccount.id, 'ONLINE');
+          }
+          if (res.syncVersion) {
+            lastLedgerSyncVersion = res.syncVersion;
           }
         }
       }

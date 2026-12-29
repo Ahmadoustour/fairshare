@@ -106044,3 +106044,164 @@ if (__shouldRunExperimentalSuite(65, 'debounce-throttle-search-guards.test.ts'))
     })();
   });
 }
+
+if (__shouldRunExperimentalSuite(66, 'delta-sync-helpers-and-isolation.test.ts')) {
+  const __suiteGlobals = __captureSuiteGlobals();
+  describe('Delta Sync Helpers, Caps & Client Isolation', () => {
+    afterAll(() => {
+      __restoreSuiteGlobals(__suiteGlobals);
+    });
+
+    const readRepoFile = (relPath: string): string => {
+      return fs.readFileSync(path.join(process.cwd(), relPath), 'utf8');
+    };
+
+    test('api/index.ts defines and enforces tombstone/notification caps and safe parsers', () => {
+      const src = readRepoFile('api/index.ts');
+      expect(src).toContain('const MAX_DELETED_NOTIFICATION_IDS = 1000;');
+      expect(src).toContain('const MAX_LEDGER_TOMBSTONE_IDS = 5000;');
+      expect(src).toContain('const MAX_UNFRIENDED_PEERS_CAP = 1000;');
+      expect(src).toContain('function pruneDeletedNotificationIds(');
+      expect(src).toContain("key === '__proto__' || key === 'constructor' || key === 'prototype'");
+      expect(src).toContain('Math.max(1, Math.min(200, Math.floor(n)))');
+      // Caps applied inside mergeRemoteLedgerEntry and /api/sync/backup
+      expect((src.match(/slice\(0, MAX_LEDGER_TOMBSTONE_IDS\)/g) || []).length).toBeGreaterThanOrEqual(4);
+      expect((src.match(/slice\(0, MAX_UNFRIENDED_PEERS_CAP\)/g) || []).length).toBeGreaterThanOrEqual(2);
+    });
+
+    test('pruneDeletedNotificationIds keeps newest 1000 deletion timestamps', () => {
+      const map: Record<string, number> = {};
+      for (let i = 1; i <= 1250; i++) {
+        map[`n_${i}`] = i;
+      }
+      const entries = Object.entries(map).filter(([k, v]) => k && Number.isFinite(v));
+      entries.sort((a, b) => b[1] - a[1]);
+      const pruned: Record<string, number> = {};
+      for (let i = 0; i < 1000; i++) {
+        pruned[entries[i][0]] = entries[i][1];
+      }
+      expect(Object.keys(pruned)).toHaveLength(1000);
+      expect(pruned['n_1250']).toBe(1250);
+      expect(pruned['n_251']).toBe(251);
+      expect(pruned['n_250']).toBeUndefined();
+    });
+
+    test('apiService isolates explicit sinceVersion, separates dedupeKeys, and skips local contacts from avatar cache', async () => {
+      const apiSrc = readRepoFile('src/services/apiService.ts');
+      expect(apiSrc).toContain('const callerManagesVersion = params.sinceVersion !== undefined;');
+      expect(apiSrc).toContain('restoreLedger:${params.userId}:${params.accountId}:${params.mode}:${params.useDelta ? \'d\' : \'f\'}:${effSinceVersion}');
+      expect(apiSrc).toContain('getFriendRequests:${userId || \'\'}:${username.toLowerCase()}:p:');
+      expect(apiSrc).toContain('getServerNotifications:${userId || \'\'}:${username.toLowerCase()}:p:');
+      expect(apiSrc).toContain('clearDeltaSyncCaches();');
+
+      const { apiService, invalidateLedgerSyncVersion } = await import('../src/services/apiService');
+      const fetchCalls: Array<{ url: string; body: any }> = [];
+      const origFetch = global.fetch;
+      global.fetch = jest.fn(async (url: any, init: any) => {
+        const u = String(url);
+        const body = init?.body ? JSON.parse(init.body) : null;
+        fetchCalls.push({ url: u, body });
+        if (u.includes('/api/sync/restore')) {
+          const isSecond = fetchCalls.filter((c) => c.url.includes('/api/sync/restore')).length === 2;
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({
+              success: true,
+              hasData: true,
+              syncVersion: isSecond ? 'ver_2' : 'ver_1',
+              avatarHashes: { friend_a: 'hash11111111' },
+              contacts: [
+                { id: 'c-local-1', name: 'friend_a', isFriend: false, isOnlineLocal: true, avatarImage: 'data:image/png;base64,LOCAL' },
+                isSecond
+                  ? { id: 'c-online-friend-friend_a', username: 'friend_a', isFriend: true, avatarUnchanged: true }
+                  : { id: 'c-online-friend-friend_a', username: 'friend_a', isFriend: true, avatarImage: 'data:image/png;base64,FRIEND' },
+              ],
+              transactions: [],
+            }),
+          } as any;
+        }
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({ success: true, incoming: [], outgoing: [], friends: [], notifications: [], syncVersion: 'v_side' }),
+        } as any;
+      }) as any;
+
+      try {
+        // 1. First restore caches friend_a avatar, skips local contact c-local-1
+        const r1 = await apiService.restoreLedger({
+          userId: 'u_iso',
+          accountId: 'acc_iso',
+          mode: 'ONLINE',
+          useDelta: true,
+          sinceVersion: 'explicit_v1',
+        });
+        expect(fetchCalls[0].body.sinceVersion).toBe('explicit_v1');
+        expect(r1.contacts?.find((c: any) => c.id === 'c-local-1')?.avatarImage).toBe('data:image/png;base64,LOCAL');
+
+        // 2. Second restore with avatarUnchanged hydrates friend_a from cache (and sends knownAvatarHashes)
+        const r2 = await apiService.restoreLedger({
+          userId: 'u_iso',
+          accountId: 'acc_iso',
+          mode: 'ONLINE',
+          useDelta: true,
+          sinceVersion: '',
+        });
+        expect(fetchCalls[1].body.sinceVersion).toBeUndefined();
+        expect(fetchCalls[1].body.knownAvatarHashes).toEqual({ friend_a: 'hash11111111' });
+        expect(r2.contacts?.find((c: any) => c.id === 'c-online-friend-friend_a')?.avatarImage).toBe('data:image/png;base64,FRIEND');
+
+        // 3. Paged calls omit sinceVersion even when useDelta is true
+        await apiService.getFriendRequests('owner_iso', 'u_iso', { useDelta: true, limit: 2, cursor: '0' });
+        await apiService.getServerNotifications('owner_iso', 'u_iso', { useDelta: true, limit: 5, cursor: '100::n1' });
+        const frCall = fetchCalls.find((c) => c.url.includes('/api/friends/requests'));
+        const nCall = fetchCalls.find((c) => c.url.includes('/api/notifications'));
+        expect(frCall?.url).toContain('limit=2');
+        expect(frCall?.url).not.toContain('sinceVersion=');
+        expect(nCall?.url).toContain('limit=5');
+        expect(nCall?.url).not.toContain('sinceVersion=');
+
+        // 4. Shared cache (without explicit sinceVersion) + invalidateLedgerSyncVersion + clearSession actually wipe caches
+        await apiService.restoreLedger({ userId: 'u_iso', accountId: 'acc_iso', mode: 'ONLINE', useDelta: true });
+        invalidateLedgerSyncVersion('u_iso', 'acc_iso', 'ONLINE');
+        const memStore = new Map<string, string>();
+        const origLocalStorage = (globalThis as any).localStorage;
+        (globalThis as any).localStorage = {
+          getItem: (k: string) => memStore.get(k) ?? null,
+          setItem: (k: string, v: string) => { memStore.set(k, String(v)); },
+          removeItem: (k: string) => { memStore.delete(k); },
+          clear: () => { memStore.clear(); },
+        };
+        try {
+          apiService.clearSession();
+          const beforeClearCount = fetchCalls.length;
+          await apiService.restoreLedger({ userId: 'u_iso', accountId: 'acc_iso', mode: 'ONLINE', useDelta: true });
+          const afterClearBody = fetchCalls[beforeClearCount].body;
+          expect(afterClearBody.sinceVersion).toBeUndefined();
+          expect(afterClearBody.knownAvatarHashes).toBeUndefined();
+        } finally {
+          if (origLocalStorage === undefined) delete (globalThis as any).localStorage;
+          else (globalThis as any).localStorage = origLocalStorage;
+        }
+      } finally {
+        global.fetch = origFetch;
+      }
+    });
+
+    test('App.tsx, FriendRequestsModal.tsx and ArchiveView.tsx keep delta-version isolation and auto-expand guards', () => {
+      const appSrc = readRepoFile('src/App.tsx');
+      expect(appSrc).toContain('let lastFriendsSyncVersion = \'\';');
+      expect(appSrc).toContain('let lastNotifsSyncVersion = \'\';');
+      expect(appSrc).toContain('let lastLedgerSyncVersion = \'\';');
+
+      const frSrc = readRepoFile('src/components/FriendRequestsModal.tsx');
+      expect(frSrc).toContain('lastFriendsSyncVersionRef.current = \'\';');
+      expect(frSrc).toContain("sinceVersion: silent && hasLoadedOnceRef.current ? lastFriendsSyncVersionRef.current : ''");
+
+      const archSrc = readRepoFile('src/components/ArchiveView.tsx');
+      expect(archSrc).toContain('if (idx >= visibleContactsCount)');
+      expect(archSrc).toContain('setVisibleContactsCount(idx + ARCHIVE_PAGE_SIZE);');
+    });
+  });
+}

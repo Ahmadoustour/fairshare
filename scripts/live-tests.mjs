@@ -24831,6 +24831,553 @@ async function __runSuite_auditHardeningDelta(argUrl) {
   }
 }
 
+async function __runSuite_deltaSyncPagination(targetUrlArg) {
+  let BASE_URL = (
+    targetUrlArg ||
+    process.env.TEST_TARGET_URL ||
+    process.env.TEST_BASE_URL ||
+    process.env.E2E_BASE_URL ||
+    'http://127.0.0.1:3000'
+  ).replace(/\/$/, '');
+  const BOT_SECRET = process.env.LIVE_TEST_BOT_SECRET || 'fairshare-live-bot-test-secret';
+  const ts = `${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+  const createdUsers = [];
+  let spawnedChild = null;
+  let passed = 0;
+
+  async function ensureTestServer() {
+    if (process.env.LIVE_TEST_FORCE_SPAWN !== 'true') {
+      try {
+        const probe = await fetch(`${BASE_URL}/api/test/get-otp?email=probe%40fairshare-test.org`, {
+          headers: { 'x-live-test-secret': BOT_SECRET, 'User-Agent': 'FairShare-Live-Bot/1.0' },
+        });
+        if (probe.status !== 403 && probe.status !== 404) return;
+      } catch {}
+    }
+    const port = await new Promise((resolve, reject) => {
+      const srv = net.createServer();
+      srv.unref();
+      srv.on('error', reject);
+      srv.listen(0, '127.0.0.1', () => {
+        const addr = srv.address();
+        const p = typeof addr === 'object' && addr ? addr.port : 3099;
+        srv.close(() => resolve(p));
+      });
+    });
+    BASE_URL = `http://127.0.0.1:${port}`;
+    spawnedChild = spawn(process.execPath, ['--import', 'tsx', 'server.ts'], {
+      cwd: path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..'),
+      detached: true,
+      env: {
+        ...process.env,
+        PORT: String(port),
+        NODE_ENV: 'test',
+        ENABLE_TEST_ENDPOINTS: 'true',
+        LIVE_TEST_BOT_SECRET: BOT_SECRET,
+      },
+      stdio: 'ignore',
+    });
+    const deadline = Date.now() + 30000;
+    while (Date.now() < deadline) {
+      try {
+        const r = await fetch(`${BASE_URL}/api/health`);
+        if (r.ok) return;
+      } catch {}
+      await new Promise((r) => setTimeout(r, 150));
+    }
+    throw new Error(`Timed out waiting for spawned test server at ${BASE_URL}`);
+  }
+
+  function assert(cond, msg) {
+    if (!cond) {
+      throw new Error(`[delta-sync-pagination] ASSERT FAILED: ${msg}`);
+    }
+    passed++;
+    console.log(greenText(`  ✅ ${msg}`));
+  }
+
+  const sha1Slice = (str, len) =>
+    crypto.createHash('sha1').update(String(str || '')).digest('hex').slice(0, len);
+
+  const PNG_1X1_A =
+    'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
+  const PNG_1X1_B =
+    'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC';
+
+  async function req(urlPath, method = 'GET', body = null, opts = {}) {
+    const headers = {
+      'User-Agent': 'FairShare-Live-Bot/1.0',
+      ...(body !== null ? { 'Content-Type': 'application/json' } : {}),
+      ...(opts.botAuth ? { 'x-live-test-secret': BOT_SECRET } : {}),
+      ...(opts.token ? { Authorization: `Bearer ${opts.token}` } : {}),
+      ...(opts.bypassCooldown ? { 'x-bypass-cooldown': 'true' } : {}),
+      ...(opts.headers || {}),
+    };
+    const res = await fetch(`${BASE_URL}${urlPath}`, {
+      method,
+      headers,
+      body: body !== null ? JSON.stringify(body) : undefined,
+    });
+    const text = await res.text();
+    let parsed = null;
+    try { parsed = JSON.parse(text); } catch {}
+    return { status: res.status, body: parsed, text, headers: res.headers };
+  }
+
+  async function createVerifiedUser(tag, opts = {}) {
+    const username = `ds_${tag}_${ts}`.toLowerCase().replace(/[^a-z0-9_]/g, '').slice(0, 22);
+    const email = `${username}@fairshare-test.org`;
+    const password = opts.password || `Ds!Pass#${ts}Z9`;
+    createdUsers.push(username);
+    const reg = await req('/api/auth/register-init', 'POST', { username, email, password, name: `DS ${tag}` }, { botAuth: true });
+    assert(reg.status === 201 && Boolean(reg.body?.token), `register-init ${username} (${reg.status})`);
+    const userId = reg.body?.user?.id || reg.body?.userId;
+    const otpSend = await req('/api/auth/send-verify-email-otp', 'POST', { userId, email, username }, { botAuth: true, token: reg.body.token, bypassCooldown: true });
+    assert(otpSend.status === 200, `send-verify-email-otp ${username}`);
+    const otpGet = await req(`/api/test/get-otp?email=${encodeURIComponent(email)}`, 'GET', null, { botAuth: true });
+    assert(otpGet.status === 200 && Boolean(otpGet.body?.otp), `get-otp ${username}`);
+    const otpVer = await req('/api/auth/confirm-verify-email-otp', 'POST', { userId, email, username, otp: otpGet.body.otp }, { botAuth: true, token: reg.body.token });
+    assert(otpVer.status === 200 && otpVer.body?.user?.emailVerified === true, `verify email ${username}`);
+    const login = await req('/api/auth/login', 'POST', { identifier: username, password, deviceId: `ds_dev_${tag}_${ts}` }, { botAuth: true, bypassCooldown: true });
+    assert(login.status === 200 && Boolean(login.body?.token), `login ${username}`);
+    await req('/api/sync/backup', 'POST', {
+      userId, username, contacts: [], transactions: [], walletCurrency: 'USD',
+    }, { botAuth: true, token: login.body.token, bypassCooldown: true });
+    return { username, email, password, userId, token: login.body.token };
+  }
+
+  async function befriend(u1, u2) {
+    const sr = await req('/api/friends/send-request', 'POST', {
+      senderUserId: u1.userId, senderUsername: u1.username, targetUsername: u2.username,
+    }, { botAuth: true, token: u1.token, bypassCooldown: true });
+    assert(sr.status === 200 || sr.status === 201, `send-request ${u1.username}->${u2.username}`);
+    const ar = await req('/api/friends/respond', 'POST', {
+      requestId: sr.body?.request?.id, action: 'ACCEPT', userId: u2.userId, username: u2.username,
+    }, { botAuth: true, token: u2.token, bypassCooldown: true });
+    assert(ar.status === 200, `accept ${u2.username}<-${u1.username}`);
+  }
+
+  try {
+    await ensureTestServer();
+    // 1. CORS headers check
+    console.log('\n▶ [delta-sync 1] CORS Headers (x-avatar-hashes, if-none-match, ETag)');
+    const preflight = await req('/api/friends/requests', 'OPTIONS', null, {
+      headers: {
+        Origin: BASE_URL,
+        'Access-Control-Request-Method': 'GET',
+        'Access-Control-Request-Headers': 'authorization, x-avatar-hashes, if-none-match',
+      },
+    });
+    const allowHdrs = String(preflight.headers.get('access-control-allow-headers') || '').toLowerCase();
+    const exposeHdrs = String(preflight.headers.get('access-control-expose-headers') || '').toLowerCase();
+    assert(allowHdrs.includes('x-avatar-hashes'), `CORS allows x-avatar-hashes (${allowHdrs})`);
+    assert(allowHdrs.includes('if-none-match'), `CORS allows if-none-match (${allowHdrs})`);
+    assert(exposeHdrs.includes('etag'), `CORS exposes ETag (${exposeHdrs})`);
+
+    const owner = await createVerifiedUser('own');
+    const friend1 = await createVerifiedUser('f1');
+    const friend2 = await createVerifiedUser('f2');
+    const friend3 = await createVerifiedUser('f3');
+    const pendingSender = await createVerifiedUser('ps');
+
+    // Set avatars for friend1 & pendingSender
+    const upF1 = await req('/api/auth/update-profile', 'POST', {
+      userId: friend1.userId, username: friend1.username, avatarImage: PNG_1X1_A,
+    }, { botAuth: true, token: friend1.token });
+    assert(upF1.status === 200, 'friend1 avatar updated to PNG_1X1_A');
+
+    const upPS = await req('/api/auth/update-profile', 'POST', {
+      userId: pendingSender.userId, username: pendingSender.username, avatarImage: PNG_1X1_A,
+    }, { botAuth: true, token: pendingSender.token });
+    assert(upPS.status === 200, 'pendingSender avatar updated to PNG_1X1_A');
+
+    await befriend(owner, friend1);
+    await befriend(owner, friend2);
+    await befriend(owner, friend3);
+
+    const pendingReq = await req('/api/friends/send-request', 'POST', {
+      senderUserId: pendingSender.userId, senderUsername: pendingSender.username, targetUsername: owner.username,
+    }, { botAuth: true, token: pendingSender.token, bypassCooldown: true });
+    assert(pendingReq.status === 200 || pendingReq.status === 201, 'pending incoming request sent');
+
+    // 2. /api/sync/restore delta sync + avatar hash omission + local contact protection
+    console.log('\n▶ [delta-sync 2] /api/sync/restore Delta Sync, Hash Sensitivity & Local Avatar Protection');
+    const localContactId = `c-online-local-${ts}`;
+    const friend1CardId = `c-online-friend-${friend1.username}`;
+    const baseTx = {
+      id: `tx_ds_${ts}`,
+      contactId: localContactId,
+      contactName: 'Local Peer',
+      signedAmount: -25,
+      originalAmount: 25,
+      remainingAmount: 25,
+      currency: 'USD',
+      originalCurrency: 'USD',
+      status: 'CONFIRMED',
+      note: 'note-v1',
+      reasons: ['coffee'],
+      isArchived: false,
+      repaymentHistory: [{ id: 'r1', amount: 5, date: '2026-01-01T00:00:00.000Z' }],
+      updatedAt: new Date().toISOString(),
+    };
+    const localContact = {
+      id: localContactId,
+      name: friend1.username,
+      username: friend1.username,
+      isFriend: false,
+      isOnlineLocal: true,
+      avatarImage: PNG_1X1_A,
+      customColorSet: { bg: '#111111' },
+      archivedAt: '',
+      netBalanceUSD: -25,
+      updatedAt: new Date().toISOString(),
+    };
+
+    const seedBk = await req('/api/sync/backup', 'POST', {
+      userId: owner.userId,
+      username: owner.username,
+      contacts: [localContact],
+      transactions: [baseTx],
+      walletCurrency: 'USD',
+    }, { botAuth: true, token: owner.token, bypassCooldown: true });
+    assert(seedBk.status === 200, 'seed backup with local contact + tx succeeded');
+
+    const rFull = await req('/api/sync/restore', 'POST', {
+      userId: owner.userId, username: owner.username,
+    }, { botAuth: true, token: owner.token });
+    assert(rFull.status === 200 && rFull.body?.success === true && rFull.body?.unchanged !== true, 'restore full response ok');
+    const v1 = rFull.body?.syncVersion;
+    const etag1 = rFull.headers.get('etag');
+    assert(typeof v1 === 'string' && v1.length >= 8, `restore returns syncVersion (${v1})`);
+    assert(etag1 === `W/"${v1}"`, `restore sets matching weak ETag (${etag1})`);
+    assert(Array.isArray(rFull.body?.contacts) && Array.isArray(rFull.body?.transactions), 'restore returns full arrays');
+
+    const rSameVer = await req('/api/sync/restore', 'POST', {
+      userId: owner.userId, username: owner.username, sinceVersion: v1,
+    }, { botAuth: true, token: owner.token });
+    assert(rSameVer.status === 200 && rSameVer.body?.unchanged === true && rSameVer.body?.syncVersion === v1, 'restore with sinceVersion returns unchanged:true');
+    assert(!('contacts' in rSameVer.body) && !('transactions' in rSameVer.body), 'unchanged restore omits heavy arrays');
+
+    const rSameEtag = await req('/api/sync/restore', 'POST', {
+      userId: owner.userId, username: owner.username,
+    }, { botAuth: true, token: owner.token, headers: { 'If-None-Match': `W/"${v1}"` } });
+    assert(rSameEtag.status === 200 && rSameEtag.body?.unchanged === true, 'restore with If-None-Match returns unchanged:true');
+
+    const f1Digest = sha1Slice(PNG_1X1_A, 12);
+    assert(rFull.body?.avatarHashes?.[friend1.username] === f1Digest, 'avatarHashes includes verified friend1 digest');
+    const rKnownAv = await req('/api/sync/restore', 'POST', {
+      userId: owner.userId,
+      username: owner.username,
+      knownAvatarHashes: { [friend1.username]: f1Digest },
+    }, { botAuth: true, token: owner.token });
+    assert(rKnownAv.status === 200 && Array.isArray(rKnownAv.body?.contacts), 'restore with knownAvatarHashes returns contacts');
+    const localAfter = rKnownAv.body.contacts.find((c) => c.id === localContactId);
+    const friendAfter = rKnownAv.body.contacts.find((c) => c.id !== localContactId && (c.id === friend1CardId || (c.isFriend === true && String(c.username || '').toLowerCase() === friend1.username)));
+    assert(localAfter && localAfter.avatarImage === PNG_1X1_A && !localAfter.avatarUnchanged, 'local contact avatarImage is NEVER stripped');
+    assert(Boolean(friendAfter) && !friendAfter.avatarImage && friendAfter.avatarUnchanged === true, 'online friend matching avatar hash is omitted with avatarUnchanged:true');
+
+    // Mutate fields that must invalidate syncVersion
+    const mutatedFields = [
+      ['note', { ...baseTx, note: 'note-v2' }, localContact],
+      ['currency/originalCurrency', { ...baseTx, note: 'note-v2', originalCurrency: 'EUR' }, localContact],
+      ['reasons', { ...baseTx, note: 'note-v2', originalCurrency: 'EUR', reasons: ['dinner'] }, localContact],
+      ['repaymentHistory tail', { ...baseTx, note: 'note-v2', originalCurrency: 'EUR', reasons: ['dinner'], repaymentHistory: [{ id: 'r1', amount: 9, date: '2026-01-01T00:00:00.000Z' }] }, localContact],
+      ['customColorSet', { ...baseTx, note: 'note-v2', originalCurrency: 'EUR', reasons: ['dinner'], repaymentHistory: [{ id: 'r1', amount: 9, date: '2026-01-01T00:00:00.000Z' }] }, { ...localContact, customColorSet: { bg: '#222222' } }],
+      ['archivedAt', { ...baseTx, note: 'note-v2', originalCurrency: 'EUR', reasons: ['dinner'], repaymentHistory: [{ id: 'r1', amount: 9, date: '2026-01-01T00:00:00.000Z' }] }, { ...localContact, customColorSet: { bg: '#222222' }, archivedAt: '2026-02-01T00:00:00.000Z' }],
+    ];
+    let prevVer = v1;
+    for (const [label, txObj, cObj] of mutatedFields) {
+      await req('/api/sync/backup', 'POST', {
+        userId: owner.userId, username: owner.username, contacts: [cObj], transactions: [txObj], walletCurrency: 'USD',
+      }, { botAuth: true, token: owner.token, bypassCooldown: true });
+      const resMut = await req('/api/sync/restore', 'POST', {
+        userId: owner.userId, username: owner.username, sinceVersion: prevVer,
+      }, { botAuth: true, token: owner.token });
+      assert(resMut.body?.unchanged !== true && resMut.body?.syncVersion !== prevVer, `syncVersion changes on ${label} mutation`);
+      prevVer = resMut.body.syncVersion;
+    }
+
+    // Changing friend1 avatar invalidates restore syncVersion & returns new image
+    const upF1B = await req('/api/auth/update-profile', 'POST', {
+      userId: friend1.userId, username: friend1.username, avatarImage: PNG_1X1_B,
+    }, { botAuth: true, token: friend1.token });
+    assert(upF1B.status === 200, 'friend1 avatar updated to PNG_1X1_B');
+    const rNewAv = await req('/api/sync/restore', 'POST', {
+      userId: owner.userId,
+      username: owner.username,
+      sinceVersion: prevVer,
+      knownAvatarHashes: { [friend1.username]: f1Digest },
+    }, { botAuth: true, token: owner.token });
+    assert(rNewAv.body?.unchanged !== true, 'restore detects friend avatar update');
+    const friendB = (rNewAv.body?.contacts || []).find((c) => c.id !== localContactId && (c.id === friend1CardId || (c.isFriend === true && String(c.username || '').toLowerCase() === friend1.username)));
+    assert(Boolean(friendB) && friendB.avatarImage === PNG_1X1_B && !friendB.avatarUnchanged, 'changed friend avatar returns fresh image');
+
+    // 3. Tombstones & unfriendedPeers caps
+    console.log('\n▶ [delta-sync 3] Tombstones (5000) & Unfriended Peers (1000) Caps');
+    const manyTxDel = Array.from({ length: 5050 }, (_, i) => `tx_del_${i}`);
+    const manyContactDel = Array.from({ length: 5050 }, (_, i) => `c_del_${i}`);
+    const manyUnfriended = Array.from({ length: 1050 }, (_, i) => `oldpeer_${i}`);
+    const capBk = await req('/api/sync/backup', 'POST', {
+      userId: owner.userId,
+      username: owner.username,
+      contacts: [localContact],
+      transactions: [],
+      deletedTransactionIds: manyTxDel,
+      deletedContactIds: manyContactDel,
+      unfriendedPeers: manyUnfriended,
+      walletCurrency: 'USD',
+    }, { botAuth: true, token: owner.token, bypassCooldown: true });
+    assert(capBk.status === 200, 'backup with oversized tombstones succeeded');
+    const capRestore = await req('/api/sync/restore', 'POST', {
+      userId: owner.userId, username: owner.username,
+    }, { botAuth: true, token: owner.token });
+    assert((capRestore.body?.deletedTransactionIds || []).length <= 5000, `deletedTransactionIds capped <= 5000 (${(capRestore.body?.deletedTransactionIds || []).length})`);
+    assert((capRestore.body?.deletedContactIds || []).length <= 5000, `deletedContactIds capped <= 5000 (${(capRestore.body?.deletedContactIds || []).length})`);
+    assert((capRestore.body?.unfriendedPeers || []).length <= 1000, `unfriendedPeers capped <= 1000 (${(capRestore.body?.unfriendedPeers || []).length})`);
+
+    // 4. /api/friends/requests delta sync, avatar omission & pagination
+    console.log('\n▶ [delta-sync 4] /api/friends/requests Delta, x-avatar-hashes & Pagination');
+    const frFull = await req(`/api/friends/requests?username=${encodeURIComponent(owner.username)}&userId=${encodeURIComponent(owner.userId)}`, 'GET', null, {
+      botAuth: true, token: owner.token,
+    });
+    assert(frFull.status === 200 && frFull.body?.success === true, 'friends/requests full ok');
+    const frVer = frFull.body?.syncVersion;
+    assert(frFull.headers.get('etag') === `W/"${frVer}"`, 'friends/requests sets weak ETag');
+    assert(frFull.body?.friendsTotal === 3 && frFull.body?.friends.length === 3, 'friendsTotal is 3');
+
+    const frUnchanged = await req(
+      `/api/friends/requests?username=${encodeURIComponent(owner.username)}&userId=${encodeURIComponent(owner.userId)}&sinceVersion=${encodeURIComponent(frVer)}`,
+      'GET', null, { botAuth: true, token: owner.token }
+    );
+    assert(frUnchanged.status === 200 && frUnchanged.body?.unchanged === true && frUnchanged.body?.friendsTotal === 3, 'friends/requests returns unchanged:true');
+
+    const f1DigestB = sha1Slice(PNG_1X1_B, 12);
+    const psDigest = sha1Slice(PNG_1X1_A, 12);
+    const frOmitHdr = await req(
+      `/api/friends/requests?username=${encodeURIComponent(owner.username)}&userId=${encodeURIComponent(owner.userId)}`,
+      'GET', null, {
+        botAuth: true,
+        token: owner.token,
+        headers: { 'x-avatar-hashes': JSON.stringify({ [friend1.username]: f1DigestB, [pendingSender.username]: psDigest }) },
+      }
+    );
+    const incPs = (frOmitHdr.body?.incoming || []).find((r) => r.senderUsername === pendingSender.username);
+    const profF1 = (frOmitHdr.body?.friendsProfiles || []).find((p) => p.username === friend1.username);
+    assert(incPs && !incPs.senderAvatarImage && incPs.senderAvatarUnchanged === true, 'incoming sender avatar omitted via x-avatar-hashes');
+    assert(profF1 && !profF1.avatarImage && profF1.avatarUnchanged === true, 'friendsProfile avatar omitted via x-avatar-hashes');
+
+    const frPage1 = await req(
+      `/api/friends/requests?username=${encodeURIComponent(owner.username)}&userId=${encodeURIComponent(owner.userId)}&limit=2&cursor=0`,
+      'GET', null, { botAuth: true, token: owner.token }
+    );
+    assert(frPage1.body?.friendsProfiles.length === 2 && frPage1.body?.hasMoreFriends === true, 'friends page 1 returns 2 with hasMoreFriends:true');
+    assert(frPage1.body?.friends.length === 3, 'friends membership array remains full on paged request');
+    const frPage2 = await req(
+      `/api/friends/requests?username=${encodeURIComponent(owner.username)}&userId=${encodeURIComponent(owner.userId)}&limit=2&cursor=${encodeURIComponent(frPage1.body.nextFriendsCursor)}`,
+      'GET', null, { botAuth: true, token: owner.token }
+    );
+    assert(frPage2.body?.friendsProfiles.length === 1 && frPage2.body?.hasMoreFriends === false && frPage2.body?.nextFriendsCursor === null, 'friends page 2 returns remaining 1');
+    const combinedFriendNames = [...frPage1.body.friendsProfiles, ...frPage2.body.friendsProfiles].map((p) => p.username);
+    assert(new Set(combinedFriendNames).size === 3, 'friends pagination has zero duplicates');
+
+    // 5. /api/notifications delta sync, pagination, deleted cursor fallback & `since`
+    console.log('\n▶ [delta-sync 5] /api/notifications Delta, Cursor Pagination, Deleted-Cursor Fallback & Since');
+    const nFull = await req(
+      `/api/notifications?username=${encodeURIComponent(owner.username)}&userId=${encodeURIComponent(owner.userId)}`,
+      'GET', null, { botAuth: true, token: owner.token }
+    );
+    assert(nFull.status === 200 && nFull.body?.totalCount >= 4, `notifications seeded via real friend events (${nFull.body?.totalCount})`);
+    const nVer = nFull.body?.syncVersion;
+    assert(nFull.headers.get('etag') === `W/"${nVer}"`, 'notifications sets weak ETag');
+    assert(nFull.body?.notifications.length === nFull.body?.totalCount && nFull.body?.hasMore === false, 'notifications backward-compat full response without params');
+
+    const nUnchanged = await req(
+      `/api/notifications?username=${encodeURIComponent(owner.username)}&userId=${encodeURIComponent(owner.userId)}&sinceVersion=${encodeURIComponent(nVer)}`,
+      'GET', null, { botAuth: true, token: owner.token }
+    );
+    assert(nUnchanged.status === 200 && nUnchanged.body?.unchanged === true && nUnchanged.body?.totalCount === nFull.body.totalCount, 'notifications unchanged:true on matching sinceVersion');
+
+    const collectedIds = [];
+    let cursor = '';
+    let pages = 0;
+    let firstPageNextCursor = null;
+    while (pages < 10) {
+      pages++;
+      const qs = `username=${encodeURIComponent(owner.username)}&userId=${encodeURIComponent(owner.userId)}&limit=2${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ''}`;
+      const p = await req(`/api/notifications?${qs}`, 'GET', null, { botAuth: true, token: owner.token });
+      assert(p.status === 200 && Array.isArray(p.body?.notifications), `notifications page ${pages} ok`);
+      if (pages === 1) firstPageNextCursor = p.body.nextCursor;
+      for (const item of p.body.notifications) collectedIds.push(item.id);
+      if (!p.body.hasMore) break;
+      cursor = p.body.nextCursor;
+    }
+    assert(collectedIds.length === nFull.body.totalCount && new Set(collectedIds).size === collectedIds.length, 'notifications pagination yields all items with zero duplicates');
+
+    const nAllPaged = await req(
+      `/api/notifications?username=${encodeURIComponent(owner.username)}&userId=${encodeURIComponent(owner.userId)}&limit=50`,
+      'GET', null, { botAuth: true, token: owner.token }
+    );
+    const times = nAllPaged.body.notifications.map((n) => new Date(n.createdAt || 0).getTime());
+    assert(times.every((t, i) => i === 0 || times[i - 1] >= t), 'notifications paged results are sorted newest-first');
+
+    if (firstPageNextCursor && firstPageNextCursor.includes('::')) {
+      const deletedCursorId = firstPageNextCursor.split('::').slice(1).join('::');
+      const delRes = await req('/api/notifications/delete', 'POST', {
+        username: owner.username, userId: owner.userId, notificationId: deletedCursorId,
+      }, { botAuth: true, token: owner.token });
+      assert(delRes.status === 200, `deleted cursor notification ${deletedCursorId}`);
+      const nAfterDel = await req(`/api/notifications?username=${encodeURIComponent(owner.username)}&userId=${encodeURIComponent(owner.userId)}&sinceVersion=${encodeURIComponent(nVer)}`, 'GET', null, { botAuth: true, token: owner.token });
+      assert(nAfterDel.body?.unchanged !== true && nAfterDel.body?.syncVersion !== nVer, 'notifications syncVersion changes after delete');
+      const afterDelPage = await req(
+        `/api/notifications?username=${encodeURIComponent(owner.username)}&userId=${encodeURIComponent(owner.userId)}&limit=2&cursor=${encodeURIComponent(firstPageNextCursor)}`,
+        'GET', null, { botAuth: true, token: owner.token }
+      );
+      assert(afterDelPage.status === 200 && Array.isArray(afterDelPage.body?.notifications), 'deleted-cursor fallback responds cleanly');
+      assert(!afterDelPage.body.notifications.some((n) => n.id === deletedCursorId), 'deleted cursor item never reappears');
+    }
+
+    const nSinceFuture = await req(
+      `/api/notifications?username=${encodeURIComponent(owner.username)}&userId=${encodeURIComponent(owner.userId)}&since=${encodeURIComponent(new Date(Date.now() + 60000).toISOString())}`,
+      'GET', null, { botAuth: true, token: owner.token }
+    );
+    assert(nSinceFuture.status === 200 && nSinceFuture.body?.notifications.length === 0 && nSinceFuture.body?.hasMore === false, 'notifications since=future returns empty delta');
+
+    // 6. Extended edge cases
+    console.log('\n▶ [delta-sync 6] Extended Edge Cases (GET restore, omitAvatars, poll, If-None-Match, limits, proto-safety, all hash fields)');
+    const rGetFull = await req(
+      `/api/sync/restore?username=${encodeURIComponent(owner.username)}&userId=${encodeURIComponent(owner.userId)}&omitAvatars=true`,
+      'GET', null, { botAuth: true, token: owner.token }
+    );
+    assert(rGetFull.status === 200 && Boolean(rGetFull.body?.syncVersion), 'GET /api/sync/restore?omitAvatars=true ok');
+    const rGetLocal = (rGetFull.body?.contacts || []).find((c) => c.id === localContactId);
+    assert(rGetLocal && rGetLocal.avatarImage === PNG_1X1_A, 'GET restore omitAvatars=true still preserves local contact avatar');
+    const rGetSame = await req(
+      `/api/sync/restore?username=${encodeURIComponent(owner.username)}&userId=${encodeURIComponent(owner.userId)}&updatedAfter=${encodeURIComponent(rGetFull.body.syncVersion)}`,
+      'GET', null, { botAuth: true, token: owner.token }
+    );
+    assert(rGetSame.status === 200 && rGetSame.body?.unchanged === true, 'GET /api/sync/restore updatedAfter alias returns unchanged:true');
+
+    const baseEdgeTx = {
+      ...baseTx,
+      extensionHistory: [{ id: 'e1', newDueDate: '2026-03-01', status: 'APPROVED' }],
+      amountModificationHistory: [{ id: 'm1', newAmount: 25, status: 'APPROVED' }],
+      pendingExtension: null,
+      pendingModification: null,
+      isFormerFriendTx: false,
+      isDeletedPeerSnapshot: false,
+      isDirectDebt: false,
+      isDirectCashflow: false,
+      isRequestCashflow: false,
+    };
+    await req('/api/sync/backup', 'POST', {
+      userId: owner.userId, username: owner.username, contacts: [localContact], transactions: [baseEdgeTx],
+      walletCurrency: 'USD', secondaryCurrency: 'EUR', hasManualBaseCash: false,
+      deletedContactIds: ['dc_1'], deletedTransactionIds: ['dt_1'], unfriendedPeers: ['up_1'],
+    }, { botAuth: true, token: owner.token, bypassCooldown: true });
+    let edgeVer = (await req('/api/sync/restore', 'POST', { userId: owner.userId, username: owner.username }, { botAuth: true, token: owner.token })).body.syncVersion;
+
+    const edgeMutations = [
+      ['unarchivedAt', { contacts: [{ ...localContact, unarchivedAt: '2026-04-01T00:00:00.000Z' }] }],
+      ['extensionHistory tail', { transactions: [{ ...baseEdgeTx, extensionHistory: [{ id: 'e1', newDueDate: '2026-05-01', status: 'APPROVED' }] }] }],
+      ['amountModificationHistory tail', { transactions: [{ ...baseEdgeTx, amountModificationHistory: [{ id: 'm1', newAmount: 99, status: 'APPROVED' }] }] }],
+      ['pendingExtension', { transactions: [{ ...baseEdgeTx, pendingExtension: { id: 'pe1', newDueDate: '2026-06-01', status: 'PENDING' } }] }],
+      ['pendingModification', { transactions: [{ ...baseEdgeTx, pendingModification: { id: 'pm1', newAmount: 40, status: 'PENDING' } }] }],
+      ['isDirectDebt', { transactions: [{ ...baseEdgeTx, isDirectDebt: true }] }],
+      ['isDirectCashflow', { transactions: [{ ...baseEdgeTx, isDirectCashflow: true }] }],
+      ['isRequestCashflow', { transactions: [{ ...baseEdgeTx, isRequestCashflow: true }] }],
+      ['isFormerFriendTx', { transactions: [{ ...baseEdgeTx, isFormerFriendTx: true }] }],
+      ['isDeletedPeerSnapshot', { transactions: [{ ...baseEdgeTx, isDeletedPeerSnapshot: true }] }],
+      ['secondaryCurrency', { secondaryCurrency: 'GBP' }],
+      ['walletCurrency', { walletCurrency: 'EUR' }],
+      ['hasManualBaseCash', { hasManualBaseCash: true }],
+      ['deletedContactIds', { deletedContactIds: ['dc_1', 'dc_2'] }],
+      ['deletedTransactionIds', { deletedTransactionIds: ['dt_1', 'dt_2'] }],
+      ['unfriendedPeers', { unfriendedPeers: ['up_1', 'up_2'] }],
+    ];
+    for (const [label, patch] of edgeMutations) {
+      await req('/api/sync/backup', 'POST', {
+        userId: owner.userId,
+        username: owner.username,
+        contacts: patch.contacts || [{ ...localContact, unarchivedAt: '2026-04-01T00:00:00.000Z' }],
+        transactions: patch.transactions || [baseEdgeTx],
+        walletCurrency: patch.walletCurrency || 'USD',
+        secondaryCurrency: patch.secondaryCurrency || 'EUR',
+        hasManualBaseCash: patch.hasManualBaseCash ?? false,
+        deletedContactIds: patch.deletedContactIds || ['dc_1'],
+        deletedTransactionIds: patch.deletedTransactionIds || ['dt_1'],
+        unfriendedPeers: patch.unfriendedPeers || ['up_1'],
+      }, { botAuth: true, token: owner.token, bypassCooldown: true });
+      const checkRes = await req('/api/sync/restore', 'POST', {
+        userId: owner.userId, username: owner.username, sinceVersion: edgeVer,
+      }, { botAuth: true, token: owner.token });
+      assert(checkRes.body?.unchanged !== true && checkRes.body?.syncVersion !== edgeVer, `restore syncVersion changes on ${label}`);
+      edgeVer = checkRes.body.syncVersion;
+    }
+
+    const frBase = await req(`/api/friends/requests?username=${encodeURIComponent(owner.username)}&userId=${encodeURIComponent(owner.userId)}`, 'GET', null, { botAuth: true, token: owner.token });
+    const frInm = await req(`/api/friends/requests?username=${encodeURIComponent(owner.username)}&userId=${encodeURIComponent(owner.userId)}`, 'GET', null, {
+      botAuth: true, token: owner.token, headers: { 'If-None-Match': `W/"${frBase.body.syncVersion}"` },
+    });
+    assert(frInm.body?.unchanged === true, 'friends/requests supports If-None-Match header');
+
+    const frOmitAll = await req(`/api/friends/requests?username=${encodeURIComponent(owner.username)}&userId=${encodeURIComponent(owner.userId)}&omitAvatars=true`, 'GET', null, { botAuth: true, token: owner.token });
+    assert((frOmitAll.body?.incoming || []).every((r) => !r.senderAvatarImage), 'friends/requests omitAvatars=true strips incoming avatars');
+    assert((frOmitAll.body?.friendsProfiles || []).every((p) => !p.avatarImage), 'friends/requests omitAvatars=true strips friendsProfiles avatars');
+
+    const poisonJson = '{"__proto__":"bad","constructor":"bad","prototype":"bad","' + friend1.username + '":"' + 'x'.repeat(80) + '"}';
+    const frProto = await req(
+      `/api/friends/requests?username=${encodeURIComponent(owner.username)}&userId=${encodeURIComponent(owner.userId)}&knownAvatarHashes=${encodeURIComponent(poisonJson)}`,
+      'GET', null, { botAuth: true, token: owner.token }
+    );
+    assert(frProto.status === 200 && frProto.body?.success === true, 'friends/requests safely ignores proto-pollution and >64-char hashes');
+    const frBadJson = await req(
+      `/api/friends/requests?username=${encodeURIComponent(owner.username)}&userId=${encodeURIComponent(owner.userId)}&knownAvatarHashes=${encodeURIComponent('{bad-json')}`,
+      'GET', null, { botAuth: true, token: owner.token }
+    );
+    assert(frBadJson.status === 200 && frBadJson.body?.success === true, 'friends/requests safely ignores malformed knownAvatarHashes JSON');
+
+    const frLimitZero = await req(`/api/friends/requests?username=${encodeURIComponent(owner.username)}&userId=${encodeURIComponent(owner.userId)}&limit=0`, 'GET', null, { botAuth: true, token: owner.token });
+    const frLimitHuge = await req(`/api/friends/requests?username=${encodeURIComponent(owner.username)}&userId=${encodeURIComponent(owner.userId)}&limit=999`, 'GET', null, { botAuth: true, token: owner.token });
+    assert(frLimitZero.body?.friendsProfiles.length === 3, 'friends/requests limit=0 treated as omitted');
+    assert(frLimitHuge.status === 200 && frLimitHuge.body?.friendsProfiles.length === 3, 'friends/requests limit=999 clamped safely');
+
+    await req('/api/auth/update-profile', 'POST', { userId: friend2.userId, username: friend2.username, name: 'DS f2 Renamed' }, { botAuth: true, token: friend2.token });
+    const frAfterRename = await req(`/api/friends/requests?username=${encodeURIComponent(owner.username)}&userId=${encodeURIComponent(owner.userId)}&sinceVersion=${encodeURIComponent(frBase.body.syncVersion)}`, 'GET', null, { botAuth: true, token: owner.token });
+    assert(frAfterRename.body?.unchanged !== true && frAfterRename.body?.syncVersion !== frBase.body.syncVersion, 'friends/requests syncVersion changes on friend profile update');
+
+    const outgoingTarget = await createVerifiedUser('out');
+    await req('/api/friends/send-request', 'POST', { senderUserId: owner.userId, senderUsername: owner.username, targetUsername: outgoingTarget.username }, { botAuth: true, token: owner.token, bypassCooldown: true });
+    const frAfterOut = await req(`/api/friends/requests?username=${encodeURIComponent(owner.username)}&userId=${encodeURIComponent(owner.userId)}&sinceVersion=${encodeURIComponent(frAfterRename.body.syncVersion)}`, 'GET', null, { botAuth: true, token: owner.token });
+    assert(frAfterOut.body?.unchanged !== true && frAfterOut.body?.outgoing.length >= 1, 'friends/requests syncVersion changes on new outgoing request');
+
+    const nPostFull = await req('/api/notifications', 'POST', { username: owner.username, userId: owner.userId }, { botAuth: true, token: owner.token });
+    assert(nPostFull.status === 200 && Boolean(nPostFull.body?.syncVersion), 'POST /api/notifications works');
+    const nPollSame = await req('/api/notifications/poll', 'POST', { username: owner.username, userId: owner.userId, sinceVersion: nPostFull.body.syncVersion }, { botAuth: true, token: owner.token });
+    assert(nPollSame.status === 200 && nPollSame.body?.unchanged === true, 'POST /api/notifications/poll returns unchanged:true');
+    const nInm = await req(`/api/notifications?username=${encodeURIComponent(owner.username)}&userId=${encodeURIComponent(owner.userId)}`, 'GET', null, {
+      botAuth: true, token: owner.token, headers: { 'If-None-Match': `W/"${nPostFull.body.syncVersion}"` },
+    });
+    assert(nInm.body?.unchanged === true, 'GET /api/notifications supports If-None-Match header');
+    const nBadLim = await req(`/api/notifications?username=${encodeURIComponent(owner.username)}&userId=${encodeURIComponent(owner.userId)}&limit=-5`, 'GET', null, { botAuth: true, token: owner.token });
+    assert(nBadLim.status === 200 && nBadLim.body?.notifications.length === nPostFull.body.totalCount, 'notifications limit=-5 returns full list');
+
+    const unreadItem = (nPostFull.body?.notifications || []).find((n) => !n.read);
+    assert(Boolean(unreadItem), 'has at least one unread notification to toggle');
+    await req('/api/notifications/read', 'POST', { username: owner.username, userId: owner.userId, notificationId: unreadItem.id }, { botAuth: true, token: owner.token });
+    const nAfterRead = await req(`/api/notifications?username=${encodeURIComponent(owner.username)}&userId=${encodeURIComponent(owner.userId)}&sinceVersion=${encodeURIComponent(nPostFull.body.syncVersion)}`, 'GET', null, { botAuth: true, token: owner.token });
+    assert(nAfterRead.body?.unchanged !== true && nAfterRead.body?.syncVersion !== nPostFull.body.syncVersion, 'notifications syncVersion changes when marking read');
+
+    console.log(boldGreenText(`\n🎉 [delta-sync-pagination] PASSED ${passed} live assertions!`));
+  } finally {
+    if (createdUsers.length > 0) {
+      await req('/api/test/reset', 'POST', { usernames: createdUsers }, { botAuth: true }).catch(() => {});
+    }
+    if (spawnedChild?.pid) {
+      try { process.kill(-spawnedChild.pid); } catch {}
+    }
+  }
+}
+
 const LIVE_SUITES = [
   { id: 'bot', label: 'Live Bot Comprehensive Suite', run: __runSuite_bot },
   { id: 'invariants', label: 'Live Financial Invariants', run: __runSuite_invariants },
@@ -24846,6 +25393,7 @@ const LIVE_SUITES = [
   { id: 'exhaustive-gaps', label: 'Live Exhaustive Gaps (Notifications, Blockers, Idempotency, Prod Headers, Auth/Wallet/Avatar/Extend)', run: __runSuite_exhaustiveGaps },
   { id: 'deep-audit-delta', label: 'Live Deep Audit Delta (24 Items: Immutability, Refunds, Netting/Waiver, Bounds, Races, Mass-Assignment, CORS null, ReDoS, opId, Tri-Currency)', run: __runSuite_deepAuditDelta },
   { id: 'audit-hardening-delta', label: 'Live Audit Hardening Delta (Guard Matrix, otpExhausted, activeLimitReached, debtorDirectSettleForbidden, backupCode, SVG Entropy, publicBypassPaths, 2020-01-01, Dup10s)', run: __runSuite_auditHardeningDelta },
+  { id: 'delta-sync-pagination', label: 'Live Delta Sync, Avatar Hashes, Caps & Pagination', run: __runSuite_deltaSyncPagination },
 ];
 
 export async function runAllLiveSuites() {

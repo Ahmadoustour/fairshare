@@ -291,9 +291,10 @@ function applyCorsHeaders(req: any, res: any): void {
   }
   res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS');
   const allowedHeaders = isProdRuntime()
-    ? 'Content-Type, Authorization, x-requested-with, x-forwarded-uri, x-device-id, x-bot-token, x-lang'
-    : 'Content-Type, Authorization, x-requested-with, x-forwarded-uri, x-device-id, x-fairshare-test, x-bot-token, x-lang, x-fairshare-live-bot, x-live-test-secret';
+    ? 'Content-Type, Authorization, x-requested-with, x-forwarded-uri, x-device-id, x-bot-token, x-lang, x-avatar-hashes, if-none-match'
+    : 'Content-Type, Authorization, x-requested-with, x-forwarded-uri, x-device-id, x-fairshare-test, x-bot-token, x-lang, x-fairshare-live-bot, x-live-test-secret, x-avatar-hashes, if-none-match';
   res.setHeader('Access-Control-Allow-Headers', allowedHeaders);
+  res.setHeader('Access-Control-Expose-Headers', 'ETag');
 }
 
 // 1. Proxy URL Normalization MUST execute before WAF and routing
@@ -1267,17 +1268,87 @@ function getNotificationsStore(): ServerNotificationsStore {
   return memoryNotificationsStore;
 }
 
+const MAX_DELETED_NOTIFICATION_IDS = 1000;
+const MAX_LEDGER_TOMBSTONE_IDS = 5000;
+const MAX_UNFRIENDED_PEERS_CAP = 1000;
+
+function pruneDeletedNotificationIds(map: Record<string, number>): Record<string, number> {
+  if (!map || typeof map !== 'object') return {};
+  const entries = Object.entries(map).filter(([k, v]) => k && typeof v === 'number' && Number.isFinite(v));
+  if (entries.length <= MAX_DELETED_NOTIFICATION_IDS) return map;
+  entries.sort((a, b) => b[1] - a[1]);
+  const pruned: Record<string, number> = {};
+  for (let i = 0; i < MAX_DELETED_NOTIFICATION_IDS; i++) {
+    const [k, v] = entries[i];
+    pruned[k] = v;
+  }
+  return pruned;
+}
+
+function computeShortSyncHash(payload: unknown): string {
+  try {
+    return crypto.createHash('sha1').update(JSON.stringify(payload)).digest('hex').slice(0, 16);
+  } catch {
+    return String(Date.now());
+  }
+}
+
+function computeAvatarDigest(avatarImage?: string | null): string {
+  if (typeof avatarImage !== 'string' || !avatarImage) return '';
+  return crypto.createHash('sha1').update(avatarImage).digest('hex').slice(0, 12);
+}
+
+function parseKnownAvatarHashesInput(raw: unknown): Record<string, string> {
+  const result: Record<string, string> = {};
+  let obj: unknown = raw;
+  if (typeof raw === 'string' && raw.trim()) {
+    try {
+      obj = JSON.parse(raw);
+    } catch {
+      return result;
+    }
+  }
+  if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return result;
+  let count = 0;
+  for (const [k, v] of Object.entries(obj as Record<string, unknown>)) {
+    if (count >= 500) break;
+    const key = String(k || '').trim().toLowerCase().replace(/^@+/, '');
+    if (!key || key === '__proto__' || key === 'constructor' || key === 'prototype') continue;
+    if (typeof v === 'string' && v.length > 0 && v.length <= 64) {
+      result[key] = v;
+      count++;
+    }
+  }
+  return result;
+}
+
+function normalizeSinceVersion(raw: unknown, ifNoneMatchHeader?: unknown): string {
+  const direct = String(raw || '').trim();
+  if (direct) return direct.replace(/^W\//i, '').replace(/^"+|"+$/g, '').slice(0, 128);
+  const inm = String(ifNoneMatchHeader || '').trim();
+  if (inm) return inm.replace(/^W\//i, '').replace(/^"+|"+$/g, '').slice(0, 128);
+  return '';
+}
+
+function parseOptionalPaginationLimit(raw: unknown): number | null {
+  if (raw === undefined || raw === null || raw === '') return null;
+  const n = Number(raw);
+  if (!Number.isFinite(n) || n <= 0) return null;
+  return Math.max(1, Math.min(200, Math.floor(n)));
+}
+
 async function saveUserNotificationsBucket(
   uKey: string,
   items: ServerStoredNotification[],
   deletedIds: Record<string, number>
 ): Promise<void> {
   if (!uKey) return;
+  const safeDeletedIds = pruneDeletedNotificationIds(deletedIds);
   const store = getNotificationsStore();
   store.itemsByUser[uKey] = items;
-  store.deletedIdsByUser[uKey] = deletedIds;
+  store.deletedIdsByUser[uKey] = safeDeletedIds;
 
-  const bucket: NotificationBucketRecord = { items, deletedIds };
+  const bucket: NotificationBucketRecord = { items, deletedIds: safeDeletedIds };
   const digest = JSON.stringify(bucket);
   persistedNotificationHashes.set(uKey, digest);
 
@@ -8392,9 +8463,27 @@ function mergeRemoteLedgerEntry(_key: string, remoteEntry: ServerLedgerEntry, lo
     }
   }
 
-  const deletedTxIds = Array.from(new Set([...(localEntry.deletedTransactionIds || []), ...(remoteEntry.deletedTransactionIds || [])].map((x: any) => String(x || '').trim()).filter(Boolean)));
+  const deletedTxIds = Array.from(
+    new Set(
+      (preferRemote
+        ? [...(remoteEntry.deletedTransactionIds || []), ...(localEntry.deletedTransactionIds || [])]
+        : [...(localEntry.deletedTransactionIds || []), ...(remoteEntry.deletedTransactionIds || [])]
+      )
+        .map((x: any) => String(x || '').trim())
+        .filter(Boolean)
+    )
+  ).slice(0, MAX_LEDGER_TOMBSTONE_IDS);
   const deletedTxSet = new Set(deletedTxIds);
-  const deletedContactIds = Array.from(new Set([...(localEntry.deletedContactIds || []), ...(remoteEntry.deletedContactIds || [])].map((x: any) => String(x || '').trim().toLowerCase()).filter(Boolean)));
+  const deletedContactIds = Array.from(
+    new Set(
+      (preferRemote
+        ? [...(remoteEntry.deletedContactIds || []), ...(localEntry.deletedContactIds || [])]
+        : [...(localEntry.deletedContactIds || []), ...(remoteEntry.deletedContactIds || [])]
+      )
+        .map((x: any) => String(x || '').trim().toLowerCase())
+        .filter(Boolean)
+    )
+  ).slice(0, MAX_LEDGER_TOMBSTONE_IDS);
   const deletedContactSet = new Set(deletedContactIds);
 
   const isLocalLedgerContactMerge = (cc: any): boolean => {
@@ -8439,7 +8528,13 @@ function mergeRemoteLedgerEntry(_key: string, remoteEntry: ServerLedgerEntry, lo
     return !(tid && deletedTxSet.has(tid)) && !(oid && deletedTxSet.has(oid));
   });
 
-  const unfriendedPeers = Array.from(new Set([...(localEntry.unfriendedPeers || []), ...(remoteEntry.unfriendedPeers || [])]));
+  const unfriendedPeers = Array.from(
+    new Set(
+      preferRemote
+        ? [...(remoteEntry.unfriendedPeers || []), ...(localEntry.unfriendedPeers || [])]
+        : [...(localEntry.unfriendedPeers || []), ...(remoteEntry.unfriendedPeers || [])]
+    )
+  ).slice(0, MAX_UNFRIENDED_PEERS_CAP);
   const primary = preferRemote ? remoteEntry : localEntry;
 
   const remoteCash = typeof remoteEntry.walletCash === 'number' && !isNaN(remoteEntry.walletCash) ? remoteEntry.walletCash : undefined;
@@ -21717,7 +21812,9 @@ app.post(['/api/sync/backup', '/sync/backup', '/api/sync-ledgers', '/sync-ledger
         ...deletedTxIds,
         ...prevDeletedTxIdsFiltered,
       ])
-    ).filter((id) => !immutableTxIdsSet.has(String(id).trim()));
+    )
+      .filter((id) => !immutableTxIdsSet.has(String(id).trim()))
+      .slice(0, MAX_LEDGER_TOMBSTONE_IDS);
     const prevDeletedContactIds = (Array.isArray(existingSameMode?.deletedContactIds) ? existingSameMode.deletedContactIds : [])
       .filter((k: any) => {
         const cleanK = String(k || '').trim().toLowerCase().replace(/^@+/, '');
@@ -21728,7 +21825,8 @@ app.post(['/api/sync/backup', '/sync/backup', '/api/sync-ledgers', '/sync-ledger
         ...deletedContactIds,
         ...prevDeletedContactIds,
       ])
-    );
+    ).slice(0, MAX_LEDGER_TOMBSTONE_IDS);
+    const cappedCombinedUnfriendedPeers = combinedUnfriendedPeers.slice(0, MAX_UNFRIENDED_PEERS_CAP);
 
     const unifiedPayload = {
       contacts: mergedContacts,
@@ -21742,7 +21840,7 @@ app.post(['/api/sync/backup', '/sync/backup', '/api/sync-ledgers', '/sync-ledger
       secondaryCurrency: finalSecondaryCurrency,
       deletedTransactionIds: combinedDeletedTxIds,
       deletedContactIds: combinedDeletedContactIds,
-      unfriendedPeers: combinedUnfriendedPeers,
+      unfriendedPeers: cappedCombinedUnfriendedPeers,
       updatedAt: nowIso,
     };
 
@@ -23339,6 +23437,18 @@ const handleSyncRestore = async (req: express.Request, res: express.Response) =>
       }
       return true;
     });
+    const sinceVersion = normalizeSinceVersion(
+      req.body?.sinceVersion ?? req.query?.sinceVersion ?? req.body?.updatedAfter ?? req.query?.updatedAfter,
+      req.headers['if-none-match']
+    );
+    const omitAvatars =
+      req.body?.omitAvatars === true ||
+      String(req.body?.omitAvatars ?? req.query?.omitAvatars ?? '').toLowerCase() === 'true' ||
+      String(req.body?.omitAvatars ?? req.query?.omitAvatars ?? '') === '1';
+    const knownAvatarHashes = parseKnownAvatarHashesInput(req.body?.knownAvatarHashes ?? req.query?.knownAvatarHashes);
+    const hasKnownAvatarHashes = Object.keys(knownAvatarHashes).length > 0;
+    const avatarHashes: Record<string, string> = {};
+
     // Enrich verified friend contacts with latest avatarImage and avatarColor from usersList (never overwrite local contacts)
     for (const c of finalContacts) {
       if (!c) continue;
@@ -23358,16 +23468,141 @@ const handleSyncRestore = async (req: express.Request, res: express.Response) =>
         if (friendU.avatarColor && !c.customColorSet) c.avatarColor = friendU.avatarColor;
         if (friendU.phone && c.phone === undefined) c.phone = friendU.phone;
       }
+      if (uClean && typeof c.avatarImage === 'string' && c.avatarImage) {
+        avatarHashes[uClean] = computeAvatarDigest(c.avatarImage);
+      }
     }
+
+    const unfriendedArr = Array.from(restoreUnfriendedSet).slice(0, MAX_UNFRIENDED_PEERS_CAP);
+    const deletedContactArr = Array.from(userDeletedContactKeys).slice(0, MAX_LEDGER_TOMBSTONE_IDS);
+    const deletedTxArr = Array.from(userDeletedTxIds).slice(0, MAX_LEDGER_TOMBSTONE_IDS);
+
+    const syncVersion = computeShortSyncHash({
+      u: entry.updatedAt || '',
+      wc: finalWalletCash,
+      wca: finalWalletCashUpdatedAt,
+      wcv: finalWalletCashVersion,
+      mbc: finalHasManualBaseCash,
+      cur: finalCurrency,
+      wcur: finalWalletCurrency,
+      scur: finalSecondaryCurrency,
+      c: finalContacts.map((c: any) => [
+        c?.id,
+        c?.userId,
+        c?.username,
+        c?.name,
+        c?.isFriend,
+        c?.isOnlineLocal,
+        c?.isArchived,
+        c?.archivedAt || '',
+        c?.unarchivedAt || '',
+        c?.netBalanceUSD,
+        c?.totalGivenUSD,
+        c?.totalPaidUSD,
+        c?.avatarColor,
+        c?.customColorSet || false,
+        c?.phone,
+        c?.notes,
+        c?.customCategory,
+        avatarHashes[String(c?.username || '').trim().toLowerCase().replace(/^@+/, '')] || (c?.avatarImage ? computeAvatarDigest(c.avatarImage) : ''),
+        c?.updatedAt || '',
+      ]),
+      t: returnTxs.map((tx: any) => {
+        const repTail = Array.isArray(tx?.repaymentHistory) && tx.repaymentHistory.length > 0
+          ? tx.repaymentHistory[tx.repaymentHistory.length - 1]
+          : null;
+        const extTail = Array.isArray(tx?.extensionHistory) && tx.extensionHistory.length > 0
+          ? tx.extensionHistory[tx.extensionHistory.length - 1]
+          : null;
+        const modTail = Array.isArray(tx?.amountModificationHistory) && tx.amountModificationHistory.length > 0
+          ? tx.amountModificationHistory[tx.amountModificationHistory.length - 1]
+          : null;
+        return [
+          tx?.id,
+          tx?.status,
+          tx?.txVersion,
+          tx?.updatedAt,
+          tx?.signedAmount,
+          tx?.originalAmount,
+          tx?.remainingAmount,
+          tx?.currency,
+          tx?.originalCurrency,
+          tx?.settled,
+          tx?.isArchived,
+          tx?.isDirectDebt,
+          tx?.isDirectCashflow,
+          tx?.isRequestCashflow,
+          tx?.dueDate,
+          tx?.note,
+          tx?.contactName,
+          tx?.category,
+          Array.isArray(tx?.reasons) ? tx.reasons : [],
+          tx?.isFormerFriendTx,
+          tx?.isDeletedPeerSnapshot,
+          Array.isArray(tx?.repaymentHistory) ? tx.repaymentHistory.length : 0,
+          repTail ? `${repTail.repaymentId || repTail.id || ''}:${repTail.amount || ''}:${repTail.date || ''}` : '',
+          Array.isArray(tx?.extensionHistory) ? tx.extensionHistory.length : 0,
+          extTail ? `${extTail.extId || extTail.id || ''}:${extTail.newDueDate || ''}:${extTail.status || ''}` : '',
+          Array.isArray(tx?.amountModificationHistory) ? tx.amountModificationHistory.length : 0,
+          modTail ? `${modTail.modId || modTail.id || ''}:${modTail.newAmount || ''}:${modTail.status || ''}` : '',
+          tx?.pendingExtension ? `${tx.pendingExtension.id || ''}:${tx.pendingExtension.newDueDate || ''}:${tx.pendingExtension.status || ''}` : '',
+          tx?.pendingModification ? `${tx.pendingModification.id || ''}:${tx.pendingModification.newAmount || ''}:${tx.pendingModification.status || ''}` : '',
+        ];
+      }),
+      up: unfriendedArr,
+      dc: deletedContactArr,
+      dt: deletedTxArr,
+    });
+
+    res.setHeader('ETag', `W/"${syncVersion}"`);
+
+    if (sinceVersion && sinceVersion === syncVersion) {
+      return res.json({
+        success: true,
+        hasData: true,
+        unchanged: true,
+        syncVersion,
+        walletCash: finalWalletCash,
+        ...(finalWalletCashUpdatedAt > 0 ? { walletCashUpdatedAt: finalWalletCashUpdatedAt } : {}),
+        ...(finalWalletCashVersion > 0 ? { walletCashVersion: finalWalletCashVersion } : {}),
+        hasManualBaseCash: finalHasManualBaseCash,
+        currency: finalCurrency,
+        walletCurrency: finalWalletCurrency,
+        secondaryCurrency: finalSecondaryCurrency,
+        updatedAt: entry.updatedAt,
+      });
+    }
+
+    const responseContacts = (omitAvatars || hasKnownAvatarHashes)
+      ? finalContacts.map((c: any) => {
+          if (!c || typeof c.avatarImage !== 'string' || !c.avatarImage) return c;
+          const isLocalServerContact =
+            c.isFriend === false ||
+            c.isOnlineLocal === true ||
+            String(c.id || '').startsWith('c-online-local-') ||
+            String(c.id || '').startsWith('c-local-');
+          if (isLocalServerContact) return c;
+          const uClean = String(c.username || extractLegacyOnlineFriendUsernameServer(c.id) || c.name || '').trim().toLowerCase().replace(/^@+/, '').replace(/@+$/, '');
+          const digest = avatarHashes[uClean] || computeAvatarDigest(c.avatarImage);
+          const known = uClean ? knownAvatarHashes[uClean] : '';
+          if (omitAvatars || (known && known === digest)) {
+            const { avatarImage: _omit, ...rest } = c;
+            return { ...rest, avatarUnchanged: true };
+          }
+          return c;
+        })
+      : finalContacts;
 
     return res.json({
       success: true,
       hasData: true,
-      contacts: finalContacts,
+      syncVersion,
+      avatarHashes,
+      contacts: responseContacts,
       transactions: returnTxs,
-      unfriendedPeers: Array.from(restoreUnfriendedSet),
-      deletedContactIds: Array.from(userDeletedContactKeys),
-      deletedTransactionIds: Array.from(userDeletedTxIds),
+      unfriendedPeers: unfriendedArr,
+      deletedContactIds: deletedContactArr,
+      deletedTransactionIds: deletedTxArr,
       walletCash: finalWalletCash,
       ...(finalWalletCashUpdatedAt > 0 ? { walletCashUpdatedAt: finalWalletCashUpdatedAt } : {}),
       ...(finalWalletCashVersion > 0 ? { walletCashVersion: finalWalletCashVersion } : {}),
@@ -24769,8 +25004,22 @@ app.get(['/api/friends/requests', '/friends/requests'], async (req, res) => {
       if (u.id) userMap.set(String(u.id).toLowerCase(), u);
     }
 
-    const enrichedIncoming = incoming.map((r) => {
+    const friendSinceVersion = normalizeSinceVersion(req.query?.sinceVersion, req.headers['if-none-match']);
+    const friendOmitAvatars =
+      String(req.query?.omitAvatars ?? '').toLowerCase() === 'true' ||
+      String(req.query?.omitAvatars ?? '') === '1';
+    const friendKnownAvatarHashes = parseKnownAvatarHashesInput(req.query?.knownAvatarHashes ?? req.headers['x-avatar-hashes']);
+    const hasFriendKnownAvatars = Object.keys(friendKnownAvatarHashes).length > 0;
+    const friendLimit = parseOptionalPaginationLimit(req.query?.limit);
+    const rawFriendCursor = String(req.query?.cursor || '').trim();
+    const friendOffset = rawFriendCursor && /^\d+$/.test(rawFriendCursor) ? Number(rawFriendCursor) : 0;
+
+    const avatarHashes: Record<string, string> = {};
+    const rawEnrichedIncoming = incoming.map((r) => {
       const u = userMap.get(sanitizeUsername(r.senderUsername)) || (r.senderId ? userMap.get(String(r.senderId).toLowerCase()) : null);
+      const sKey = sanitizeUsername(r.senderUsername);
+      const avatarDigest = computeAvatarDigest(u?.avatarImage);
+      if (sKey && avatarDigest) avatarHashes[sKey] = avatarDigest;
       return {
         ...r,
         senderAvatarImage: u?.avatarImage || undefined,
@@ -24780,8 +25029,10 @@ app.get(['/api/friends/requests', '/friends/requests'], async (req, res) => {
 
     const sanitizedOutgoing = outgoing.map(({ isPhantom: _p, targetUserId: _t, ...rest }) => rest);
 
-    const friendsProfiles = uniqueFriends.map((fName) => {
+    const rawFriendsProfiles = uniqueFriends.map((fName) => {
       const u = userMap.get(fName);
+      const avatarDigest = computeAvatarDigest(u?.avatarImage);
+      if (fName && avatarDigest) avatarHashes[fName] = avatarDigest;
       return {
         username: fName,
         name: u?.name || `@${fName}`,
@@ -24791,13 +25042,67 @@ app.get(['/api/friends/requests', '/friends/requests'], async (req, res) => {
       };
     });
 
+    const syncVersion = computeShortSyncHash({
+      in: rawEnrichedIncoming.map((r) => [r.id, r.status, r.senderUsername, avatarHashes[sanitizeUsername(r.senderUsername)] || '', r.senderAvatarColor]),
+      out: sanitizedOutgoing.map((r) => [r.id, r.status, r.targetUsername]),
+      fr: rawFriendsProfiles.map((p) => [p.username, p.name, p.phone, p.avatarColor, avatarHashes[p.username] || '']),
+    });
+    res.setHeader('ETag', `W/"${syncVersion}"`);
+
+    if (friendSinceVersion && friendSinceVersion === syncVersion && friendLimit === null && friendOffset === 0) {
+      return res.json({
+        success: true,
+        unchanged: true,
+        syncVersion,
+        friendsTotal: uniqueFriends.length,
+      });
+    }
+
+    const enrichedIncoming = (friendOmitAvatars || hasFriendKnownAvatars)
+      ? rawEnrichedIncoming.map((r) => {
+          if (!r.senderAvatarImage) return r;
+          const sKey = sanitizeUsername(r.senderUsername);
+          const digest = avatarHashes[sKey] || computeAvatarDigest(r.senderAvatarImage);
+          const known = sKey ? friendKnownAvatarHashes[sKey] : '';
+          if (friendOmitAvatars || (known && known === digest)) {
+            const { senderAvatarImage: _omit, ...rest } = r;
+            return { ...rest, senderAvatarUnchanged: true };
+          }
+          return r;
+        })
+      : rawEnrichedIncoming;
+
+    const slicedProfiles = friendLimit !== null
+      ? rawFriendsProfiles.slice(friendOffset, friendOffset + friendLimit)
+      : rawFriendsProfiles;
+    const hasMoreFriends = friendLimit !== null && friendOffset + slicedProfiles.length < rawFriendsProfiles.length;
+    const nextFriendsCursor = hasMoreFriends ? String(friendOffset + slicedProfiles.length) : null;
+
+    const friendsProfiles = (friendOmitAvatars || hasFriendKnownAvatars)
+      ? slicedProfiles.map((p) => {
+          if (!p.avatarImage) return p;
+          const digest = avatarHashes[p.username] || computeAvatarDigest(p.avatarImage);
+          const known = friendKnownAvatarHashes[p.username];
+          if (friendOmitAvatars || (known && known === digest)) {
+            const { avatarImage: _omit, ...rest } = p;
+            return { ...rest, avatarUnchanged: true };
+          }
+          return p;
+        })
+      : slicedProfiles;
+
     return res.json({
       success: true,
+      syncVersion,
+      avatarHashes,
       incoming: enrichedIncoming,
       requests: enrichedIncoming,
       outgoing: sanitizedOutgoing,
       friends: uniqueFriends,
       friendsProfiles,
+      friendsTotal: uniqueFriends.length,
+      hasMoreFriends,
+      nextFriendsCursor,
     });
   } catch (err: any) {
     return res.status(500).json({ success: false, error: getSafeServerErrorMessage(err, 'Error fetching friend requests') });
@@ -25502,7 +25807,104 @@ const handleFetchNotifications = async (req: express.Request, res: express.Respo
     }
     const notifications = await getUserServerNotificationsAsync(username, userId);
     const deletedIds = getUserServerDeletedNotificationIds(username, userId);
-    return res.json({ success: true, notifications, deletedIds });
+    const totalCount = notifications.length;
+    const syncVersion = computeShortSyncHash({
+      n: notifications.map((n: any) => [n?.id, n?.read, n?.createdAt, n?.updatedAt, n?.title, n?.message]),
+      d: deletedIds,
+    });
+    res.setHeader('ETag', `W/"${syncVersion}"`);
+
+    const sinceVersion = normalizeSinceVersion(
+      req.query.sinceVersion ?? req.body?.sinceVersion,
+      req.headers['if-none-match']
+    );
+    const limit = parseOptionalPaginationLimit(req.query.limit ?? req.body?.limit);
+    const rawCursor = String(req.query.cursor ?? req.body?.cursor ?? '').trim();
+    const rawSince = String(req.query.since ?? req.body?.since ?? '').trim();
+
+    if (sinceVersion && sinceVersion === syncVersion && limit === null && !rawCursor && !rawSince) {
+      return res.json({
+        success: true,
+        unchanged: true,
+        syncVersion,
+        totalCount,
+      });
+    }
+
+    const sorted = [...notifications].sort((a: any, b: any) => {
+      const tA = new Date(a?.createdAt || 0).getTime() || 0;
+      const tB = new Date(b?.createdAt || 0).getTime() || 0;
+      if (tB !== tA) return tB - tA;
+      return String(b?.id || '').localeCompare(String(a?.id || ''));
+    });
+
+    if (limit !== null || rawCursor) {
+      let startIndex = 0;
+      if (rawCursor) {
+        if (/^\d+$/.test(rawCursor)) {
+          startIndex = Number(rawCursor);
+        } else {
+          const sepIdx = rawCursor.indexOf('::');
+          const cMs = sepIdx !== -1 ? Number(rawCursor.slice(0, sepIdx)) : 0;
+          const cId = sepIdx !== -1 ? rawCursor.slice(sepIdx + 2) : rawCursor;
+          const exactIdx = sorted.findIndex((n: any) => String(n?.id || '') === cId);
+          if (exactIdx !== -1) {
+            startIndex = exactIdx + 1;
+          } else if (Number.isFinite(cMs) && cMs > 0) {
+            const nextIdx = sorted.findIndex((n: any) => (new Date(n?.createdAt || 0).getTime() || 0) < cMs);
+            startIndex = nextIdx === -1 ? sorted.length : nextIdx;
+          }
+        }
+      }
+      const effLimit = limit ?? 30;
+      const page = sorted.slice(startIndex, startIndex + effLimit);
+      const hasMore = startIndex + page.length < sorted.length;
+      const lastItem: any = page[page.length - 1];
+      const nextCursor = hasMore && lastItem
+        ? `${new Date(lastItem.createdAt || 0).getTime() || 0}::${String(lastItem.id || '')}`
+        : null;
+      return res.json({
+        success: true,
+        notifications: page,
+        deletedIds,
+        syncVersion,
+        totalCount,
+        hasMore,
+        nextCursor,
+      });
+    }
+
+    if (rawSince) {
+      const sinceMs = /^\d+$/.test(rawSince) ? Number(rawSince) : new Date(rawSince).getTime();
+      if (Number.isFinite(sinceMs) && sinceMs > 0) {
+        const delta = sorted.filter((n: any) => {
+          const t = Math.max(
+            new Date(n?.updatedAt || 0).getTime() || 0,
+            new Date(n?.createdAt || 0).getTime() || 0
+          );
+          return t > sinceMs;
+        });
+        return res.json({
+          success: true,
+          notifications: delta,
+          deletedIds,
+          syncVersion,
+          totalCount,
+          hasMore: false,
+          nextCursor: null,
+        });
+      }
+    }
+
+    return res.json({
+      success: true,
+      notifications,
+      deletedIds,
+      syncVersion,
+      totalCount,
+      hasMore: false,
+      nextCursor: null,
+    });
   } catch (err: any) {
     return res.status(500).json({ success: false, notifications: [], deletedIds: [], error: getSafeServerErrorMessage(err, 'Error fetching notifications') });
   }

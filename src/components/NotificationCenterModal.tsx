@@ -65,6 +65,12 @@ export const NotificationCenterModal: React.FC<NotificationCenterModalProps> = (
   const [busyNotifIds, setBusyNotifIds] = useState<string[]>([]);
   const [remindingNotifId, setRemindingNotifId] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
+  const NOTIF_PAGE_SIZE = 30;
+  const [visibleCount, setVisibleCount] = useState(NOTIF_PAGE_SIZE);
+
+  React.useEffect(() => {
+    setVisibleCount(NOTIF_PAGE_SIZE);
+  }, [filter, isOpen]);
 
   React.useEffect(() => {
     if (!isOpen) return;
@@ -871,7 +877,7 @@ export const NotificationCenterModal: React.FC<NotificationCenterModalProps> = (
               </p>
             </div>
           ) : (
-            sortedFiltered.map((item) => {
+            sortedFiltered.slice(0, visibleCount).map((item) => {
               const localized = getLocalizedNotification(item, isArabic);
               const isItemBusy = busyNotifIds.includes(item.id);
               const isRemindingThis = remindingNotifId === item.id;
@@ -1007,6 +1013,19 @@ export const NotificationCenterModal: React.FC<NotificationCenterModalProps> = (
               </div>
             );
           })
+          )}
+          {sortedFiltered.length > visibleCount && (
+            <div className="pt-2 pb-1 flex justify-center">
+              <button
+                type="button"
+                onClick={() => setVisibleCount((prev) => prev + NOTIF_PAGE_SIZE)}
+                className="px-4 py-2 rounded-xl text-xs font-bold bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 transition-colors cursor-pointer"
+              >
+                {isArabic
+                  ? `عرض المزيد (${sortedFiltered.length - visibleCount})`
+                  : `Show more (${sortedFiltered.length - visibleCount})`}
+              </button>
+            </div>
           )}
         </div>
       </div>

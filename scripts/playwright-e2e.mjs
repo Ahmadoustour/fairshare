@@ -31830,6 +31830,368 @@ try {
 
 }
 
+async function __pw_deltaSyncPagination() {
+  function loadChromium() {
+    const candidates = [
+      'playwright',
+      'playwright-core',
+      '/usr/local/share/bun-global/node_modules/playwright',
+      '/usr/local/share/bun-global/node_modules/playwright-core',
+      '/root/.npm/_npx/e41f203b7505f1fb/node_modules/playwright',
+    ];
+    for (const candidate of candidates) {
+      try {
+        const mod = require(candidate);
+        if (mod?.chromium) return mod.chromium;
+      } catch {}
+    }
+    throw new Error('Could not locate playwright or playwright-core module');
+  }
+
+  const chromium = loadChromium();
+  let BASE_URL = (process.env.E2E_BASE_URL || 'http://localhost:3000').replace(/\/$/, '');
+  const BOT_SECRET = process.env.LIVE_TEST_BOT_SECRET || 'pw_delta_sync_pagination_secret';
+  const CHROMIUM_EXECUTABLE = fs.existsSync('/ms-playwright/chromium_headless_shell-1247/chrome-headless-shell-linux64/chrome-headless-shell')
+    ? '/ms-playwright/chromium_headless_shell-1247/chrome-headless-shell-linux64/chrome-headless-shell'
+    : undefined;
+  const TEST_PASSWORD = 'Pass123!@#';
+  const DESKTOP_CHROME_UA =
+    'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
+  const PNG_1X1_A =
+    'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
+
+  let passed = 0;
+  function assert(cond, msg) {
+    if (!cond) {
+      console.error(redText(`❌ [PW-DELTA-SYNC FAIL]: ${msg}`));
+      throw new Error(`Playwright Delta Sync Pagination assertion failed: ${msg}`);
+    }
+    passed += 1;
+    console.log(greenText(`✅ [PW-DELTA-SYNC PASS]: ${msg}`));
+  }
+
+  const uidRun = `${Date.now().toString(36).slice(-4)}${Math.random().toString(36).slice(2, 5)}`;
+  const createdUsers = [];
+  let spawnedChild = null;
+  let browser = null;
+
+  async function getFreePort() {
+    return new Promise((resolve, reject) => {
+      const srv = net.createServer();
+      srv.unref();
+      srv.on('error', reject);
+      srv.listen(0, '127.0.0.1', () => {
+        const addr = srv.address();
+        const port = typeof addr === 'object' && addr ? addr.port : 3098;
+        srv.close(() => resolve(port));
+      });
+    });
+  }
+
+  async function ensureServer() {
+    if (process.env.E2E_FORCE_SPAWN_SERVER !== 'true') {
+      try {
+        const r = await fetch(`${BASE_URL}/api/health`);
+        if (r.ok) return;
+      } catch {}
+    }
+    const port = await getFreePort();
+    BASE_URL = `http://127.0.0.1:${port}`;
+    spawnedChild = spawn(process.execPath, ['--import', 'tsx', 'server.ts'], {
+      cwd: path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..'),
+      detached: true,
+      env: {
+        ...process.env,
+        PORT: String(port),
+        NODE_ENV: 'test',
+        ENABLE_TEST_ENDPOINTS: 'true',
+        LIVE_TEST_BOT_SECRET: BOT_SECRET,
+      },
+      stdio: 'ignore',
+    });
+    const deadline = Date.now() + 30000;
+    while (Date.now() < deadline) {
+      try {
+        const r = await fetch(`${BASE_URL}/api/health`);
+        if (r.ok) return;
+      } catch {}
+      await new Promise((r) => setTimeout(r, 150));
+    }
+    throw new Error(`Timed out waiting for spawned server at ${BASE_URL}`);
+  }
+
+  async function apiReq(urlPath, method = 'GET', body = null, opts = {}) {
+    const headers = {
+      'x-live-test-secret': BOT_SECRET,
+      'User-Agent': 'FairShare-Live-Bot/1.0',
+      ...(body !== null ? { 'Content-Type': 'application/json' } : {}),
+      ...(opts.token ? { Authorization: `Bearer ${opts.token}` } : {}),
+      ...(opts.bypassCooldown ? { 'x-bypass-cooldown': 'true' } : {}),
+    };
+    const res = await fetch(`${BASE_URL}${urlPath}`, {
+      method,
+      headers,
+      body: body !== null ? JSON.stringify(body) : undefined,
+    });
+    let json = null;
+    try { json = await res.json(); } catch {}
+    return { status: res.status, body: json };
+  }
+
+  async function createVerifiedUser(tag) {
+    const username = `pwd_${tag}_${uidRun}`.toLowerCase().replace(/[^a-z0-9_]/g, '').slice(0, 22);
+    const email = `${username}@fairshare-test.org`;
+    createdUsers.push(username);
+    const reg = await apiReq('/api/auth/register-init', 'POST', { username, email, password: TEST_PASSWORD, name: `PWD ${tag}` });
+    assert(reg.status === 201 && Boolean(reg.body?.token), `register-init ${username}`);
+    const userId = reg.body?.user?.id || reg.body?.userId;
+    await apiReq('/api/auth/send-verify-email-otp', 'POST', { userId, email, username }, { token: reg.body.token, bypassCooldown: true });
+    const otpRes = await apiReq(`/api/test/get-otp?email=${encodeURIComponent(email)}`, 'GET');
+    await apiReq('/api/auth/confirm-verify-email-otp', 'POST', { userId, email, username, otp: otpRes.body?.otp }, { token: reg.body.token });
+    const devId = `pwd_dev_${tag}_${uidRun}`;
+    const login = await apiReq('/api/auth/login', 'POST', { identifier: username, password: TEST_PASSWORD, deviceId: devId }, { bypassCooldown: true });
+    assert(login.status === 200 && Boolean(login.body?.token), `login ${username}`);
+    return { user: { ...(login.body?.user || {}), id: userId, username, email }, token: login.body.token, deviceId: devId };
+  }
+
+  async function openAuthContext(userObj, extraLocalStorage = null) {
+    const ctx = await browser.newContext({
+      viewport: { width: 1280, height: 900 },
+      userAgent: DESKTOP_CHROME_UA,
+    });
+    await ctx.addCookies([{ name: 'fairshare_auth_token', value: userObj.token, url: BASE_URL, httpOnly: true, sameSite: 'Lax' }]);
+    const page = await ctx.newPage();
+    const acc = {
+      id: userObj.user.id,
+      name: userObj.user.name || userObj.user.username,
+      username: userObj.user.username,
+      email: userObj.user.email,
+      currency: 'USD',
+      mode: 'ONLINE',
+      isCurrent: true,
+      createdAt: userObj.user.createdAt || new Date().toISOString(),
+      emailVerified: true,
+      avatarColor: 'from-emerald-500 to-teal-600',
+    };
+    await page.addInitScript(({ u, a, d, extra }) => {
+      try {
+        Object.defineProperty(navigator, 'webdriver', { get: () => false });
+        localStorage.setItem('fs_device_id', d);
+        if (!sessionStorage.getItem('__e2e_main_seeded')) {
+          sessionStorage.setItem('__e2e_main_seeded', '1');
+          localStorage.setItem('fairshare_auth_session_v1', JSON.stringify({ user: u.user, token: u.token }));
+          localStorage.setItem('fairshare_active_account_id_v1', a.id);
+          localStorage.setItem('fairshare_user_accounts_v1', JSON.stringify([a]));
+          localStorage.setItem('fairshare_active_tab_v1', 'CONTACTS');
+          localStorage.setItem('fairshare_contacts_view_tab_v3', 'FRIENDS');
+          localStorage.setItem('fairshare_clean_settings_v1', JSON.stringify({ language: 'ar', currency: 'USD', walletCurrency: 'USD', theme: 'dark' }));
+          if (extra) {
+            for (const [k, v] of Object.entries(extra)) {
+              localStorage.setItem(k, typeof v === 'string' ? v : JSON.stringify(v));
+            }
+          }
+        }
+      } catch {}
+    }, { u: userObj, a: acc, d: userObj.deviceId, extra: extraLocalStorage });
+    return { ctx, page };
+  }
+
+  try {
+    await ensureServer();
+    browser = await chromium.launch({
+      headless: true,
+      executablePath: CHROMIUM_EXECUTABLE,
+      args: ['--no-sandbox', '--disable-setuid-sandbox'],
+    });
+
+    const owner = await createVerifiedUser('own');
+    const friend = await createVerifiedUser('fr1');
+    const lateSender = await createVerifiedUser('ls1');
+
+    // Seed friend avatar & friendship + 32 archived local contacts (1 with avatarImage)
+    await apiReq('/api/auth/update-profile', 'POST', {
+      userId: friend.user.id, username: friend.user.username, avatarImage: PNG_1X1_A,
+    }, { token: friend.token });
+    const sr1 = await apiReq('/api/friends/send-request', 'POST', {
+      senderUserId: owner.user.id, senderUsername: owner.user.username, targetUsername: friend.user.username,
+    }, { token: owner.token, bypassCooldown: true });
+    await apiReq('/api/friends/respond', 'POST', {
+      requestId: sr1.body?.request?.id, action: 'ACCEPT', userId: friend.user.id, username: friend.user.username,
+    }, { token: friend.token, bypassCooldown: true });
+
+    const nowIso = new Date().toISOString();
+    const archivedContacts = Array.from({ length: 32 }, (_, i) => ({
+      id: `c-local-arch-${i + 1}-${uidRun}`,
+      name: `ArchivePeer_${String(i + 1).padStart(2, '0')}`,
+      isFriend: false,
+      isOnlineLocal: true,
+      isArchived: true,
+      archivedAt: new Date(Date.now() - i * 1000).toISOString(),
+      netBalanceUSD: 0,
+      totalGivenUSD: 0,
+      totalPaidUSD: 0,
+      updatedAt: nowIso,
+      ...(i === 0 ? { avatarImage: PNG_1X1_A } : {}),
+    }));
+    await apiReq('/api/sync/backup', 'POST', {
+      userId: owner.user.id,
+      username: owner.user.username,
+      contacts: archivedContacts,
+      transactions: [],
+      walletCurrency: 'USD',
+    }, { token: owner.token, bypassCooldown: true });
+
+    const { ctx, page } = await openAuthContext(owner);
+
+    const friendsReqUrls = [];
+    let sawRestoreSinceVersion = false;
+    let sawRestoreUnchanged = false;
+    let sawFriendsSinceVersion = false;
+    let sawFriendsUnchanged = false;
+    page.on('response', async (res) => {
+      const url = res.url();
+      try {
+        if (url.includes('/api/sync/restore')) {
+          const postData = res.request().postData() || '';
+          if (postData.includes('sinceVersion') || url.includes('sinceVersion=')) sawRestoreSinceVersion = true;
+          const json = await res.json();
+          if (json?.unchanged === true) sawRestoreUnchanged = true;
+        }
+        if (url.includes('/api/friends/requests')) {
+          friendsReqUrls.push(url);
+          if (url.includes('sinceVersion=')) sawFriendsSinceVersion = true;
+          const json = await res.json();
+          if (json?.unchanged === true) sawFriendsUnchanged = true;
+        }
+      } catch {}
+    });
+
+    const mockNotifs = Array.from({ length: 38 }, (_, i) => ({
+      id: `mock_notif_${i + 1}`,
+      ownerUserId: owner.user.id,
+      type: 'SECURITY_LOGIN_DETECTED',
+      title: `إشعار اختبار ${i + 1}`,
+      message: `تم تسجيل الدخول إلى حساب "إشعار اختبار ${i + 1}"`,
+      meta: { contactName: `إشعار اختبار ${i + 1}` },
+      read: i >= 15,
+      createdAt: new Date(Date.now() - i * 1000).toISOString(),
+    }));
+    await page.route('**/api/notifications**', async (route) => {
+      const url = route.request().url();
+      if (url.includes('/read') || url.includes('/delete')) {
+        return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ success: true }) });
+      }
+      return route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          success: true,
+          notifications: mockNotifs,
+          deletedIds: [],
+          syncVersion: 'mockver123456789',
+          totalCount: mockNotifs.length,
+          hasMore: false,
+          nextCursor: null,
+        }),
+      });
+    });
+
+    await page.goto(BASE_URL, { waitUntil: 'domcontentloaded' });
+    await page.waitForSelector('button[aria-label="الإشعارات والتنبيهات"]', { timeout: 15000 });
+
+    await page.waitForTimeout(6500);
+    assert(sawRestoreSinceVersion, 'App.tsx pollLedger sends sinceVersion on subsequent ticks');
+    assert(sawRestoreUnchanged, 'App.tsx pollLedger receives unchanged:true when idle');
+    assert(sawFriendsSinceVersion, 'App.tsx syncFriends sends sinceVersion on subsequent ticks');
+    assert(sawFriendsUnchanged, 'App.tsx syncFriends receives unchanged:true when idle');
+
+    // 1. FriendRequestsModal: initial load without sinceVersion + concurrent isolation + subsequent poll with sinceVersion
+    console.log('\n▶ [pw-delta-sync 1] FriendRequestsModal Version Isolation');
+    const reqsBeforeModal = friendsReqUrls.length;
+    await page.getByRole('button', { name: /طلبات الصداقة/ }).first().click();
+    await page.waitForSelector('text=طلبات الصداقة والربط', { timeout: 8000 });
+    await page.waitForTimeout(800);
+    const modalFirstUrl = friendsReqUrls[reqsBeforeModal] || '';
+    assert(Boolean(modalFirstUrl) && !modalFirstUrl.includes('sinceVersion='), 'FriendRequestsModal initial load does NOT send sinceVersion');
+    const lateReq = await apiReq('/api/friends/send-request', 'POST', {
+      senderUserId: lateSender.user.id, senderUsername: lateSender.user.username, targetUsername: owner.user.username,
+    }, { token: lateSender.token, bypassCooldown: true });
+    assert(lateReq.status === 200 || lateReq.status === 201, 'late incoming friend request sent while modal is open');
+    await page.waitForSelector(`text=@${lateSender.user.username}`, { timeout: 12000 });
+    const modalUrls = friendsReqUrls.slice(reqsBeforeModal);
+    assert(modalUrls.some((u) => u.includes('sinceVersion=')), 'FriendRequestsModal subsequent poll sends sinceVersion');
+    await page.keyboard.press('Escape');
+    await page.waitForTimeout(300);
+
+    // Friend avatar remains visible in FRIENDS tab after delta sync ticks
+    assert((await page.locator(`img[src="${PNG_1X1_A}"]`).count()) >= 1, 'Online friend avatar remains visible after delta sync ticks');
+
+    // 2. NotificationCenterModal pagination (30 initially + "عرض المزيد (8)" + filter reset + reopen reset)
+    console.log('\n▶ [pw-delta-sync 2] NotificationCenterModal Pagination');
+    const bellBtn = page.locator('button[aria-label="الإشعارات والتنبيهات"]');
+    assert((await bellBtn.textContent())?.includes('9+'), 'Notification bell badge reflects total unread count (9+)');
+    await bellBtn.click();
+    const moreNotifBtn = page.getByRole('button', { name: /عرض المزيد \(\d+\)/ });
+    await moreNotifBtn.waitFor({ state: 'visible', timeout: 8000 });
+    assert((await page.locator('text=إشعار اختبار 38').count()) === 0, 'Item #38 hidden before expanding');
+    await moreNotifBtn.click();
+    await page.waitForSelector('text=إشعار اختبار 38', { timeout: 5000 });
+    assert(true, 'Clicking "عرض المزيد" reveals remaining notifications including #38');
+
+    await page.getByRole('button', { name: 'الأمان والحساب' }).click();
+    await page.getByRole('button', { name: 'الكل' }).click();
+    await moreNotifBtn.waitFor({ state: 'visible', timeout: 5000 });
+    assert((await page.locator('text=إشعار اختبار 38').count()) === 0, 'Switching filter resets NotificationCenterModal visibleCount to 30');
+
+    await moreNotifBtn.click();
+    await page.waitForSelector('text=إشعار اختبار 38', { timeout: 5000 });
+    await page.keyboard.press('Escape');
+    await page.waitForTimeout(250);
+    await bellBtn.click();
+    await moreNotifBtn.waitFor({ state: 'visible', timeout: 5000 });
+    assert(true, 'Reopening NotificationCenterModal resets visibleCount to 30');
+    await page.keyboard.press('Escape');
+    await page.waitForTimeout(250);
+
+    // 3. ArchiveView pagination (explicit CONTACTS tab + 25 initially + local avatar + search bypass + category reset)
+    console.log('\n▶ [pw-delta-sync 3] ArchiveView Pagination, Search Bypass & Local Avatar Integrity');
+    await page.evaluate(() => {
+      localStorage.setItem('fairshare_active_tab_v1', 'ARCHIVE');
+      localStorage.setItem('fairshare_archive_view_tab_v1', 'CONTACTS');
+    });
+    await page.reload({ waitUntil: 'domcontentloaded' });
+    const moreArchBtn = page.getByRole('button', { name: /عرض المزيد \(7\)/ });
+    await moreArchBtn.waitFor({ state: 'visible', timeout: 15000 });
+    assert((await page.locator('text=ArchivePeer_32').count()) === 0, 'ArchivePeer_32 hidden before expanding');
+    assert((await page.locator(`img[src="${PNG_1X1_A}"]`).count()) >= 1, 'Local archived contact avatarImage remains intact in DOM');
+
+    const searchInput = page.locator('input[placeholder*="بحث في جهات الاتصال المؤرشفة"]').first();
+    await searchInput.fill('ArchivePeer_32');
+    await page.waitForSelector('text=ArchivePeer_32', { timeout: 5000 });
+    assert(true, 'ArchiveView search bypasses pagination slice and shows ArchivePeer_32 immediately');
+    await searchInput.fill('');
+    await moreArchBtn.waitFor({ state: 'visible', timeout: 5000 });
+
+    await moreArchBtn.click();
+    await page.waitForSelector('text=ArchivePeer_32', { timeout: 5000 });
+    await page.getByRole('button', { name: /^الأصدقاء/ }).click();
+    await page.getByRole('button', { name: /^جهات الاتصال/ }).click();
+    await moreArchBtn.waitFor({ state: 'visible', timeout: 5000 });
+    assert((await page.locator('text=ArchivePeer_32').count()) === 0, 'Switching ArchiveView category resets visibleContactsCount to 25');
+
+    await ctx.close();
+    console.log(boldGreenText(`\n🎉 [delta-sync-pagination] PASSED ${passed} Playwright assertions!`));
+  } finally {
+    if (browser) await browser.close().catch(() => {});
+    if (createdUsers.length > 0) {
+      await apiReq('/api/test/reset', 'POST', { usernames: createdUsers }).catch(() => {});
+    }
+    if (spawnedChild?.pid) {
+      try { process.kill(-spawnedChild.pid); } catch {}
+    }
+  }
+}
+
 const PLAYWRIGHT_SUITES = [
   { id: 'e2e-browser', label: 'Core Chromium E2E (Sections 1-7)', run: __pw_e2eBrowser },
   { id: 'all-12-reload', label: 'All 12 Scenarios + Reload Persistence', run: __pw_all12Reload },
@@ -31847,6 +32209,7 @@ const PLAYWRIGHT_SUITES = [
   { id: 'audit-hardening-delta', label: 'Audit Hardening Delta E2E (AntiBot Auto-Refresh Retry, 5x OTP Lockout, KWD 3-Decimal, Deadline Dedup, fixedRatesFromUSD, Wrong Old Password, Outbox Escape)', run: __pw_auditHardeningDelta },
   { id: 'idempotency-e2e', label: 'Idempotency, Double-Click Guards, Tab Visibility, BroadcastChannel & AuthScreen Debounce/Race E2E', run: __pw_idempotencyE2e },
   { id: 'skeleton-e2e', label: 'Boot Skeleton, Vault Hydration, A11y & Precache E2E (11 Tests)', run: __pw_skeletonE2e },
+  { id: 'delta-sync-pagination', label: 'Delta Sync Isolation, Avatar Retention & UI Pagination E2E', run: __pw_deltaSyncPagination },
 ];
 
 export async function runAllPlaywrightSuites() {
@@ -31895,6 +32258,7 @@ export async function runAllPlaywrightSuites() {
         { label: 'Deep UI & Browser Vault Gaps E2E', run: __pw_deepUiGaps, env: { E2E_FORCE_SPAWN_SERVER: 'true' } },
         { label: 'Idempotency & BroadcastChannel Debounce E2E', run: __pw_idempotencyE2e },
         { label: 'Boot Skeleton, Vault Hydration, A11y & Precache E2E', run: __pw_skeletonE2e },
+        { label: 'Delta Sync Isolation, Avatar Retention & UI Pagination E2E', run: __pw_deltaSyncPagination, env: { E2E_FORCE_SPAWN_SERVER: 'true' } },
       ];
     } else {
       throw new Error(`Unknown --part=${partArg}. Valid: 1..7`);

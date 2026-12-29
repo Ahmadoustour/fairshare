@@ -81,6 +81,7 @@ export const FriendRequestsModal: React.FC<FriendRequestsModalProps> = ({
   const hasLoadedOnceRef = React.useRef(false);
   const hasLoadedStatusRef = React.useRef(false);
   const lastOwnerKeyRef = React.useRef<string>(`${currentUserId || ''}::${currentUsername || ''}`);
+  const lastFriendsSyncVersionRef = React.useRef<string>('');
   const respondedIdsRef = React.useRef<Map<string, number>>(new Map());
   const actionInFlightRef = React.useRef(false);
   const isSendingRef = React.useRef(false);
@@ -104,7 +105,10 @@ export const FriendRequestsModal: React.FC<FriendRequestsModalProps> = ({
     }
     try {
       const [reqData, statusData] = await Promise.all([
-        apiService.getFriendRequests(currentUsername, currentUserId),
+        apiService.getFriendRequests(currentUsername, currentUserId, {
+          useDelta: silent && hasLoadedOnceRef.current,
+          sinceVersion: silent && hasLoadedOnceRef.current ? lastFriendsSyncVersionRef.current : '',
+        }),
         apiService.getFriendStatus(currentUsername, currentUserId),
       ]);
 
@@ -120,7 +124,8 @@ export const FriendRequestsModal: React.FC<FriendRequestsModalProps> = ({
         }
       }
 
-      if (reqData.success) {
+      if (reqData.success && !reqData.unchanged) {
+        if (reqData.syncVersion) lastFriendsSyncVersionRef.current = reqData.syncVersion;
         hasLoadedOnceRef.current = true;
         setInitialLoadError(null);
         const dedupRequests = (list: any[]) => {
@@ -215,6 +220,7 @@ export const FriendRequestsModal: React.FC<FriendRequestsModalProps> = ({
       isFetchingRef.current = false;
       hasLoadedOnceRef.current = false;
       hasLoadedStatusRef.current = false;
+      lastFriendsSyncVersionRef.current = '';
       setIsLoading(false);
       setHasLoadedStatus(false);
       setInitialLoadError(null);

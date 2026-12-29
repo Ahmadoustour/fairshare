@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useDeferredValue } from 'react';
+import React, { useState, useMemo, useDeferredValue, useEffect } from 'react';
 import {
   Archive,
   RotateCcw,
@@ -99,8 +99,12 @@ export const ArchiveView: React.FC<ArchiveViewProps> = ({
     return 'FRIENDS';
   });
 
+  const ARCHIVE_PAGE_SIZE = 25;
+  const [visibleContactsCount, setVisibleContactsCount] = useState(ARCHIVE_PAGE_SIZE);
+
   const handleSelectCategory = (cat: 'FRIENDS' | 'CONTACTS') => {
     setViewCategory(cat);
+    setVisibleContactsCount(ARCHIVE_PAGE_SIZE);
     try {
       localStorage.setItem('fairshare_archive_view_tab_v1', cat);
     } catch {}
@@ -267,6 +271,14 @@ export const ArchiveView: React.FC<ArchiveViewProps> = ({
     if (!deferredSearchQuery.trim()) return categoryList;
     return categoryList.filter((c) => matchesContact(c, deferredSearchQuery));
   }, [dedupedArchivedContacts, viewCategory, deferredSearchQuery]);
+
+  useEffect(() => {
+    if (!expandedContactId) return;
+    const idx = filteredContacts.findIndex((c) => c.id === expandedContactId);
+    if (idx >= visibleContactsCount) {
+      setVisibleContactsCount(idx + ARCHIVE_PAGE_SIZE);
+    }
+  }, [expandedContactId, filteredContacts, visibleContactsCount]);
 
   const totalArchivedPersonsCount = useMemo(() => {
     return (
@@ -1165,7 +1177,7 @@ export const ArchiveView: React.FC<ArchiveViewProps> = ({
             })}
 
             {/* 3. Standard Archived Contacts & Archived Friends */}
-            {filteredContacts.map((contact) => {
+            {(deferredSearchQuery.trim() ? filteredContacts : filteredContacts.slice(0, visibleContactsCount)).map((contact) => {
               const isExpanded = expandedContactId === contact.id;
               const friendPeerClean = isFriendContact(contact) ? cleanUsername(contact.username || contact.name) : '';
               const cUidClean = String(contact.userId || '').trim().toLowerCase();
@@ -1347,6 +1359,19 @@ export const ArchiveView: React.FC<ArchiveViewProps> = ({
                 </div>
               );
             })}
+            {!deferredSearchQuery.trim() && filteredContacts.length > visibleContactsCount && (
+              <div className="pt-2 flex justify-center">
+                <button
+                  type="button"
+                  onClick={() => setVisibleContactsCount((prev) => prev + ARCHIVE_PAGE_SIZE)}
+                  className="px-4 py-2 rounded-xl text-xs font-bold bg-slate-100 hover:bg-slate-200 dark:bg-zinc-800 dark:hover:bg-zinc-700 text-slate-700 dark:text-zinc-200 border border-slate-200 dark:border-zinc-700 transition-colors cursor-pointer"
+                >
+                  {isArabic
+                    ? `عرض المزيد (${filteredContacts.length - visibleContactsCount})`
+                    : `Show more (${filteredContacts.length - visibleContactsCount})`}
+                </button>
+              </div>
+            )}
           </>
         )}
       </div>
