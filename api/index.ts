@@ -48,6 +48,8 @@ import {
   saveD1NotificationsBucket,
   deleteD1NotificationsBucket,
   loadD1NotificationsBuckets,
+  queryD1NotificationItemsPage,
+  countD1NotificationItems,
   deleteExpiredUnverifiedD1UserAccounts,
   upsertD1FriendshipsFromRequests,
   deleteD1FriendshipByPair,
@@ -61,6 +63,7 @@ import {
   buildD1UserRawDataPayload,
   hydrateD1UserFromChildren,
   syncD1UserSessions,
+  deleteD1UserSessionById,
   deleteD1UserSessions,
   syncD1UserBackupCodes,
   deleteD1UserBackupCodes,
@@ -90,9 +93,11 @@ import {
   consumeD1BotChallenge,
   saveD1Handshake,
   getD1Handshake,
+  consumeD1Handshake,
   saveD1BatchJob,
   saveD1BatchJobItems,
   loadD1BatchJobWithItems,
+  loadD1BatchJobWithItemsStatus,
   deleteD1BatchJob,
 } from './cloudflare.js';
 import {
@@ -5015,6 +5020,10 @@ async function isUserIdRevokedInCloud(userId: string): Promise<boolean> {
         saveRevokedDeletions();
         return true;
       }
+      if (revokedInTable === null) {
+        // Fail-closed: if D1 cannot confirm non-revocation from revoked_users, deny access safely
+        return true;
+      }
       const rows = await queryCloudflareD1('SELECT value FROM fairshare_kv WHERE key = ? LIMIT 1;', [kvKey]);
       if (Array.isArray(rows) && rows[0]?.value) {
         revokedDeletedUserIds.add(cleanId);
@@ -5022,10 +5031,6 @@ async function isUserIdRevokedInCloud(userId: string): Promise<boolean> {
         saveRevokedDeletions();
         // Backfill normalized revoked_users row from legacy KV entry
         void markD1UsersRevoked([cleanId]).catch(() => {});
-        return true;
-      }
-      if (revokedInTable === null && !Array.isArray(rows)) {
-        // Fail-closed: if D1 cannot confirm non-revocation, deny access safely
         return true;
       }
     }
@@ -7561,24 +7566,34 @@ async function deleteUserRecord(
 
     const ops: Promise<any>[] = [];
     if (cfg.d1DatabaseId) {
+      const failedChildLabels: string[] = [];
       const runChildDelete = async (label: string, fn: () => Promise<boolean>) => {
         for (let attempt = 0; attempt < 2; attempt++) {
           try {
-            if (await fn()) return;
+            if (await fn()) return true;
           } catch {}
         }
+        failedChildLabels.push(label);
         console.warn(`[deleteUserRecord] D1 child cleanup failed for ${label} (user "${cleanId}")`);
+        return false;
       };
-      ops.push(queryCloudflareD1('DELETE FROM users WHERE LOWER(id) = ?;', [cleanId]).catch((err) => {
-        console.warn(`[deleteUserRecord] D1 users row delete failed for "${cleanId}":`, err);
-      }));
-      ops.push(runChildDelete('user_sessions', () => deleteD1UserSessions(cleanId)));
-      ops.push(runChildDelete('user_backup_codes', () => deleteD1UserBackupCodes(cleanId)));
-      ops.push(runChildDelete('user_devices', () => deleteD1UserDevices(cleanId)));
-      ops.push(runChildDelete('user_security_events', () => deleteD1UserSecurityEvents(cleanId)));
-      ops.push(runChildDelete('user_password_history', () => deleteD1UserPasswordHistory(cleanId)));
-      ops.push(runChildDelete('user_previous_emails', () => deleteD1UserPreviousEmails(cleanId)));
-      d1MigratedUserIds.delete(cleanId);
+      // Delete normalized child tables first so parent row is preserved for retry if any child cleanup fails
+      await Promise.all([
+        runChildDelete('user_sessions', () => deleteD1UserSessions(cleanId)),
+        runChildDelete('user_backup_codes', () => deleteD1UserBackupCodes(cleanId)),
+        runChildDelete('user_devices', () => deleteD1UserDevices(cleanId)),
+        runChildDelete('user_security_events', () => deleteD1UserSecurityEvents(cleanId)),
+        runChildDelete('user_password_history', () => deleteD1UserPasswordHistory(cleanId)),
+        runChildDelete('user_previous_emails', () => deleteD1UserPreviousEmails(cleanId)),
+      ]);
+      if (failedChildLabels.length === 0) {
+        ops.push(queryCloudflareD1('DELETE FROM users WHERE LOWER(id) = ?;', [cleanId]).catch((err) => {
+          console.warn(`[deleteUserRecord] D1 users row delete failed for "${cleanId}":`, err);
+        }));
+        d1MigratedUserIds.delete(cleanId);
+      } else {
+        console.warn(`[deleteUserRecord] Skipping parent users delete for "${cleanId}" until failed child cleanups retry: ${failedChildLabels.join(', ')}`);
+      }
     }
     if (cfg.kvNamespaceId) {
       ops.push(deleteCloudflareKV(`fairshare_user:${encodeURIComponent(cleanId)}`).catch(() => {}));
@@ -12346,8 +12361,18 @@ async function getStoredBatchMeta(scopedBatchKey: string): Promise<BatchSyncMeta
   let meta: BatchSyncMetaRecord | null = null;
   if (cfg.d1DatabaseId) {
     await ensureD1Table();
-    const d1Job = await loadD1BatchJobWithItems(scopedBatchKey).catch(() => null);
-    if (d1Job?.meta) meta = d1Job.meta as BatchSyncMetaRecord;
+    const d1Res = await loadD1BatchJobWithItemsStatus(scopedBatchKey);
+    if (!d1Res.ok) {
+      if (!cfg.kvNamespaceId) {
+        const err: any = new Error('Cloudflare D1 failed to load batch job');
+        err.statusCode = 503;
+        err.retryable = true;
+        err.safeClientMessage = 'تعذر قراءة حالة دفعة المزامنة حالياً، يرجى المحاولة مجدداً';
+        throw err;
+      }
+    } else if (d1Res.job?.meta) {
+      meta = d1Res.job.meta as BatchSyncMetaRecord;
+    }
   }
   if (!meta && cfg.kvNamespaceId) {
     meta = await getCloudflareKV<BatchSyncMetaRecord>(`fairshare_batch_meta:${encodeURIComponent(scopedBatchKey)}`).catch(() => null);
@@ -14660,10 +14685,23 @@ app.post(['/api/auth/logout', '/auth/logout'], async (req, res) => {
     saveRevokedDeletions();
 
     if (Array.isArray(auth.authUser.activeSessions)) {
+      const removedSessionId = String(auth.session?.sid || '').trim();
       auth.authUser.activeSessions = auth.authUser.activeSessions.filter(
         (s) => s.sessionId !== auth.session.sid && s.tokenHash !== auth.tokenHash
       );
-      await saveUserRecord(auth.authUser);
+      if (isCloudflareConfigured() && getCloudflareConfig().d1DatabaseId && removedSessionId) {
+        await ensureD1Table();
+        const delOk = await deleteD1UserSessionById(String(auth.authUser.id || ''), removedSessionId).catch(() => false);
+        if (!delOk) {
+          await saveUserRecord(auth.authUser);
+        } else {
+          // Keep in-memory cache and disk copy aligned without rewriting the full users row in D1
+          mergeUserIntoMemoryCache(auth.authUser);
+          writeSplitJsonFile(USERS_SPLIT_DIR, String(auth.authUser.id || '').trim().toLowerCase(), auth.authUser);
+        }
+      } else {
+        await saveUserRecord(auth.authUser);
+      }
     }
 
     setSecureAuthCookie(res, 'fairshare_auth_token', '', 0, req);
@@ -15842,6 +15880,9 @@ const handleCheckAvailability = async (req: express.Request, res: express.Respon
       }
       if (session.expiresAt <= nowCheckMs) {
         registrationHandshakeTokens.delete(cleanToken);
+        if (isCloudflareConfigured() && getCloudflareConfig().d1DatabaseId) {
+          void consumeD1Handshake(cleanToken, nowCheckMs).catch(() => {});
+        }
         if (isSecurityKvEnabled()) {
           void deleteCloudflareKV(hsRecordKvKey).catch(() => {});
         }
@@ -15854,6 +15895,9 @@ const handleCheckAvailability = async (req: express.Request, res: express.Respon
         });
       }
       if (session.checksCount >= session.maxChecks) {
+        if (isCloudflareConfigured() && getCloudflareConfig().d1DatabaseId) {
+          void consumeD1Handshake(cleanToken, nowCheckMs).catch(() => {});
+        }
         return res.status(403).json({
           success: false,
           error: 'تم حظر الطلب مؤقتاً، يرجى إكمال التحقق البشري والمحاولة مجدداً',
@@ -15863,6 +15907,9 @@ const handleCheckAvailability = async (req: express.Request, res: express.Respon
         });
       }
       session.checksCount++;
+      if (session.checksCount >= session.maxChecks && isCloudflareConfigured() && getCloudflareConfig().d1DatabaseId) {
+        await consumeD1Handshake(cleanToken, nowCheckMs).catch(() => {});
+      }
       if (isSecurityKvEnabled()) {
         await putCloudflareKV(hsRecordKvKey, session).catch(() => {});
       }
@@ -26777,6 +26824,62 @@ const handleFetchNotifications = async (req: express.Request, res: express.Respo
     if (!(await canActForUser(auth.authUser, userId || username)) || (username && !(await canActForUser(auth.authUser, username)))) {
       return res.status(403).json({ success: false, notifications: [], deletedIds: [], error: 'Forbidden: cannot read another user notifications' });
     }
+    const limit = parseOptionalPaginationLimit(req.query.limit ?? req.body?.limit);
+    const rawCursor = String(req.query.cursor ?? req.body?.cursor ?? '').trim();
+    const rawSince = String(req.query.since ?? req.body?.since ?? '').trim();
+    const sinceVersion = normalizeSinceVersion(
+      req.query.sinceVersion ?? req.body?.sinceVersion,
+      req.headers['if-none-match']
+    );
+
+    // True SQL LIMIT/OFFSET pagination path on normalized D1 `notification_items` (Point 1)
+    const primaryNotifKey = String(username || userId || '').trim().toLowerCase().replace(/^@+/, '');
+    const d1NotifEnabled = isCloudflareConfigured() && Boolean(getCloudflareConfig().d1DatabaseId);
+    const canUseSqlNotifPagination =
+      d1NotifEnabled &&
+      Boolean(primaryNotifKey) &&
+      d1MigratedNotificationKeys.has(primaryNotifKey) &&
+      limit !== null &&
+      !rawSince &&
+      !sinceVersion &&
+      (!rawCursor || /^\d+$/.test(rawCursor));
+
+    if (canUseSqlNotifPagination) {
+      await ensureD1Table();
+      const startOffset = rawCursor ? Number(rawCursor) : 0;
+      const effLimit = limit!;
+      const [pageWithLookahead, sqlTotal] = await Promise.all([
+        queryD1NotificationItemsPage(primaryNotifKey, { limit: effLimit + 1, offset: startOffset }),
+        countD1NotificationItems(primaryNotifKey),
+      ]);
+      if (pageWithLookahead === null || sqlTotal === null) {
+        const err: any = new Error('Cloudflare D1 failed to paginate notification_items');
+        err.statusCode = 503;
+        err.retryable = true;
+        err.safeClientMessage = 'تعذر تحميل الإشعارات حالياً، يرجى المحاولة مرة أخرى';
+        throw err;
+      }
+      const hasMore = pageWithLookahead.length > effLimit;
+      const page = pageWithLookahead.slice(0, effLimit);
+      const deletedIds = getUserServerDeletedNotificationIds(username, userId);
+      const syncVersion = computeShortSyncHash({
+        n: page.map((n: any) => [n?.id, n?.read, n?.createdAt, n?.updatedAt, n?.title, n?.message]),
+        d: deletedIds,
+        t: sqlTotal,
+        o: startOffset,
+      });
+      res.setHeader('ETag', `W/"${syncVersion}"`);
+      return res.json({
+        success: true,
+        notifications: page,
+        deletedIds,
+        syncVersion,
+        totalCount: sqlTotal,
+        hasMore,
+        nextCursor: hasMore ? String(startOffset + page.length) : null,
+      });
+    }
+
     const notifications = await getUserServerNotificationsAsync(username, userId);
     const deletedIds = getUserServerDeletedNotificationIds(username, userId);
     const totalCount = notifications.length;
@@ -26785,14 +26888,6 @@ const handleFetchNotifications = async (req: express.Request, res: express.Respo
       d: deletedIds,
     });
     res.setHeader('ETag', `W/"${syncVersion}"`);
-
-    const sinceVersion = normalizeSinceVersion(
-      req.query.sinceVersion ?? req.body?.sinceVersion,
-      req.headers['if-none-match']
-    );
-    const limit = parseOptionalPaginationLimit(req.query.limit ?? req.body?.limit);
-    const rawCursor = String(req.query.cursor ?? req.body?.cursor ?? '').trim();
-    const rawSince = String(req.query.since ?? req.body?.since ?? '').trim();
 
     if (sinceVersion && sinceVersion === syncVersion && limit === null && !rawCursor && !rawSince) {
       return res.json({
@@ -42699,7 +42794,7 @@ app.post('/api/transactions/sync-batch', async (req, res) => {
       storedMeta.chunkSizes[String(numericChunkIndex)] = transactionsChunk.length;
       if (getCloudflareConfig().d1DatabaseId) {
         await ensureD1Table();
-        await saveD1BatchJob({
+        const savedJobOk = await saveD1BatchJob({
           batchKey: scopedBatchKey,
           ownerKey: scopedOwnerLow,
           totalChunks: batch.totalChunks,
@@ -42707,7 +42802,14 @@ app.post('/api/transactions/sync-batch', async (req, res) => {
           meta: storedMeta,
           expiresAt: batch.receivedAt + BATCH_SYNC_TTL_MS,
         }).catch(() => false);
-        await saveD1BatchJobItems(scopedBatchKey, [{ chunkIndex: numericChunkIndex, payload: transactionsChunk }]).catch(() => ({ ok: false, written: 0 }));
+        const savedItemsRes = await saveD1BatchJobItems(scopedBatchKey, [{ chunkIndex: numericChunkIndex, payload: transactionsChunk }]).catch(() => ({ ok: false, written: 0 }));
+        if ((!savedJobOk || !savedItemsRes.ok) && !getCloudflareConfig().kvNamespaceId) {
+          return res.status(503).json({
+            success: false,
+            retryable: true,
+            error: 'تعذر حفظ دفعة المزامنة في قاعدة البيانات حالياً، يرجى المحاولة مجدداً',
+          });
+        }
       }
       await putCloudflareKV(`fairshare_batch_chunk:${encodeURIComponent(scopedBatchKey)}:${numericChunkIndex}`, transactionsChunk).catch(() => false);
       await putCloudflareKV(`fairshare_batch_meta:${encodeURIComponent(scopedBatchKey)}`, storedMeta).catch(() => false);
@@ -42725,7 +42827,15 @@ app.post('/api/transactions/sync-batch', async (req, res) => {
       const allTxs: any[] = [];
       let d1BatchItemsMap: Map<number, any[]> | null = null;
       if (cfBatchEnabled && getCloudflareConfig().d1DatabaseId) {
-        const d1Job = await loadD1BatchJobWithItems(scopedBatchKey).catch(() => null);
+        const d1JobRes = await loadD1BatchJobWithItemsStatus(scopedBatchKey);
+        if (!d1JobRes.ok && !getCloudflareConfig().kvNamespaceId) {
+          return res.status(503).json({
+            success: false,
+            retryable: true,
+            error: 'تعذر قراءة أجزاء دفعة المزامنة من قاعدة البيانات حالياً، يرجى المحاولة مجدداً',
+          });
+        }
+        const d1Job = d1JobRes.ok ? d1JobRes.job : null;
         if (d1Job && Array.isArray(d1Job.items) && d1Job.items.length > 0) {
           d1BatchItemsMap = new Map<number, any[]>();
           for (const it of d1Job.items) {

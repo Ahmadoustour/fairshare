@@ -153,7 +153,15 @@ import {
   saveD1BatchJob,
   saveD1BatchJobItems,
   loadD1BatchJobWithItems,
+  loadD1BatchJobWithItemsStatus,
   deleteD1BatchJob,
+  countD1NotificationItems,
+  D1_TX_CHILD_TABLES,
+  extractTxChildParams,
+  deleteD1TxChildrenByTxRowIds,
+  upsertD1TransactionChildren,
+  hydrateD1TransactionChildren,
+  applyD1TxChildrenToTransaction,
 } from '../api/cloudflare';
 import { AuthScreen } from '../src/components/AuthScreen';
 import { NegotiateDebtModal } from '../src/components/NegotiateDebtModal';
@@ -108508,14 +108516,295 @@ if (__shouldRunExperimentalSuite(70, 'd1-normalized-phase3.test.ts')) {
       expect(apiSrc).toContain('getD1BotChallenge(');
       expect(apiSrc).toContain('consumeD1BotChallenge(');
       expect(apiSrc).toContain('saveD1BatchJob(');
-      expect(apiSrc).toContain('loadD1BatchJobWithItems(');
+      expect(apiSrc).toContain('loadD1BatchJobWithItemsStatus(');
       expect(apiSrc).toContain('deleteD1BatchJob(');
-      expect(apiSrc).toContain('if (revokedInTable === null && !Array.isArray(rows))');
+      expect(apiSrc).toContain('if (revokedInTable === null) {');
       expect(apiSrc).toContain('if (getCloudflareConfig().d1DatabaseId) {\n      // Fail-closed: if D1 throws during revocation lookup, deny access safely\n      return true;');
       expect(cfSrc).toContain('UPDATE pending_security_actions SET failed_attempts = failed_attempts + 1 WHERE action_key = ? RETURNING action_key;');
     });
   });
 }
 
+if (__shouldRunExperimentalSuite(71, 'd1-normalized-tx-children.test.ts')) {
+  describe('Normalized D1 Point 1/5/6 Gap Closures & Point 7 Transaction Child Tables', () => {
+    let __snap: ReturnType<typeof __captureSuiteGlobals>;
+    beforeEach(() => {
+      __snap = __captureSuiteGlobals();
+    });
+    afterEach(() => {
+      __restoreSuiteGlobals(__snap);
+    });
 
+    const withMockD1 = async (
+      handler: (sql: string, params: any[]) => { ok?: boolean; results?: any[] } | Promise<{ ok?: boolean; results?: any[] }>,
+      fn: (calls: Array<{ sql: string; params: any[] }>) => Promise<void>
+    ) => {
+      process.env.TEST_CLOUDFLARE = 'true';
+      process.env.CLOUDFLARE_API_TOKEN = 'test_token_p7';
+      process.env.CLOUDFLARE_ACCOUNT_ID = 'test_account_p7';
+      process.env.CLOUDFLARE_D1_DATABASE_ID = 'test_d1_p7';
+      delete process.env.CLOUDFLARE_KV_NAMESPACE_ID;
+      const calls: Array<{ sql: string; params: any[] }> = [];
+      const origFetch = globalThis.fetch;
+      globalThis.fetch = (async (_url: any, init: any) => {
+        const body = init?.body ? JSON.parse(String(init.body)) : {};
+        const sql = String(body?.sql || '');
+        const params = Array.isArray(body?.params) ? body.params : [];
+        calls.push({ sql, params });
+        const reply = await handler(sql, params);
+        if (reply.ok === false) {
+          return new Response(JSON.stringify({ success: false, errors: [{ message: 'mock d1 error' }] }), {
+            status: 500,
+            headers: { 'Content-Type': 'application/json' },
+          });
+        }
+        return new Response(JSON.stringify({ success: true, result: [{ results: reply.results ?? [] }] }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }) as typeof fetch;
+      try {
+        await fn(calls);
+      } finally {
+        globalThis.fetch = origFetch;
+      }
+    };
 
+    test('Point 1/5/6 gap closures: countD1NotificationItems, loadD1BatchJobWithItemsStatus, and api/index.ts wiring', async () => {
+      await withMockD1(
+        (sql) => {
+          if (sql.includes('SELECT COUNT(*) AS cnt FROM notification_items')) {
+            return { results: [{ cnt: 42 }] };
+          }
+          if (sql.includes('FROM batch_jobs')) {
+            return { results: [] };
+          }
+          return { results: [] };
+        },
+        async () => {
+          expect(await countD1NotificationItems('alice')).toBe(42);
+          expect(await loadD1BatchJobWithItemsStatus('bk_missing')).toEqual({ ok: true, job: null });
+        }
+      );
+
+      await withMockD1(
+        () => ({ ok: false }),
+        async () => {
+          expect(await countD1NotificationItems('alice')).toBeNull();
+          expect(await loadD1BatchJobWithItemsStatus('bk_err')).toEqual({ ok: false, reason: 'D1_ERROR' });
+        }
+      );
+
+      const apiSrc = fs.readFileSync(path.join(process.cwd(), 'api/index.ts'), 'utf8');
+      expect(apiSrc).toContain('queryD1NotificationItemsPage(');
+      expect(apiSrc).toContain('countD1NotificationItems(');
+      expect(apiSrc).toContain('deleteD1UserSessionById(');
+      expect(apiSrc).toContain('consumeD1Handshake(');
+      expect(apiSrc).toContain('loadD1BatchJobWithItemsStatus(');
+      expect(apiSrc).toContain('if (revokedInTable === null) {');
+      expect(apiSrc).toContain('Skipping parent users delete for');
+    });
+
+    test('Point 7 schema defines all 7 normalized transaction child tables with UNIQUE constraint and clear cleanup', () => {
+      const schemaSql = D1_SCHEMA_STATEMENTS.join('\n');
+      for (const tbl of D1_TX_CHILD_TABLES) {
+        expect(schemaSql).toContain(`CREATE TABLE IF NOT EXISTS ${tbl}`);
+      }
+      expect(schemaSql).toContain('UNIQUE(settlement_tx_row_id, debt_tx_id)');
+      expect(schemaSql).toContain('UNIQUE(tx_row_id, currency_code)');
+      const cfSrc = fs.readFileSync(path.join(process.cwd(), 'api/cloudflare.ts'), 'utf8');
+      for (const tbl of D1_TX_CHILD_TABLES) {
+        expect(cfSrc).toContain(`DELETE FROM ${tbl};`);
+      }
+    });
+
+    test('Point 7 extracts, upserts (<=90 params), hydrates, and round-trips exact financial/FX precision and M:N debt links', async () => {
+      const richTx = {
+        id: 'tx_rich_1',
+        originalCurrency: 'LBP',
+        settlementRateType: 'FIXED_AT_CREATION',
+        fixedRateFromUSD: 89500.123456,
+        fixedRatesFromUSD: { USD: 1, EUR: 0.91743119, LBP: 89500.123456 },
+        reasons: ['dinner', 'taxi', 'hotel'],
+        settledDebtIds: ['debt_a', 'debt_b', 'debt_a'], // duplicate should be deduped
+        debtTransactionId: 'debt_c',
+        repaymentHistory: Array.from({ length: 6 }, (_, i) => ({
+          repaymentId: `rep_${i}`,
+          settlementTxId: `stx_${i}`,
+          payerUsername: 'bob',
+          amount: 12.3456 + i,
+          paidAmount: 1000000.5 + i,
+          currency: 'USD',
+          paymentCurrency: 'LBP',
+          debtCurrency: 'USD',
+          exchangeRate: 89500.123456,
+          date: `2026-12-0${i + 1}T10:00:00.000Z`,
+          note: `part ${i}`,
+          isWaiver: i === 5,
+        })),
+        extensionHistory: [
+          { extId: 'e1', extendedBy: 'alice', previousDueDate: '2026-12-10', newDueDate: '2026-12-20', extendedAt: '2026-12-01T00:00:00.000Z', status: 'ACCEPTED', isShortening: false },
+        ],
+        pendingExtension: {
+          extId: 'pe1', requestedBy: 'bob', requestedByRole: 'DEBTOR', newDueDate: '2026-12-28', requestedAt: '2026-12-02T00:00:00.000Z', status: 'PENDING',
+        },
+        amountModificationHistory: [
+          { modId: 'm1', modifiedBy: 'alice', previousAmount: 100, newAmount: 125.75, deltaAmount: 25.75, currency: 'USD', modifiedAt: '2026-12-03T00:00:00.000Z', status: 'ACCEPTED' },
+        ],
+        pendingAmountModification: {
+          modId: 'pm1', requestedBy: 'bob', requestedByRole: 'DEBTOR', previousAmount: 125.75, newAmount: 110.25, deltaAmount: -15.5, currency: 'USD', requestedAt: '2026-12-04T00:00:00.000Z', status: 'PENDING',
+        },
+        pendingSettlement: {
+          requestedBy: 'bob', requestedAmount: 55.125, paymentCurrency: 'EUR', paidAmount: 50.573, exchangeRate: 0.91743119, status: 'PENDING', requestedAt: '2026-12-05T00:00:00.000Z', isPartial: true,
+        },
+      };
+
+      const extracted = extractTxChildParams('lk_p7', richTx);
+      expect(extracted.debtLinks).toHaveLength(3); // debt_a (deduped), debt_b, debt_c
+      expect(extracted.fxSnapshots).toHaveLength(3); // USD, EUR, LBP
+
+      const stored = new Map<string, any[]>();
+      await withMockD1(
+        (sql, params) => {
+          if (sql.startsWith('INSERT OR REPLACE INTO ')) {
+            const match = sql.match(/^INSERT OR REPLACE INTO (\w+) \(([^)]+)\) VALUES/);
+            if (match) {
+              const tbl = match[1];
+              const cols = match[2].split(',').map((c) => c.trim());
+              const rowCount = params.length / cols.length;
+              const arr = stored.get(tbl) || [];
+              for (let r = 0; r < rowCount; r++) {
+                const obj: Record<string, any> = {};
+                cols.forEach((c, ci) => { obj[c] = params[r * cols.length + ci]; });
+                arr.push(obj);
+              }
+              stored.set(tbl, arr);
+            }
+            return { results: [] };
+          }
+          if (sql.startsWith('SELECT ')) {
+            const match = sql.match(/FROM (\w+) WHERE/);
+            if (match) {
+              return { results: stored.get(match[1]) || [] };
+            }
+          }
+          return { results: [] };
+        },
+        async (calls) => {
+          const upRes = await upsertD1TransactionChildren('lk_p7', [richTx]);
+          expect(upRes).toEqual({ ok: true });
+          const inserts = calls.filter((c) => c.sql.startsWith('INSERT OR REPLACE INTO '));
+          expect(inserts.length).toBeGreaterThanOrEqual(7);
+          for (const ins of inserts) {
+            expect(ins.params.length).toBeLessThanOrEqual(90);
+          }
+
+          const bundleMap = await hydrateD1TransactionChildren(['lk_p7::tx_rich_1']);
+          const bundle = bundleMap.get('lk_p7::tx_rich_1')!;
+          const hydratedTx = applyD1TxChildrenToTransaction({ id: 'tx_rich_1', originalCurrency: 'LBP' }, bundle);
+
+          expect(hydratedTx.repaymentHistory).toHaveLength(6);
+          expect(hydratedTx.repaymentHistory[0].exchangeRate).toBe(89500.123456);
+          expect(hydratedTx.repaymentHistory[5].isWaiver).toBe(true);
+          expect(hydratedTx.extensionHistory).toHaveLength(1);
+          expect(hydratedTx.pendingExtension.extId).toBe('pe1');
+          expect(hydratedTx.amountModificationHistory[0].deltaAmount).toBe(25.75);
+          expect(hydratedTx.pendingAmountModification.newAmount).toBe(110.25);
+          expect(hydratedTx.pendingSettlement.exchangeRate).toBe(0.91743119);
+          expect(hydratedTx.reasons).toEqual(['dinner', 'taxi', 'hotel']);
+          expect(hydratedTx.settledDebtIds).toEqual(['debt_a', 'debt_b', 'debt_c']);
+          expect(hydratedTx.fixedRatesFromUSD).toEqual({ USD: 1, EUR: 0.91743119, LBP: 89500.123456 });
+          expect(hydratedTx.fixedRateFromUSD).toBe(89500.123456);
+        }
+      );
+    });
+
+    test('Point 7 automatically rolls back on partial failure, preserves legacy fallback, deletes orphans, and fails closed with 503', async () => {
+      const tx = {
+        id: 'tx_rb',
+        repaymentHistory: [{ repaymentId: 'r1', amount: 10, date: '2026-12-01T00:00:00.000Z' }],
+        extensionHistory: [{ extId: 'e1', extendedBy: 'alice', newDueDate: '2026-12-20', extendedAt: '2026-12-01T00:00:00.000Z', status: 'ACCEPTED' }],
+      };
+      const prevTx = {
+        id: 'tx_rb',
+        extensionHistory: [{ extId: 'e0', extendedBy: 'alice', newDueDate: '2026-12-15', extendedAt: '2026-11-25T00:00:00.000Z', status: 'ACCEPTED' }],
+      };
+
+      await withMockD1(
+        (sql, params) => {
+          // Simulate failure when inserting transaction_extensions after transaction_repayments succeeded
+          if (sql.startsWith('INSERT OR REPLACE INTO transaction_extensions') && params.includes('e1')) {
+            return { ok: false };
+          }
+          return { results: [] };
+        },
+        async (calls) => {
+          const res = await upsertD1TransactionChildren('lk_rb', [tx], new Map([['tx_rb', prevTx]]));
+          expect(res.ok).toBe(false);
+          expect(res.failedTable).toBe('transaction_extensions');
+          expect(res.rolledBack).toBe(true);
+          // Rollback deleted touched row IDs across all 7 tables
+          for (const tbl of D1_TX_CHILD_TABLES) {
+            expect(calls.some((c) => c.sql.startsWith(`DELETE FROM ${tbl} WHERE`))).toBe(true);
+          }
+        }
+      );
+
+      // Delete cleanup deletes all 7 tables
+      await withMockD1(
+        () => ({ results: [] }),
+        async (calls) => {
+          await deleteD1TxChildrenByTxRowIds(['lk_del::tx_1']);
+          for (const tbl of D1_TX_CHILD_TABLES) {
+            expect(calls.some((c) => c.sql.startsWith(`DELETE FROM ${tbl} WHERE`))).toBe(true);
+          }
+          await deleteD1LedgerChildren(['lk_del']);
+          for (const tbl of D1_TX_CHILD_TABLES) {
+            expect(calls.some((c) => c.sql.startsWith(`DELETE FROM ${tbl} WHERE ledger_key IN`))).toBe(true);
+          }
+        }
+      );
+
+      // Fail closed with 503 when hydrating any child table fails
+      await withMockD1(
+        (sql) => {
+          if (sql.includes('FROM transaction_repayments')) return { ok: false };
+          return { results: [] };
+        },
+        async () => {
+          await expect(hydrateD1TransactionChildren(['lk_err::tx_1'])).rejects.toMatchObject({ statusCode: 503, retryable: true });
+        }
+      );
+
+      // Legacy fallback: tx without normalized child rows keeps embedded JSON arrays
+      await withMockD1(
+        (sql) => {
+          if (sql.startsWith('SELECT ledger_key, raw_data FROM transactions')) {
+            return {
+              results: [{
+                ledger_key: 'lk_legacy',
+                raw_data: JSON.stringify({
+                  id: 'tx_leg_1',
+                  repaymentHistory: [{ repaymentId: 'lr1', amount: 20, date: '2026-10-01' }],
+                  extensionHistory: [{ extId: 'le1', extendedBy: 'u1', newDueDate: '2026-11-01', extendedAt: '2026-10-05' }],
+                  pendingExtension: { extId: 'lpe1', requestedBy: 'u2', requestedByRole: 'DEBTOR', newDueDate: '2026-11-15', requestedAt: '2026-10-06', status: 'PENDING' },
+                }),
+              }],
+            };
+          }
+          return { results: [] };
+        },
+        async () => {
+          const rows = await hydrateD1LedgerRows([{
+            ledger_key: 'lk_legacy',
+            data: JSON.stringify({ userId: 'u1', storageVersion: 2, contacts: [], transactions: [] }),
+          }]);
+          const tx0 = rows[0].entry.transactions[0];
+          expect(tx0.repaymentHistory).toEqual([{ repaymentId: 'lr1', amount: 20, date: '2026-10-01' }]);
+          expect(tx0.extensionHistory).toHaveLength(1);
+          expect(tx0.pendingExtension.extId).toBe('lpe1');
+        }
+      );
+    });
+  });
+}

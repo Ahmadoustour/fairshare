@@ -491,6 +491,129 @@ export const D1_SCHEMA_STATEMENTS = [
     created_at INTEGER NOT NULL
   );`,
   'CREATE INDEX IF NOT EXISTS idx_batch_job_items_batch ON batch_job_items(batch_key, chunk_index);',
+  `CREATE TABLE IF NOT EXISTS transaction_repayments (
+    id TEXT PRIMARY KEY,
+    tx_row_id TEXT NOT NULL,
+    ledger_key TEXT NOT NULL,
+    tx_id TEXT NOT NULL,
+    repayment_id TEXT NOT NULL,
+    settlement_tx_id TEXT,
+    payer_username TEXT,
+    repayment_type TEXT,
+    amount REAL NOT NULL,
+    paid_amount REAL,
+    currency TEXT,
+    payment_currency TEXT,
+    debt_currency TEXT,
+    exchange_rate REAL,
+    date TEXT NOT NULL,
+    note TEXT,
+    is_waiver INTEGER NOT NULL DEFAULT 0,
+    raw_json TEXT,
+    created_at INTEGER NOT NULL
+  );`,
+  'CREATE INDEX IF NOT EXISTS idx_tx_repayments_tx_row ON transaction_repayments(tx_row_id);',
+  'CREATE INDEX IF NOT EXISTS idx_tx_repayments_ledger ON transaction_repayments(ledger_key);',
+  `CREATE TABLE IF NOT EXISTS transaction_extensions (
+    id TEXT PRIMARY KEY,
+    tx_row_id TEXT NOT NULL,
+    ledger_key TEXT NOT NULL,
+    tx_id TEXT NOT NULL,
+    ext_id TEXT NOT NULL,
+    is_pending INTEGER NOT NULL DEFAULT 0,
+    actor_username TEXT,
+    actor_role TEXT,
+    previous_due_date TEXT,
+    new_due_date TEXT NOT NULL,
+    requested_at TEXT,
+    extended_at TEXT,
+    reason TEXT,
+    is_shortening INTEGER NOT NULL DEFAULT 0,
+    status TEXT,
+    raw_json TEXT,
+    created_at INTEGER NOT NULL
+  );`,
+  'CREATE INDEX IF NOT EXISTS idx_tx_extensions_tx_row ON transaction_extensions(tx_row_id);',
+  'CREATE INDEX IF NOT EXISTS idx_tx_extensions_ledger ON transaction_extensions(ledger_key);',
+  `CREATE TABLE IF NOT EXISTS transaction_modifications (
+    id TEXT PRIMARY KEY,
+    tx_row_id TEXT NOT NULL,
+    ledger_key TEXT NOT NULL,
+    tx_id TEXT NOT NULL,
+    mod_id TEXT NOT NULL,
+    is_pending INTEGER NOT NULL DEFAULT 0,
+    actor_username TEXT,
+    actor_role TEXT,
+    previous_amount REAL NOT NULL,
+    new_amount REAL NOT NULL,
+    delta_amount REAL NOT NULL,
+    currency TEXT NOT NULL,
+    previous_currency TEXT,
+    edit_kind TEXT,
+    status TEXT,
+    requested_at TEXT,
+    modified_at TEXT,
+    reason TEXT,
+    raw_json TEXT,
+    created_at INTEGER NOT NULL
+  );`,
+  'CREATE INDEX IF NOT EXISTS idx_tx_modifications_tx_row ON transaction_modifications(tx_row_id);',
+  'CREATE INDEX IF NOT EXISTS idx_tx_modifications_ledger ON transaction_modifications(ledger_key);',
+  `CREATE TABLE IF NOT EXISTS transaction_settlement_requests (
+    id TEXT PRIMARY KEY,
+    tx_row_id TEXT NOT NULL,
+    ledger_key TEXT NOT NULL,
+    tx_id TEXT NOT NULL,
+    requested_by TEXT NOT NULL,
+    requested_amount REAL NOT NULL,
+    payment_currency TEXT,
+    paid_amount REAL,
+    exchange_rate REAL,
+    status TEXT NOT NULL,
+    requested_at TEXT NOT NULL,
+    settlement_tx_id TEXT,
+    is_partial INTEGER NOT NULL DEFAULT 0,
+    raw_json TEXT,
+    updated_at INTEGER NOT NULL
+  );`,
+  'CREATE INDEX IF NOT EXISTS idx_tx_settlement_req_tx_row ON transaction_settlement_requests(tx_row_id);',
+  'CREATE INDEX IF NOT EXISTS idx_tx_settlement_req_ledger ON transaction_settlement_requests(ledger_key);',
+  `CREATE TABLE IF NOT EXISTS transaction_reasons (
+    id TEXT PRIMARY KEY,
+    tx_row_id TEXT NOT NULL,
+    ledger_key TEXT NOT NULL,
+    tx_id TEXT NOT NULL,
+    reason_order INTEGER NOT NULL DEFAULT 0,
+    reason_text TEXT NOT NULL
+  );`,
+  'CREATE INDEX IF NOT EXISTS idx_tx_reasons_tx_row ON transaction_reasons(tx_row_id);',
+  'CREATE INDEX IF NOT EXISTS idx_tx_reasons_ledger ON transaction_reasons(ledger_key);',
+  `CREATE TABLE IF NOT EXISTS settlement_debt_links (
+    id TEXT PRIMARY KEY,
+    settlement_tx_row_id TEXT NOT NULL,
+    ledger_key TEXT NOT NULL,
+    settlement_tx_id TEXT NOT NULL,
+    debt_tx_id TEXT NOT NULL,
+    link_kind TEXT NOT NULL DEFAULT 'SETTLED_DEBT',
+    created_at INTEGER NOT NULL,
+    UNIQUE(settlement_tx_row_id, debt_tx_id)
+  );`,
+  'CREATE INDEX IF NOT EXISTS idx_settlement_debt_links_tx ON settlement_debt_links(settlement_tx_row_id);',
+  'CREATE INDEX IF NOT EXISTS idx_settlement_debt_links_debt ON settlement_debt_links(debt_tx_id);',
+  'CREATE INDEX IF NOT EXISTS idx_settlement_debt_links_ledger ON settlement_debt_links(ledger_key);',
+  `CREATE TABLE IF NOT EXISTS transaction_fx_snapshots (
+    id TEXT PRIMARY KEY,
+    tx_row_id TEXT NOT NULL,
+    ledger_key TEXT NOT NULL,
+    tx_id TEXT NOT NULL,
+    currency_code TEXT NOT NULL,
+    rate_from_usd REAL NOT NULL,
+    rate_type TEXT,
+    created_at INTEGER NOT NULL,
+    UNIQUE(tx_row_id, currency_code)
+  );`,
+  'CREATE INDEX IF NOT EXISTS idx_tx_fx_snapshots_tx_row ON transaction_fx_snapshots(tx_row_id);',
+  'CREATE INDEX IF NOT EXISTS idx_tx_fx_snapshots_ledger ON transaction_fx_snapshots(ledger_key);',
 ];
 
 export async function ensureD1Table(): Promise<boolean> {
@@ -990,6 +1113,13 @@ export async function clearCloudflareDatabase(): Promise<boolean> {
       await queryCloudflareD1('DELETE FROM handshakes;');
       await queryCloudflareD1('DELETE FROM batch_job_items;');
       await queryCloudflareD1('DELETE FROM batch_jobs;');
+      await queryCloudflareD1('DELETE FROM transaction_repayments;');
+      await queryCloudflareD1('DELETE FROM transaction_extensions;');
+      await queryCloudflareD1('DELETE FROM transaction_modifications;');
+      await queryCloudflareD1('DELETE FROM transaction_settlement_requests;');
+      await queryCloudflareD1('DELETE FROM transaction_reasons;');
+      await queryCloudflareD1('DELETE FROM settlement_debt_links;');
+      await queryCloudflareD1('DELETE FROM transaction_fx_snapshots;');
       await queryCloudflareD1('DELETE FROM fairshare_kv;');
     }
     if (cfg.kvNamespaceId) {
@@ -1400,6 +1530,19 @@ export async function upsertD1LedgerChildren(
         return { ok: false, contactRowIdsToDelete: [], txRowIdsToDelete: [], accountRowIdsToDelete: [], tombstoneRowIdsToDelete: [] };
       }
     }
+
+    // Upsert normalized transaction child tables (Point 7) with automatic rollback on partial failure
+    const prevTxsById = new Map<string, any>();
+    if (Array.isArray(prevEntry?.transactions)) {
+      for (const pt of prevEntry.transactions) {
+        const ptid = String(pt?.id || '').trim();
+        if (ptid) prevTxsById.set(ptid, pt);
+      }
+    }
+    const txChildRes = await upsertD1TransactionChildren(ledgerKey, diff.txsToUpsert, prevTxsById);
+    if (!txChildRes.ok) {
+      return { ok: false, contactRowIdsToDelete: [], txRowIdsToDelete: [], accountRowIdsToDelete: [], tombstoneRowIdsToDelete: [] };
+    }
   }
 
   // Upsert normalized ledger tombstones (deletedTransactionIds, deletedContactIds, unfriendedPeers)
@@ -1465,6 +1608,7 @@ export async function cleanupRemovedD1LedgerChildren(
     const chunk = txRowIdsToDelete.slice(i, i + D1_IN_CHUNK_SIZE);
     const ph = chunk.map(() => '?').join(', ');
     ops.push(queryCloudflareD1(`DELETE FROM transactions WHERE id IN (${ph});`, chunk).catch(() => {}));
+    ops.push(deleteD1TxChildrenByTxRowIds(chunk).catch(() => false));
   }
   for (let i = 0; i < accountRowIdsToDelete.length; i += D1_IN_CHUNK_SIZE) {
     const chunk = accountRowIdsToDelete.slice(i, i + D1_IN_CHUNK_SIZE);
@@ -1480,7 +1624,7 @@ export async function cleanupRemovedD1LedgerChildren(
 }
 
 /**
- * Deletes all normalized contacts, transactions, user_accounts & ledger_tombstones rows belonging to the given ledger keys.
+ * Deletes all normalized contacts, transactions, user_accounts, ledger_tombstones & transaction child rows belonging to the given ledger keys.
  */
 export async function deleteD1LedgerChildren(ledgerKeys: string[]): Promise<void> {
   const cleanKeys = Array.from(new Set((ledgerKeys || []).map((k) => String(k || '').trim()).filter(Boolean)));
@@ -1493,6 +1637,9 @@ export async function deleteD1LedgerChildren(ledgerKeys: string[]): Promise<void
     ops.push(queryCloudflareD1(`DELETE FROM transactions WHERE ledger_key IN (${ph});`, chunk).catch(() => {}));
     ops.push(queryCloudflareD1(`DELETE FROM user_accounts WHERE owner_ledger_key IN (${ph});`, chunk).catch(() => {}));
     ops.push(queryCloudflareD1(`DELETE FROM ledger_tombstones WHERE ledger_key IN (${ph});`, chunk).catch(() => {}));
+    for (const tbl of D1_TX_CHILD_TABLES) {
+      ops.push(queryCloudflareD1(`DELETE FROM ${tbl} WHERE ledger_key IN (${ph});`, chunk).catch(() => {}));
+    }
   }
   await Promise.all(ops);
 }
@@ -1602,17 +1749,40 @@ export async function hydrateD1LedgerRows(
     }
   }
 
-  return parsedMetas.map(({ ledgerKey, meta }) => ({
-    ledgerKey,
-    entry: ledgerKey.endsWith('_accounts_list')
+  // Hydrate normalized Point 7 child tables for all loaded transactions (preserves legacy JSON fallback per tx)
+  const txRowEntries: Array<{ ledgerKey: string; txId: string; txRowId: string }> = [];
+  for (const [lk, rowsForLedger] of txsByLedger.entries()) {
+    for (const r of rowsForLedger) {
+      if (typeof r?.raw_data !== 'string' || !r.raw_data.trim()) continue;
+      try {
+        const parsedTx = JSON.parse(r.raw_data);
+        const tid = String(parsedTx?.id || '').trim();
+        if (tid) txRowEntries.push({ ledgerKey: lk, txId: tid, txRowId: makeD1ScopedRowId(lk, tid) });
+      } catch {}
+    }
+  }
+  const txChildrenMap = txRowEntries.length > 0
+    ? await hydrateD1TransactionChildren(txRowEntries.map((e) => e.txRowId))
+    : new Map<string, D1TxChildrenBundle>();
+
+  return parsedMetas.map(({ ledgerKey, meta }) => {
+    const entry = ledgerKey.endsWith('_accounts_list')
       ? reconstructLedgerFromD1(meta, [], accountsByLedger.get(ledgerKey) || [])
       : reconstructLedgerFromD1(
           meta,
           contactsByLedger.get(ledgerKey) || [],
           txsByLedger.get(ledgerKey) || [],
           tombstonesByLedger.get(ledgerKey) || []
-        ),
-  }));
+        );
+    if (!ledgerKey.endsWith('_accounts_list') && Array.isArray(entry?.transactions) && txChildrenMap.size > 0) {
+      entry.transactions = entry.transactions.map((tx: any) => {
+        const tid = String(tx?.id || '').trim();
+        const bundle = tid ? txChildrenMap.get(makeD1ScopedRowId(ledgerKey, tid)) : undefined;
+        return bundle ? applyD1TxChildrenToTransaction(tx, bundle) : tx;
+      });
+    }
+    return { ledgerKey, entry };
+  });
 }
 
 /**
@@ -2127,6 +2297,25 @@ export async function queryD1NotificationItemsPage(
       try { return JSON.parse(r.raw_data); } catch { return null; }
     })
     .filter(Boolean);
+}
+
+/**
+ * Counts normalized `notification_items` rows for a user key (returns null on D1 failure).
+ */
+export async function countD1NotificationItems(
+  userKey: string,
+  options: { unreadOnly?: boolean } = {}
+): Promise<number | null> {
+  const cleanKey = String(userKey || '').trim().toLowerCase().replace(/^@+/, '');
+  if (!cleanKey) return 0;
+  const unreadClause = options.unreadOnly ? ' AND is_read = 0' : '';
+  const rows = await queryCloudflareD1(
+    `SELECT COUNT(*) AS cnt FROM notification_items WHERE LOWER(user_key) = ?${unreadClause};`,
+    [cleanKey]
+  ).catch(() => null);
+  if (!Array.isArray(rows) || !rows[0]) return null;
+  const cnt = Number(rows[0].cnt ?? rows[0]['COUNT(*)'] ?? 0);
+  return Number.isFinite(cnt) && cnt >= 0 ? cnt : 0;
 }
 
 // ============================================================================
@@ -4053,6 +4242,57 @@ export async function loadD1BatchJobWithItems(
   };
 }
 
+export async function loadD1BatchJobWithItemsStatus(
+  batchKey: string
+): Promise<
+  | {
+      ok: true;
+      job: { meta: any; ownerKey: string; totalChunks: number; status: string; items: Array<{ chunkIndex: number; payload: any; status: string }> } | null;
+    }
+  | { ok: false; reason: 'D1_ERROR' }
+> {
+  const cleanKey = String(batchKey || '').trim();
+  if (!cleanKey) return { ok: true, job: null };
+  const [jobRows, itemRows] = await Promise.all([
+    queryCloudflareD1(
+      'SELECT owner_key, total_chunks, status, meta FROM batch_jobs WHERE batch_key = ? LIMIT 1;',
+      [cleanKey]
+    ).catch(() => null),
+    queryCloudflareD1(
+      'SELECT chunk_index, payload, status FROM batch_job_items WHERE batch_key = ? ORDER BY chunk_index ASC;',
+      [cleanKey]
+    ).catch(() => null),
+  ]);
+  if (!Array.isArray(jobRows) || !Array.isArray(itemRows)) {
+    return { ok: false, reason: 'D1_ERROR' };
+  }
+  if (!jobRows[0]) return { ok: true, job: null };
+  const job = jobRows[0];
+  let meta: any = null;
+  if (job.meta) {
+    try { meta = JSON.parse(String(job.meta)); } catch { meta = null; }
+  }
+  const items = itemRows.map((r: any) => {
+    let payload: any = null;
+    try { payload = JSON.parse(String(r.payload || 'null')); } catch { payload = null; }
+    return {
+      chunkIndex: Number(r.chunk_index || 0),
+      payload,
+      status: String(r.status || 'READY'),
+    };
+  });
+  return {
+    ok: true,
+    job: {
+      meta,
+      ownerKey: String(job.owner_key || ''),
+      totalChunks: Number(job.total_chunks || 0),
+      status: String(job.status || 'PENDING'),
+      items,
+    },
+  };
+}
+
 export async function deleteD1BatchJob(batchKey: string): Promise<boolean> {
   const cleanKey = String(batchKey || '').trim();
   if (!cleanKey) return false;
@@ -4061,4 +4301,663 @@ export async function deleteD1BatchJob(batchKey: string): Promise<boolean> {
     queryCloudflareD1('DELETE FROM batch_jobs WHERE batch_key = ?;', [cleanKey]).catch(() => null),
   ]);
   return itemsRes !== null && jobRes !== null;
+}
+
+// ============================================================================
+// Normalized D1 Transaction Child Tables (Point 7)
+//   transaction_repayments, transaction_extensions, transaction_modifications,
+//   transaction_settlement_requests, transaction_reasons,
+//   settlement_debt_links, transaction_fx_snapshots
+// ============================================================================
+
+export const D1_TX_CHILDREN_STORAGE_VERSION = 1;
+
+export const D1_TX_CHILD_TABLES = [
+  'transaction_repayments',
+  'transaction_extensions',
+  'transaction_modifications',
+  'transaction_settlement_requests',
+  'transaction_reasons',
+  'settlement_debt_links',
+  'transaction_fx_snapshots',
+] as const;
+
+const D1_TX_REPAY_COLS = [
+  'id', 'tx_row_id', 'ledger_key', 'tx_id', 'repayment_id', 'settlement_tx_id',
+  'payer_username', 'repayment_type', 'amount', 'paid_amount', 'currency',
+  'payment_currency', 'debt_currency', 'exchange_rate', 'date', 'note',
+  'is_waiver', 'raw_json', 'created_at',
+] as const; // 19 cols -> 4 rows (76 params <= 90)
+const D1_TX_REPAY_BATCH = Math.max(1, Math.floor(90 / D1_TX_REPAY_COLS.length));
+
+const D1_TX_EXT_COLS = [
+  'id', 'tx_row_id', 'ledger_key', 'tx_id', 'ext_id', 'is_pending',
+  'actor_username', 'actor_role', 'previous_due_date', 'new_due_date',
+  'requested_at', 'extended_at', 'reason', 'is_shortening', 'status',
+  'raw_json', 'created_at',
+] as const; // 17 cols -> 5 rows (85 params <= 90)
+const D1_TX_EXT_BATCH = Math.max(1, Math.floor(90 / D1_TX_EXT_COLS.length));
+
+const D1_TX_MOD_COLS = [
+  'id', 'tx_row_id', 'ledger_key', 'tx_id', 'mod_id', 'is_pending',
+  'actor_username', 'actor_role', 'previous_amount', 'new_amount', 'delta_amount',
+  'currency', 'previous_currency', 'edit_kind', 'status',
+  'requested_at', 'modified_at', 'reason', 'raw_json', 'created_at',
+] as const; // 20 cols -> 4 rows (80 params <= 90)
+const D1_TX_MOD_BATCH = Math.max(1, Math.floor(90 / D1_TX_MOD_COLS.length));
+
+const D1_TX_SREQ_COLS = [
+  'id', 'tx_row_id', 'ledger_key', 'tx_id', 'requested_by', 'requested_amount',
+  'payment_currency', 'paid_amount', 'exchange_rate', 'status',
+  'requested_at', 'settlement_tx_id', 'is_partial', 'raw_json', 'updated_at',
+] as const; // 15 cols -> 6 rows (90 params <= 90)
+const D1_TX_SREQ_BATCH = Math.max(1, Math.floor(90 / D1_TX_SREQ_COLS.length));
+
+const D1_TX_REASON_COLS = [
+  'id', 'tx_row_id', 'ledger_key', 'tx_id', 'reason_order', 'reason_text',
+] as const; // 6 cols -> 15 rows (90 params <= 90)
+const D1_TX_REASON_BATCH = Math.max(1, Math.floor(90 / D1_TX_REASON_COLS.length));
+
+const D1_TX_LINK_COLS = [
+  'id', 'settlement_tx_row_id', 'ledger_key', 'settlement_tx_id', 'debt_tx_id', 'link_kind', 'created_at',
+] as const; // 7 cols -> 12 rows (84 params <= 90)
+const D1_TX_LINK_BATCH = Math.max(1, Math.floor(90 / D1_TX_LINK_COLS.length));
+
+const D1_TX_FX_COLS = [
+  'id', 'tx_row_id', 'ledger_key', 'tx_id', 'currency_code', 'rate_from_usd', 'rate_type', 'created_at',
+] as const; // 8 cols -> 11 rows (88 params <= 90)
+const D1_TX_FX_BATCH = Math.max(1, Math.floor(90 / D1_TX_FX_COLS.length));
+
+export interface D1TxChildrenBundle {
+  repayments: any[];
+  extensions: any[];
+  pendingExtension: any | null;
+  modifications: any[];
+  pendingModification: any | null;
+  pendingSettlement: any | null;
+  reasons: string[];
+  settledDebtIds: string[];
+  fixedRatesFromUSD: Record<string, number>;
+  fixedRateFromUSD?: number;
+  settlementRateType?: string;
+}
+
+function stableShortHash(input: string): string {
+  return crypto.createHash('sha256').update(input).digest('hex').slice(0, 20);
+}
+
+export function extractTxChildParams(ledgerKey: string, tx: any): {
+  txRowId: string;
+  repayments: any[][];
+  extensions: any[][];
+  modifications: any[][];
+  settlementRequests: any[][];
+  reasons: any[][];
+  debtLinks: any[][];
+  fxSnapshots: any[][];
+} {
+  const now = Date.now();
+  const txId = String(tx?.id || '').trim();
+  const txRowId = makeD1ScopedRowId(ledgerKey, txId);
+
+  const repayments: any[][] = [];
+  const rawRepays = Array.isArray(tx?.repaymentHistory) && tx.repaymentHistory.length > 0
+    ? tx.repaymentHistory
+    : (Array.isArray(tx?.repayments) ? tx.repayments : []);
+  const seenRepayIds = new Set<string>();
+  rawRepays.forEach((rep: any, idx: number) => {
+    if (!rep || typeof rep !== 'object') return;
+    const repayId = String(rep.repaymentId || `rep_${idx}_${stableShortHash(JSON.stringify(rep))}`).trim();
+    if (seenRepayIds.has(repayId)) return;
+    seenRepayIds.add(repayId);
+    repayments.push([
+      `${txRowId}::rep::${repayId}`,
+      txRowId,
+      ledgerKey,
+      txId,
+      repayId,
+      rep.settlementTxId ? String(rep.settlementTxId) : null,
+      rep.payerUsername ? String(rep.payerUsername) : null,
+      rep.type ? String(rep.type) : null,
+      Number(rep.amount ?? 0),
+      rep.paidAmount !== undefined && rep.paidAmount !== null ? Number(rep.paidAmount) : null,
+      rep.currency ? String(rep.currency) : null,
+      rep.paymentCurrency ? String(rep.paymentCurrency) : null,
+      rep.debtCurrency ? String(rep.debtCurrency) : null,
+      rep.exchangeRate !== undefined && rep.exchangeRate !== null ? Number(rep.exchangeRate) : null,
+      String(rep.date || tx?.date || new Date(now).toISOString()),
+      rep.note !== undefined && rep.note !== null ? String(rep.note) : null,
+      rep.isWaiver ? 1 : 0,
+      JSON.stringify(rep),
+      toUnixMs(rep.date, now),
+    ]);
+  });
+
+  const extensions: any[][] = [];
+  const rawExts = Array.isArray(tx?.extensionHistory) ? tx.extensionHistory : [];
+  const seenExtIds = new Set<string>();
+  rawExts.forEach((ext: any, idx: number) => {
+    if (!ext || typeof ext !== 'object' || !ext.newDueDate) return;
+    const extId = String(ext.extId || `ext_${idx}_${stableShortHash(JSON.stringify(ext))}`).trim();
+    if (seenExtIds.has(extId)) return;
+    seenExtIds.add(extId);
+    extensions.push([
+      `${txRowId}::ext::${extId}`,
+      txRowId,
+      ledgerKey,
+      txId,
+      extId,
+      0,
+      ext.extendedBy ? String(ext.extendedBy) : null,
+      null,
+      ext.previousDueDate ? String(ext.previousDueDate) : null,
+      String(ext.newDueDate),
+      ext.requestedAt ? String(ext.requestedAt) : null,
+      ext.extendedAt ? String(ext.extendedAt) : null,
+      ext.reason !== undefined && ext.reason !== null ? String(ext.reason) : null,
+      ext.isShortening ? 1 : 0,
+      ext.status ? String(ext.status) : null,
+      JSON.stringify(ext),
+      toUnixMs(ext.extendedAt || ext.requestedAt, now),
+    ]);
+  });
+  if (tx?.pendingExtension && typeof tx.pendingExtension === 'object' && tx.pendingExtension.newDueDate) {
+    const pExt = tx.pendingExtension;
+    const extId = String(pExt.extId || `pext_${stableShortHash(JSON.stringify(pExt))}`).trim();
+    extensions.push([
+      `${txRowId}::pext::${extId}`,
+      txRowId,
+      ledgerKey,
+      txId,
+      extId,
+      1,
+      pExt.requestedBy ? String(pExt.requestedBy) : null,
+      pExt.requestedByRole ? String(pExt.requestedByRole) : null,
+      tx?.dueDate ? String(tx.dueDate) : null,
+      String(pExt.newDueDate),
+      pExt.requestedAt ? String(pExt.requestedAt) : null,
+      null,
+      pExt.reason !== undefined && pExt.reason !== null ? String(pExt.reason) : null,
+      pExt.isShortening ? 1 : 0,
+      pExt.status ? String(pExt.status) : 'PENDING',
+      JSON.stringify(pExt),
+      toUnixMs(pExt.requestedAt, now),
+    ]);
+  }
+
+  const modifications: any[][] = [];
+  const rawMods = Array.isArray(tx?.amountModificationHistory) ? tx.amountModificationHistory : [];
+  const seenModIds = new Set<string>();
+  rawMods.forEach((mod: any, idx: number) => {
+    if (!mod || typeof mod !== 'object') return;
+    const modId = String(mod.modId || `mod_${idx}_${stableShortHash(JSON.stringify(mod))}`).trim();
+    if (seenModIds.has(modId)) return;
+    seenModIds.add(modId);
+    modifications.push([
+      `${txRowId}::mod::${modId}`,
+      txRowId,
+      ledgerKey,
+      txId,
+      modId,
+      0,
+      mod.modifiedBy ? String(mod.modifiedBy) : null,
+      mod.modifiedByRole ? String(mod.modifiedByRole) : null,
+      Number(mod.previousAmount ?? 0),
+      Number(mod.newAmount ?? 0),
+      Number(mod.deltaAmount ?? 0),
+      String(mod.currency || tx?.originalCurrency || 'USD'),
+      mod.previousCurrency ? String(mod.previousCurrency) : null,
+      mod.editKind ? String(mod.editKind) : null,
+      mod.status ? String(mod.status) : null,
+      mod.requestedAt ? String(mod.requestedAt) : null,
+      mod.modifiedAt ? String(mod.modifiedAt) : null,
+      mod.reason !== undefined && mod.reason !== null ? String(mod.reason) : null,
+      JSON.stringify(mod),
+      toUnixMs(mod.modifiedAt || mod.requestedAt, now),
+    ]);
+  });
+  if (tx?.pendingAmountModification && typeof tx.pendingAmountModification === 'object') {
+    const pMod = tx.pendingAmountModification;
+    const modId = String(pMod.modId || `pmod_${stableShortHash(JSON.stringify(pMod))}`).trim();
+    modifications.push([
+      `${txRowId}::pmod::${modId}`,
+      txRowId,
+      ledgerKey,
+      txId,
+      modId,
+      1,
+      pMod.requestedBy ? String(pMod.requestedBy) : null,
+      pMod.requestedByRole ? String(pMod.requestedByRole) : null,
+      Number(pMod.previousAmount ?? 0),
+      Number(pMod.newAmount ?? 0),
+      Number(pMod.deltaAmount ?? 0),
+      String(pMod.currency || tx?.originalCurrency || 'USD'),
+      pMod.previousCurrency ? String(pMod.previousCurrency) : null,
+      'AMOUNT',
+      pMod.status ? String(pMod.status) : 'PENDING',
+      pMod.requestedAt ? String(pMod.requestedAt) : null,
+      null,
+      pMod.reason !== undefined && pMod.reason !== null ? String(pMod.reason) : null,
+      JSON.stringify(pMod),
+      toUnixMs(pMod.requestedAt, now),
+    ]);
+  }
+
+  const settlementRequests: any[][] = [];
+  if (tx?.pendingSettlement && typeof tx.pendingSettlement === 'object') {
+    const ps = tx.pendingSettlement;
+    settlementRequests.push([
+      `${txRowId}::ps`,
+      txRowId,
+      ledgerKey,
+      txId,
+      String(ps.requestedBy || ''),
+      Number(ps.requestedAmount ?? 0),
+      ps.paymentCurrency ? String(ps.paymentCurrency) : null,
+      ps.paidAmount !== undefined && ps.paidAmount !== null ? Number(ps.paidAmount) : null,
+      ps.exchangeRate !== undefined && ps.exchangeRate !== null ? Number(ps.exchangeRate) : null,
+      String(ps.status || 'PENDING'),
+      String(ps.requestedAt || new Date(now).toISOString()),
+      ps.settlementTxId ? String(ps.settlementTxId) : null,
+      ps.isPartial ? 1 : 0,
+      JSON.stringify(ps),
+      toUnixMs(ps.requestedAt, now),
+    ]);
+  }
+
+  const reasons: any[][] = [];
+  if (Array.isArray(tx?.reasons)) {
+    tx.reasons.forEach((r: any, idx: number) => {
+      const text = String(r ?? '').trim();
+      if (!text) return;
+      reasons.push([
+        `${txRowId}::r::${idx}`,
+        txRowId,
+        ledgerKey,
+        txId,
+        idx,
+        text,
+      ]);
+    });
+  }
+
+  const debtLinks: any[][] = [];
+  const seenDebtIds = new Set<string>();
+  const addLink = (debtIdRaw: any, linkKind: string) => {
+    const dId = String(debtIdRaw || '').trim();
+    if (!dId || seenDebtIds.has(dId)) return;
+    seenDebtIds.add(dId);
+    debtLinks.push([
+      `${txRowId}::dl::${dId}`,
+      txRowId,
+      ledgerKey,
+      txId,
+      dId,
+      linkKind,
+      now,
+    ]);
+  };
+  if (Array.isArray(tx?.settledDebtIds)) {
+    for (const dId of tx.settledDebtIds) addLink(dId, 'SETTLED_DEBT');
+  }
+  if (tx?.debtTransactionId) addLink(tx.debtTransactionId, 'DEBT_TX_ID');
+
+  const fxSnapshots: any[][] = [];
+  const seenCurr = new Set<string>();
+  const rateType = tx?.settlementRateType ? String(tx.settlementRateType) : null;
+  if (tx?.fixedRatesFromUSD && typeof tx.fixedRatesFromUSD === 'object') {
+    for (const [curr, rateVal] of Object.entries(tx.fixedRatesFromUSD)) {
+      const code = String(curr || '').trim().toUpperCase();
+      const num = Number(rateVal);
+      if (!code || !Number.isFinite(num) || num <= 0 || seenCurr.has(code)) continue;
+      seenCurr.add(code);
+      fxSnapshots.push([
+        `${txRowId}::fx::${code}`,
+        txRowId,
+        ledgerKey,
+        txId,
+        code,
+        num,
+        rateType,
+        now,
+      ]);
+    }
+  }
+  if (typeof tx?.fixedRateFromUSD === 'number' && Number.isFinite(tx.fixedRateFromUSD) && tx.fixedRateFromUSD > 0) {
+    const primCurr = String(tx?.originalCurrency || 'USD').trim().toUpperCase();
+    if (primCurr && !seenCurr.has(primCurr)) {
+      seenCurr.add(primCurr);
+      fxSnapshots.push([
+        `${txRowId}::fx::${primCurr}`,
+        txRowId,
+        ledgerKey,
+        txId,
+        primCurr,
+        tx.fixedRateFromUSD,
+        rateType,
+        now,
+      ]);
+    }
+  }
+
+  return { txRowId, repayments, extensions, modifications, settlementRequests, reasons, debtLinks, fxSnapshots };
+}
+
+export async function deleteD1TxChildrenByTxRowIds(txRowIds: string[]): Promise<boolean> {
+  const cleanIds = Array.from(new Set((txRowIds || []).map((id) => String(id || '').trim()).filter(Boolean)));
+  if (cleanIds.length === 0) return true;
+  let allOk = true;
+  for (let i = 0; i < cleanIds.length; i += D1_IN_CHUNK_SIZE) {
+    const chunk = cleanIds.slice(i, i + D1_IN_CHUNK_SIZE);
+    const ph = chunk.map(() => '?').join(', ');
+    const results = await Promise.all(
+      D1_TX_CHILD_TABLES.map((tbl) => {
+        const keyCol = tbl === 'settlement_debt_links' ? 'settlement_tx_row_id' : 'tx_row_id';
+        return queryCloudflareD1(`DELETE FROM ${tbl} WHERE ${keyCol} IN (${ph});`, chunk).catch(() => null);
+      })
+    );
+    if (results.some((r) => r === null)) allOk = false;
+  }
+  return allOk;
+}
+
+async function batchInsertRowsWithRetry(
+  table: string,
+  cols: readonly string[],
+  batchSize: number,
+  rows: any[][]
+): Promise<boolean> {
+  if (rows.length === 0) return true;
+  const colList = cols.join(', ');
+  const rowPh = `(${cols.map(() => '?').join(', ')})`;
+  for (let i = 0; i < rows.length; i += batchSize) {
+    const chunk = rows.slice(i, i + batchSize);
+    const sql = `INSERT OR REPLACE INTO ${table} (${colList}) VALUES ${chunk.map(() => rowPh).join(', ')};`;
+    const params = chunk.flat();
+    let ok = false;
+    for (let attempt = 0; attempt < 2 && !ok; attempt++) {
+      if (attempt > 0) await new Promise((r) => setTimeout(r, 80));
+      ok = (await queryCloudflareD1(sql, params)) !== null;
+    }
+    if (!ok) return false;
+  }
+  return true;
+}
+
+export async function upsertD1TransactionChildren(
+  ledgerKey: string,
+  txsToUpsert: any[],
+  prevTxsById?: Map<string, any>
+): Promise<{ ok: boolean; failedTable?: string; rolledBack?: boolean }> {
+  const validTxs = (Array.isArray(txsToUpsert) ? txsToUpsert : []).filter((t) => t && typeof t === 'object' && String(t.id || '').trim());
+  if (!ledgerKey || validTxs.length === 0) return { ok: true };
+
+  const allRepays: any[][] = [];
+  const allExts: any[][] = [];
+  const allMods: any[][] = [];
+  const allSReqs: any[][] = [];
+  const allReasons: any[][] = [];
+  const allLinks: any[][] = [];
+  const allFx: any[][] = [];
+  const touchedTxRowIds: string[] = [];
+
+  for (const tx of validTxs) {
+    const ex = extractTxChildParams(ledgerKey, tx);
+    touchedTxRowIds.push(ex.txRowId);
+    allRepays.push(...ex.repayments);
+    allExts.push(...ex.extensions);
+    allMods.push(...ex.modifications);
+    allSReqs.push(...ex.settlementRequests);
+    allReasons.push(...ex.reasons);
+    allLinks.push(...ex.debtLinks);
+    allFx.push(...ex.fxSnapshots);
+  }
+
+  // Delete stale child rows for touched transactions first, or on failure roll back completely
+  const steps: Array<{ table: string; cols: readonly string[]; batch: number; rows: any[][] }> = [
+    { table: 'transaction_repayments', cols: D1_TX_REPAY_COLS, batch: D1_TX_REPAY_BATCH, rows: allRepays },
+    { table: 'transaction_extensions', cols: D1_TX_EXT_COLS, batch: D1_TX_EXT_BATCH, rows: allExts },
+    { table: 'transaction_modifications', cols: D1_TX_MOD_COLS, batch: D1_TX_MOD_BATCH, rows: allMods },
+    { table: 'transaction_settlement_requests', cols: D1_TX_SREQ_COLS, batch: D1_TX_SREQ_BATCH, rows: allSReqs },
+    { table: 'transaction_reasons', cols: D1_TX_REASON_COLS, batch: D1_TX_REASON_BATCH, rows: allReasons },
+    { table: 'settlement_debt_links', cols: D1_TX_LINK_COLS, batch: D1_TX_LINK_BATCH, rows: allLinks },
+    { table: 'transaction_fx_snapshots', cols: D1_TX_FX_COLS, batch: D1_TX_FX_BATCH, rows: allFx },
+  ];
+
+  const hasAnyChild = steps.some((s) => s.rows.length > 0);
+  const hadPrevChild = Boolean(
+    prevTxsById && validTxs.some((t) => prevTxsById.has(String(t.id || '').trim()))
+  );
+  if (!hasAnyChild && !hadPrevChild) {
+    return { ok: true };
+  }
+
+  const restorePrevSnapshot = async () => {
+    await deleteD1TxChildrenByTxRowIds(touchedTxRowIds).catch(() => false);
+    if (!prevTxsById || prevTxsById.size === 0) return;
+    const pRepays: any[][] = [];
+    const pExts: any[][] = [];
+    const pMods: any[][] = [];
+    const pSReqs: any[][] = [];
+    const pReasons: any[][] = [];
+    const pLinks: any[][] = [];
+    const pFx: any[][] = [];
+    for (const tx of validTxs) {
+      const prevTx = prevTxsById.get(String(tx.id || '').trim());
+      if (!prevTx) continue;
+      const ex = extractTxChildParams(ledgerKey, prevTx);
+      pRepays.push(...ex.repayments);
+      pExts.push(...ex.extensions);
+      pMods.push(...ex.modifications);
+      pSReqs.push(...ex.settlementRequests);
+      pReasons.push(...ex.reasons);
+      pLinks.push(...ex.debtLinks);
+      pFx.push(...ex.fxSnapshots);
+    }
+    await Promise.all([
+      batchInsertRowsWithRetry('transaction_repayments', D1_TX_REPAY_COLS, D1_TX_REPAY_BATCH, pRepays),
+      batchInsertRowsWithRetry('transaction_extensions', D1_TX_EXT_COLS, D1_TX_EXT_BATCH, pExts),
+      batchInsertRowsWithRetry('transaction_modifications', D1_TX_MOD_COLS, D1_TX_MOD_BATCH, pMods),
+      batchInsertRowsWithRetry('transaction_settlement_requests', D1_TX_SREQ_COLS, D1_TX_SREQ_BATCH, pSReqs),
+      batchInsertRowsWithRetry('transaction_reasons', D1_TX_REASON_COLS, D1_TX_REASON_BATCH, pReasons),
+      batchInsertRowsWithRetry('settlement_debt_links', D1_TX_LINK_COLS, D1_TX_LINK_BATCH, pLinks),
+      batchInsertRowsWithRetry('transaction_fx_snapshots', D1_TX_FX_COLS, D1_TX_FX_BATCH, pFx),
+    ]).catch(() => {});
+  };
+
+  // Clear old child rows for touched tx IDs if updating existing transactions so removed sub-records never linger
+  if (hadPrevChild) {
+    const cleared = await deleteD1TxChildrenByTxRowIds(touchedTxRowIds);
+    if (!cleared) {
+      await restorePrevSnapshot();
+      return { ok: false, failedTable: 'delete_stale_tx_children', rolledBack: true };
+    }
+  }
+
+  for (const step of steps) {
+    if (step.rows.length === 0) continue;
+    const ok = await batchInsertRowsWithRetry(step.table, step.cols, step.batch, step.rows);
+    if (!ok) {
+      await restorePrevSnapshot();
+      return { ok: false, failedTable: step.table, rolledBack: true };
+    }
+  }
+
+  return { ok: true };
+}
+
+export async function hydrateD1TransactionChildren(
+  txRowIds: string[]
+): Promise<Map<string, D1TxChildrenBundle>> {
+  const cleanIds = Array.from(new Set((txRowIds || []).map((id) => String(id || '').trim()).filter(Boolean)));
+  const result = new Map<string, D1TxChildrenBundle>();
+  if (cleanIds.length === 0) return result;
+
+  const ensureBundle = (txRowId: string): D1TxChildrenBundle => {
+    let b = result.get(txRowId);
+    if (!b) {
+      b = {
+        repayments: [],
+        extensions: [],
+        pendingExtension: null,
+        modifications: [],
+        pendingModification: null,
+        pendingSettlement: null,
+        reasons: [],
+        settledDebtIds: [],
+        fixedRatesFromUSD: {},
+      };
+      result.set(txRowId, b);
+    }
+    return b;
+  };
+
+  const fetchTableChunkWithRetry = async (table: string, keyCol: string, selectCols: string, chunk: string[]): Promise<any[]> => {
+    const ph = chunk.map(() => '?').join(', ');
+    const sql = `SELECT ${selectCols} FROM ${table} WHERE ${keyCol} IN (${ph});`;
+    for (let attempt = 0; attempt < 2; attempt++) {
+      if (attempt > 0) await new Promise((r) => setTimeout(r, 80));
+      const res = await queryCloudflareD1(sql, chunk).catch(() => null);
+      if (Array.isArray(res)) return res;
+    }
+    const err: any = new Error(`Cloudflare D1 failed to hydrate ${table}`);
+    err.statusCode = 503;
+    err.retryable = true;
+    throw err;
+  };
+
+  const chunks: string[][] = [];
+  for (let i = 0; i < cleanIds.length; i += D1_IN_CHUNK_SIZE) {
+    chunks.push(cleanIds.slice(i, i + D1_IN_CHUNK_SIZE));
+  }
+
+  const [repBatches, extBatches, modBatches, srBatches, rsnBatches, lnkBatches, fxBatches] = await Promise.all([
+    Promise.all(chunks.map((c) => fetchTableChunkWithRetry('transaction_repayments', 'tx_row_id', 'tx_row_id, raw_json, amount, paid_amount, exchange_rate, date, repayment_id, settlement_tx_id, payer_username, repayment_type, currency, payment_currency, debt_currency, note, is_waiver', c))),
+    Promise.all(chunks.map((c) => fetchTableChunkWithRetry('transaction_extensions', 'tx_row_id', 'tx_row_id, is_pending, raw_json', c))),
+    Promise.all(chunks.map((c) => fetchTableChunkWithRetry('transaction_modifications', 'tx_row_id', 'tx_row_id, is_pending, raw_json', c))),
+    Promise.all(chunks.map((c) => fetchTableChunkWithRetry('transaction_settlement_requests', 'tx_row_id', 'tx_row_id, raw_json', c))),
+    Promise.all(chunks.map((c) => fetchTableChunkWithRetry('transaction_reasons', 'tx_row_id', 'tx_row_id, reason_order, reason_text', c))),
+    Promise.all(chunks.map((c) => fetchTableChunkWithRetry('settlement_debt_links', 'settlement_tx_row_id', 'settlement_tx_row_id, debt_tx_id, link_kind', c))),
+    Promise.all(chunks.map((c) => fetchTableChunkWithRetry('transaction_fx_snapshots', 'tx_row_id', 'tx_row_id, currency_code, rate_from_usd, rate_type', c))),
+  ]);
+
+  for (const rows of repBatches) {
+    for (const r of rows) {
+      const k = String(r?.tx_row_id || '');
+      if (!k) continue;
+      const b = ensureBundle(k);
+      if (r.raw_json) {
+        try { b.repayments.push(JSON.parse(String(r.raw_json))); continue; } catch {}
+      }
+      b.repayments.push({
+        repaymentId: r.repayment_id,
+        settlementTxId: r.settlement_tx_id || undefined,
+        payerUsername: r.payer_username || undefined,
+        type: r.repayment_type || undefined,
+        amount: Number(r.amount),
+        paidAmount: r.paid_amount !== null && r.paid_amount !== undefined ? Number(r.paid_amount) : undefined,
+        currency: r.currency || undefined,
+        paymentCurrency: r.payment_currency || undefined,
+        debtCurrency: r.debt_currency || undefined,
+        exchangeRate: r.exchange_rate !== null && r.exchange_rate !== undefined ? Number(r.exchange_rate) : undefined,
+        date: r.date,
+        note: r.note || undefined,
+        isWaiver: Boolean(r.is_waiver),
+      });
+    }
+  }
+  for (const rows of extBatches) {
+    for (const r of rows) {
+      const k = String(r?.tx_row_id || '');
+      if (!k || !r.raw_json) continue;
+      try {
+        const parsed = JSON.parse(String(r.raw_json));
+        const b = ensureBundle(k);
+        if (Number(r.is_pending) === 1) b.pendingExtension = parsed;
+        else b.extensions.push(parsed);
+      } catch {}
+    }
+  }
+  for (const rows of modBatches) {
+    for (const r of rows) {
+      const k = String(r?.tx_row_id || '');
+      if (!k || !r.raw_json) continue;
+      try {
+        const parsed = JSON.parse(String(r.raw_json));
+        const b = ensureBundle(k);
+        if (Number(r.is_pending) === 1) b.pendingModification = parsed;
+        else b.modifications.push(parsed);
+      } catch {}
+    }
+  }
+  for (const rows of srBatches) {
+    for (const r of rows) {
+      const k = String(r?.tx_row_id || '');
+      if (!k || !r.raw_json) continue;
+      try { ensureBundle(k).pendingSettlement = JSON.parse(String(r.raw_json)); } catch {}
+    }
+  }
+  const reasonTemp = new Map<string, Array<{ order: number; text: string }>>();
+  for (const rows of rsnBatches) {
+    for (const r of rows) {
+      const k = String(r?.tx_row_id || '');
+      if (!k || !r.reason_text) continue;
+      if (!reasonTemp.has(k)) reasonTemp.set(k, []);
+      reasonTemp.get(k)!.push({ order: Number(r.reason_order || 0), text: String(r.reason_text) });
+    }
+  }
+  for (const [k, arr] of reasonTemp.entries()) {
+    arr.sort((a, b) => a.order - b.order);
+    ensureBundle(k).reasons = arr.map((x) => x.text);
+  }
+  for (const rows of lnkBatches) {
+    for (const r of rows) {
+      const k = String(r?.settlement_tx_row_id || '');
+      const dId = String(r?.debt_tx_id || '').trim();
+      if (!k || !dId) continue;
+      const b = ensureBundle(k);
+      if (r.link_kind === 'DEBT_TX_ID' || !b.settledDebtIds.includes(dId)) {
+        if (!b.settledDebtIds.includes(dId)) b.settledDebtIds.push(dId);
+      }
+    }
+  }
+  for (const rows of fxBatches) {
+    for (const r of rows) {
+      const k = String(r?.tx_row_id || '');
+      const code = String(r?.currency_code || '').trim().toUpperCase();
+      const rate = Number(r?.rate_from_usd);
+      if (!k || !code || !Number.isFinite(rate) || rate <= 0) continue;
+      const b = ensureBundle(k);
+      b.fixedRatesFromUSD[code] = rate;
+      if (r.rate_type && !b.settlementRateType) b.settlementRateType = String(r.rate_type);
+    }
+  }
+
+  return result;
+}
+
+export function applyD1TxChildrenToTransaction<T extends Record<string, any>>(
+  tx: T,
+  bundle: D1TxChildrenBundle
+): T {
+  const out: any = { ...tx };
+  if (bundle.repayments.length > 0) out.repaymentHistory = bundle.repayments;
+  if (bundle.extensions.length > 0) out.extensionHistory = bundle.extensions;
+  if (bundle.pendingExtension) out.pendingExtension = bundle.pendingExtension;
+  if (bundle.modifications.length > 0) out.amountModificationHistory = bundle.modifications;
+  if (bundle.pendingModification) out.pendingAmountModification = bundle.pendingModification;
+  if (bundle.pendingSettlement) out.pendingSettlement = bundle.pendingSettlement;
+  if (bundle.reasons.length > 0) out.reasons = bundle.reasons;
+  if (bundle.settledDebtIds.length > 0) out.settledDebtIds = bundle.settledDebtIds;
+  if (Object.keys(bundle.fixedRatesFromUSD).length > 0) {
+    out.fixedRatesFromUSD = { ...(tx.fixedRatesFromUSD || {}), ...bundle.fixedRatesFromUSD };
+    const primCurr = String(tx?.originalCurrency || 'USD').trim().toUpperCase();
+    if (bundle.fixedRatesFromUSD[primCurr] !== undefined && out.fixedRateFromUSD === undefined) {
+      out.fixedRateFromUSD = bundle.fixedRatesFromUSD[primCurr];
+    }
+  }
+  if (bundle.settlementRateType && !out.settlementRateType) {
+    out.settlementRateType = bundle.settlementRateType;
+  }
+  return out as T;
 }
