@@ -38,6 +38,28 @@ import {
   deleteOtpFromCloudflare,
   deleteCloudflareKVByPrefix,
   clearCloudflareDatabase as clearBaseCloudflareDatabase,
+  buildD1LedgerMetadataPayload,
+  upsertD1LedgerChildren,
+  cleanupRemovedD1LedgerChildren,
+  deleteD1LedgerChildren,
+  hydrateD1LedgerRows,
+  queryD1LedgerKeysByTxIds,
+  D1_LEDGER_STORAGE_VERSION,
+  saveD1NotificationsBucket,
+  deleteD1NotificationsBucket,
+  loadD1NotificationsBuckets,
+  upsertD1FriendshipsFromRequests,
+  deleteD1FriendshipByPair,
+  deleteD1FriendshipsByRequestIds,
+  deleteD1FriendshipsByUserKeys,
+  saveD1IdempotencyEntry,
+  pruneD1ExpiredIdempotencyEntries,
+  syncD1UserSessions,
+  deleteD1UserSessions,
+  syncD1UserBackupCodes,
+  deleteD1UserBackupCodes,
+  markD1UsersRevoked,
+  isD1UserRevoked,
 } from './cloudflare.js';
 import {
   BloomFilter,
@@ -1172,6 +1194,9 @@ interface NotificationBucketRecord {
 }
 
 const persistedNotificationHashes = new Map<string, string>();
+const d1MigratedNotificationKeys = new Set<string>();
+const d1MigratedLedgerKeys = new Set<string>();
+const d1MigratedUserIds = new Set<string>();
 let notificationsMigratedFromLegacy = false;
 
 function markNotificationsSplitMigrated(): void {
@@ -1344,28 +1369,40 @@ async function saveUserNotificationsBucket(
 ): Promise<void> {
   if (!uKey) return;
   const safeDeletedIds = pruneDeletedNotificationIds(deletedIds);
+  const cleanNotifKey = String(uKey || '').trim().toLowerCase().replace(/^@+/, '');
+  const prevDigest = persistedNotificationHashes.get(uKey);
+  let prevBucket: NotificationBucketRecord | null = null;
+  // Only diff against prevBucket when D1 is already confirmed migrated to v2 for this key;
+  // otherwise pass null so ALL legacy v1 items/tombstones are migrated before clearing the legacy blob.
+  if (prevDigest && cleanNotifKey && d1MigratedNotificationKeys.has(cleanNotifKey)) {
+    try { prevBucket = JSON.parse(prevDigest) as NotificationBucketRecord; } catch { prevBucket = null; }
+  }
   const store = getNotificationsStore();
   store.itemsByUser[uKey] = items;
   store.deletedIdsByUser[uKey] = safeDeletedIds;
 
   const bucket: NotificationBucketRecord = { items, deletedIds: safeDeletedIds };
   const digest = JSON.stringify(bucket);
-  persistedNotificationHashes.set(uKey, digest);
 
   writeSplitJsonFile(NOTIFICATIONS_SPLIT_DIR, uKey, bucket);
 
+  let d1Ok = true;
   if (isCloudflareConfigured()) {
     const cfg = getCloudflareConfig();
     if (cfg.d1DatabaseId) {
       await ensureD1Table();
-      await queryCloudflareD1(
-        'INSERT OR REPLACE INTO notifications (user_key, items, deleted_ids, updated_at) VALUES (?, ?, ?, ?);',
-        [uKey, JSON.stringify(items), JSON.stringify(deletedIds), Date.now()]
-      ).catch(() => {});
+      const saveRes = await saveD1NotificationsBucket(uKey, items, safeDeletedIds, prevBucket);
+      d1Ok = saveRes.ok;
+      if (d1Ok && cleanNotifKey) {
+        d1MigratedNotificationKeys.add(cleanNotifKey);
+      }
     }
     if (cfg.kvNamespaceId) {
       await putCloudflareKV(`fairshare_notif:${encodeURIComponent(uKey)}`, bucket).catch(() => {});
     }
+  }
+  if (d1Ok) {
+    persistedNotificationHashes.set(uKey, digest);
   }
 }
 
@@ -1389,6 +1426,7 @@ async function deleteUserNotificationsBucket(uKey: string): Promise<void> {
       persistedNotificationHashes.delete(hKey);
     }
   }
+  if (cleanLow) d1MigratedNotificationKeys.delete(cleanLow);
   deleteSplitJsonFile(NOTIFICATIONS_SPLIT_DIR, uKey);
   if (cleanLow && cleanLow !== uKey) {
     deleteSplitJsonFile(NOTIFICATIONS_SPLIT_DIR, cleanLow);
@@ -1397,10 +1435,7 @@ async function deleteUserNotificationsBucket(uKey: string): Promise<void> {
     const cfg = getCloudflareConfig();
     if (cfg.d1DatabaseId) {
       await ensureD1Table();
-      await queryCloudflareD1(
-        'DELETE FROM notifications WHERE user_key = ? OR LOWER(user_key) = ?;',
-        [uKey, cleanLow]
-      ).catch(() => {});
+      await deleteD1NotificationsBucket(uKey, cleanLow);
     }
     if (cfg.kvNamespaceId) {
       const kvCandidates = Array.from(new Set([uKey, cleanLow, cleanLow ? `@${cleanLow}` : ''].filter(Boolean)));
@@ -1583,53 +1618,47 @@ async function getUserNotificationsBucket(uKeys: string[]): Promise<ServerNotifi
     const fetchSplitNotifs = async () => {
       if (cfg.d1DatabaseId) {
         await ensureD1Table();
-        const ph = cleanKeys.map(() => '?').join(', ');
-        const rows = await queryCloudflareD1(
-          `SELECT user_key, items, deleted_ids FROM notifications WHERE user_key IN (${ph});`,
-          cleanKeys
-        );
-        if (Array.isArray(rows)) {
-          for (const r of rows) {
-            const uk = String(r?.user_key || '').trim().toLowerCase();
-            if (!uk) continue;
-            mergedKeys.add(uk);
-            let items: ServerStoredNotification[] = [];
-            let deletedIds: Record<string, number> = {};
-            try { items = r.items ? JSON.parse(r.items) : []; } catch {}
-            try { deletedIds = r.deleted_ids ? JSON.parse(r.deleted_ids) : {}; } catch {}
-            const mergedDel = { ...(store.deletedIdsByUser[uk] || {}), ...deletedIds };
-            const cur = (store.itemsByUser[uk] || []).filter((x) => x && x.id && !mergedDel[x.id]);
-            const curIdxById = new Map<string, number>();
-            cur.forEach((x, idx) => curIdxById.set(x.id, idx));
-            for (const it of Array.isArray(items) ? items : []) {
-              if (!it || !it.id || mergedDel[it.id]) continue;
-              const existingIdx = curIdxById.get(it.id);
-              if (existingIdx === undefined) {
-                curIdxById.set(it.id, cur.length);
-                cur.push(it);
-              } else {
-                const prev = cur[existingIdx] as any;
-                const inc = it as any;
-                const prevMs = Math.max(
-                  prev.updatedAt ? new Date(prev.updatedAt).getTime() || 0 : 0,
-                  prev.createdAt ? new Date(prev.createdAt).getTime() || 0 : 0
-                );
-                const incMs = Math.max(
-                  inc.updatedAt ? new Date(inc.updatedAt).getTime() || 0 : 0,
-                  inc.createdAt ? new Date(inc.createdAt).getTime() || 0 : 0
-                );
-                if (incMs > prevMs) {
-                  cur[existingIdx] = it;
-                } else if (incMs === prevMs && Boolean(inc.read) && !Boolean(prev.read)) {
-                  cur[existingIdx] = { ...prev, ...inc, read: true };
-                }
+        const bucketsByKey = await loadD1NotificationsBuckets(cleanKeys);
+        for (const [uk, bucket] of bucketsByKey.entries()) {
+          if (!uk) continue;
+          mergedKeys.add(uk);
+          if (!bucket.hasLegacyData) {
+            d1MigratedNotificationKeys.add(uk);
+          } else {
+            d1MigratedNotificationKeys.delete(uk);
+          }
+          const mergedDel = pruneDeletedNotificationIds({ ...(store.deletedIdsByUser[uk] || {}), ...(bucket.deletedIds || {}) });
+          const cur = (store.itemsByUser[uk] || []).filter((x) => x && x.id && !mergedDel[x.id]);
+          const curIdxById = new Map<string, number>();
+          cur.forEach((x, idx) => curIdxById.set(x.id, idx));
+          for (const it of Array.isArray(bucket.items) ? bucket.items : []) {
+            if (!it || !it.id || mergedDel[it.id]) continue;
+            const existingIdx = curIdxById.get(it.id);
+            if (existingIdx === undefined) {
+              curIdxById.set(it.id, cur.length);
+              cur.push(it);
+            } else {
+              const prev = cur[existingIdx] as any;
+              const inc = it as any;
+              const prevMs = Math.max(
+                prev.updatedAt ? new Date(prev.updatedAt).getTime() || 0 : 0,
+                prev.createdAt ? new Date(prev.createdAt).getTime() || 0 : 0
+              );
+              const incMs = Math.max(
+                inc.updatedAt ? new Date(inc.updatedAt).getTime() || 0 : 0,
+                inc.createdAt ? new Date(inc.createdAt).getTime() || 0 : 0
+              );
+              if (incMs > prevMs) {
+                cur[existingIdx] = it;
+              } else if (incMs === prevMs && Boolean(inc.read) && !Boolean(prev.read)) {
+                cur[existingIdx] = { ...prev, ...inc, read: true };
               }
             }
-            store.deletedIdsByUser[uk] = mergedDel;
-            store.itemsByUser[uk] = cur;
-            writeSplitJsonFile(NOTIFICATIONS_SPLIT_DIR, uk, { items: cur, deletedIds: mergedDel });
-            persistedNotificationHashes.set(uk, JSON.stringify({ items: cur, deletedIds: mergedDel }));
           }
+          store.deletedIdsByUser[uk] = mergedDel;
+          store.itemsByUser[uk] = cur;
+          writeSplitJsonFile(NOTIFICATIONS_SPLIT_DIR, uk, { items: cur, deletedIds: mergedDel });
+          persistedNotificationHashes.set(uk, JSON.stringify({ items: cur, deletedIds: mergedDel }));
         }
       }
       if (cfg.kvNamespaceId) {
@@ -4078,7 +4107,8 @@ async function getUserFriendRequests(userKeys: string[]): Promise<FriendRequestR
 async function saveFriendRequestRecords(
   records: FriendRequestRecord[],
   deletedIds: string[] = [],
-  extraDeletedOwners: string[] = []
+  extraDeletedOwners: string[] = [],
+  options?: { requireCloud?: boolean }
 ): Promise<void> {
   const current = Array.isArray(memoryFriendRequests) ? [...memoryFriendRequests] : loadFriendRequestsFromDisk();
   const delSet = new Set(deletedIds.filter(Boolean));
@@ -4099,8 +4129,17 @@ async function saveFriendRequestRecords(
     }
   }
 
+  const demotedFriendshipRequestIds: string[] = [];
   for (const rec of records) {
     if (!rec || !rec.id || delSet.has(rec.id)) continue;
+    const prevRec = map.get(rec.id);
+    if (
+      prevRec &&
+      String(prevRec.status || '').toUpperCase() === 'ACCEPTED' &&
+      String(rec.status || '').toUpperCase() !== 'ACCEPTED'
+    ) {
+      demotedFriendshipRequestIds.push(rec.id);
+    }
     const isNewRecord = !persistedFriendRequestHashes.has(rec.id);
     map.set(rec.id, rec);
     writeSplitJsonFile(FRIEND_REQUESTS_SPLIT_DIR, rec.id, rec);
@@ -4124,11 +4163,16 @@ async function saveFriendRequestRecords(
   if (isCloudflareConfigured()) {
     const cfg = getCloudflareConfig();
     const ops: Promise<any>[] = [];
+    let friendshipUpsertFailed = false;
     if (cfg.d1DatabaseId) {
       await ensureD1Table();
       const now = Date.now();
+      const acceptedRecords: FriendRequestRecord[] = [];
       for (const rec of records) {
         if (!rec || !rec.id || delSet.has(rec.id)) continue;
+        if (String(rec.status || '').toUpperCase() === 'ACCEPTED') {
+          acceptedRecords.push(rec);
+        }
         ops.push(
           queryCloudflareD1(
             'INSERT OR REPLACE INTO friend_requests (id, sender_id, sender_username, target_username, target_user_id, status, expires_at, data, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?);',
@@ -4146,11 +4190,34 @@ async function saveFriendRequestRecords(
           ).catch(() => {})
         );
       }
-      if (delSet.size > 0) {
-        const ph = Array.from(delSet).map(() => '?').join(', ');
+      if (acceptedRecords.length > 0) {
         ops.push(
-          queryCloudflareD1(`DELETE FROM friend_requests WHERE id IN (${ph});`, Array.from(delSet)).catch(() => {})
+          upsertD1FriendshipsFromRequests(acceptedRecords)
+            .then((res) => {
+              if (!res?.ok) {
+                friendshipUpsertFailed = true;
+                console.error('[saveFriendRequestRecords] Failed to upsert accepted friendships to D1');
+              }
+            })
+            .catch(() => {
+              friendshipUpsertFailed = true;
+              console.error('[saveFriendRequestRecords] Exception upserting accepted friendships to D1');
+            })
         );
+      }
+      const delIds = Array.from(delSet);
+      if (delIds.length > 0) {
+        for (let i = 0; i < delIds.length; i += 45) {
+          const chunk = delIds.slice(i, i + 45);
+          const ph = chunk.map(() => '?').join(', ');
+          ops.push(
+            queryCloudflareD1(`DELETE FROM friend_requests WHERE id IN (${ph});`, chunk).catch(() => {})
+          );
+        }
+      }
+      const friendshipDeleteIds = Array.from(new Set([...delIds, ...demotedFriendshipRequestIds]));
+      if (friendshipDeleteIds.length > 0) {
+        ops.push(deleteD1FriendshipsByRequestIds(friendshipDeleteIds).catch(() => {}));
       }
     }
     if (cfg.kvNamespaceId) {
@@ -4189,6 +4256,13 @@ async function saveFriendRequestRecords(
       }
     }
     await Promise.all(ops);
+    if (options?.requireCloud && friendshipUpsertFailed) {
+      const err: any = new Error('Failed to persist accepted friendship to Cloudflare D1');
+      err.statusCode = 503;
+      err.retryable = true;
+      err.safeClientMessage = 'تعذر حفظ علاقة الصداقة في قاعدة البيانات السحابية حالياً، يرجى المحاولة مرة أخرى';
+      throw err;
+    }
   }
 }
 
@@ -4866,6 +4940,7 @@ async function markUserIdsRevokedInCloud(userIds: string[]): Promise<void> {
   const ops: Promise<any>[] = [];
   if (cfg.d1DatabaseId) {
     await ensureD1Table();
+    ops.push(markD1UsersRevoked(cleanIds, now).catch(() => {}));
     for (const id of cleanIds) {
       const kvKey = `fairshare_revoked_user:${encodeURIComponent(id)}`;
       ops.push(
@@ -4903,11 +4978,20 @@ async function isUserIdRevokedInCloud(userId: string): Promise<boolean> {
     const cfg = getCloudflareConfig();
     if (cfg.d1DatabaseId) {
       await ensureD1Table();
+      const revokedInTable = await isD1UserRevoked(cleanId);
+      if (revokedInTable === true) {
+        revokedDeletedUserIds.add(cleanId);
+        bloomFilters.revokedUsers.add(cleanId);
+        saveRevokedDeletions();
+        return true;
+      }
       const rows = await queryCloudflareD1('SELECT value FROM fairshare_kv WHERE key = ? LIMIT 1;', [kvKey]);
       if (Array.isArray(rows) && rows[0]?.value) {
         revokedDeletedUserIds.add(cleanId);
         bloomFilters.revokedUsers.add(cleanId);
         saveRevokedDeletions();
+        // Backfill normalized revoked_users row from legacy KV entry
+        void markD1UsersRevoked([cleanId]).catch(() => {});
         return true;
       }
     }
@@ -5083,9 +5167,9 @@ async function hasGlobalServerTxIdCollision(
       await ensureD1Table();
       const rows = await queryCloudflareD1(
         isAllowedExisting
-          ? 'SELECT id, raw_data FROM transactions WHERE id = ? OR id = ? LIMIT 5;'
-          : 'SELECT id FROM transactions WHERE id = ? OR id = ? LIMIT 1;',
-        [cleanCand, `tx_mirror_${bareCand}`]
+          ? 'SELECT id, raw_data FROM transactions WHERE tx_id = ? OR tx_id = ? OR id = ? OR id = ? LIMIT 5;'
+          : 'SELECT id FROM transactions WHERE tx_id = ? OR tx_id = ? OR id = ? OR id = ? LIMIT 1;',
+        [cleanCand, `tx_mirror_${bareCand}`, cleanCand, `tx_mirror_${bareCand}`]
       );
       if (Array.isArray(rows) && rows.length > 0) {
         if (!isAllowedExisting) {
@@ -7163,6 +7247,23 @@ async function saveUserRecord(user: ServerUser, options?: { strict?: boolean; pr
       }
       if (!d1Ok) {
         console.error(`[saveUserRecord] Remote D1 persistence failed for user "${cleanId}"`);
+      } else {
+        const useUserDiff = d1MigratedUserIds.has(cleanId);
+        const [sessRes, bcRes] = await Promise.all([
+          syncD1UserSessions(
+            cleanId,
+            Array.isArray(persistedUser.activeSessions) ? persistedUser.activeSessions : [],
+            useUserDiff && Array.isArray(prevUser?.activeSessions) ? prevUser!.activeSessions : null
+          ).catch(() => ({ ok: false })),
+          syncD1UserBackupCodes(
+            cleanId,
+            Array.isArray(persistedUser.twoFactorBackupCodes) ? persistedUser.twoFactorBackupCodes : [],
+            useUserDiff && Array.isArray(prevUser?.twoFactorBackupCodes) ? prevUser!.twoFactorBackupCodes : null
+          ).catch(() => ({ ok: false })),
+        ]);
+        if (sessRes.ok && bcRes.ok) {
+          d1MigratedUserIds.add(cleanId);
+        }
       }
     }
 
@@ -7270,6 +7371,9 @@ async function deleteUserRecord(
     const ops: Promise<any>[] = [];
     if (cfg.d1DatabaseId) {
       ops.push(queryCloudflareD1('DELETE FROM users WHERE LOWER(id) = ?;', [cleanId]).catch(() => {}));
+      ops.push(deleteD1UserSessions(cleanId).catch(() => {}));
+      ops.push(deleteD1UserBackupCodes(cleanId).catch(() => {}));
+      d1MigratedUserIds.delete(cleanId);
     }
     if (cfg.kvNamespaceId) {
       ops.push(deleteCloudflareKV(`fairshare_user:${encodeURIComponent(cleanId)}`).catch(() => {}));
@@ -8862,23 +8966,25 @@ async function getUserLedgers(userKeys: string[], options?: { forceRefresh?: boo
           [...activeQueryKeys, ...activeQueryKeys, ...canonicalUsernameKeys, ...likeParams]
         );
         if (Array.isArray(rows)) {
+          const hydrated = await hydrateD1LedgerRows(rows);
           remoteQuerySucceeded = true;
-          for (const row of rows) {
-            const lk = String(row?.ledger_key || '');
-            if (!lk || !row?.data) continue;
-            try {
-              const remoteEntry = JSON.parse(row.data) as ServerLedgerEntry;
-              const rUid = String(remoteEntry?.userId || '').trim().toLowerCase();
-              if (rUid && (revokedDeletedUserIds.has(rUid) || purgedUserIds.has(rUid) || await isUserIdRevokedInCloud(rUid))) {
-                continue;
-              }
-              remoteLedgerKeys.add(lk);
-              const merged = mergeRemoteLedgerEntry(lk, remoteEntry, baseLedgers[lk]);
-              baseLedgers[lk] = merged;
-              result[lk] = merged;
-              writeSplitJsonFile(LEDGERS_SPLIT_DIR, lk, merged);
-              persistedLedgerHashes.set(lk, JSON.stringify(merged));
-            } catch {}
+          for (const { ledgerKey: lk, entry: remoteEntry } of hydrated) {
+            if (!lk || !remoteEntry || typeof remoteEntry !== 'object') continue;
+            if (Number(remoteEntry?.storageVersion || 0) >= D1_LEDGER_STORAGE_VERSION) {
+              d1MigratedLedgerKeys.add(lk);
+            } else {
+              d1MigratedLedgerKeys.delete(lk);
+            }
+            const rUid = String(remoteEntry?.userId || '').trim().toLowerCase();
+            if (rUid && (revokedDeletedUserIds.has(rUid) || purgedUserIds.has(rUid) || await isUserIdRevokedInCloud(rUid))) {
+              continue;
+            }
+            remoteLedgerKeys.add(lk);
+            const merged = mergeRemoteLedgerEntry(lk, remoteEntry as ServerLedgerEntry, baseLedgers[lk]);
+            baseLedgers[lk] = merged;
+            result[lk] = merged;
+            writeSplitJsonFile(LEDGERS_SPLIT_DIR, lk, merged);
+            persistedLedgerHashes.set(lk, JSON.stringify(merged));
           }
         }
       } else if (cfg.kvNamespaceId) {
@@ -8958,6 +9064,7 @@ async function deleteLedgerKeys(keys: string[]): Promise<void> {
 
     delete store[lk];
     persistedLedgerHashes.delete(lk);
+    d1MigratedLedgerKeys.delete(lk);
     deleteSplitJsonFile(LEDGERS_SPLIT_DIR, lk);
   }
 
@@ -8966,8 +9073,12 @@ async function deleteLedgerKeys(keys: string[]): Promise<void> {
     const ops: Promise<any>[] = [];
     if (cfg.d1DatabaseId) {
       await ensureD1Table();
-      const ph = targetKeys.map(() => '?').join(', ');
-      ops.push(queryCloudflareD1(`DELETE FROM ledgers WHERE ledger_key IN (${ph});`, targetKeys).catch(() => {}));
+      for (let i = 0; i < targetKeys.length; i += 45) {
+        const delChunk = targetKeys.slice(i, i + 45);
+        const ph = delChunk.map(() => '?').join(', ');
+        ops.push(queryCloudflareD1(`DELETE FROM ledgers WHERE ledger_key IN (${ph});`, delChunk).catch(() => {}));
+      }
+      ops.push(deleteD1LedgerChildren(targetKeys).catch(() => {}));
     }
     if (cfg.kvNamespaceId) {
       for (const lk of targetKeys) {
@@ -9057,16 +9168,17 @@ async function saveLedgerKeys(
       String(entry.currency || 'USD'),
       Array.isArray(entry.contacts) ? entry.contacts.length : 0,
       Array.isArray(entry.transactions) ? entry.transactions.length : 0,
-      JSON.stringify(entry),
+      JSON.stringify(buildD1LedgerMetadataPayload(entry)),
       String(entry.updatedAt || new Date().toISOString()),
     ];
 
     const committedD1Chunks: Array<Array<[string, ServerLedgerEntry]>> = [];
+    const committedChildLedgerKeys: string[] = [];
     const committedKvKeys: string[] = [];
 
     const compensateRemoteWrites = async () => {
       try {
-        if (cfg.d1DatabaseId && committedD1Chunks.length > 0) {
+        if (cfg.d1DatabaseId && (committedD1Chunks.length > 0 || committedChildLedgerKeys.length > 0)) {
           const writtenKeys = committedD1Chunks.flat().map(([lk]) => lk);
           const toRestore: Array<[string, ServerLedgerEntry]> = [];
           const toDelete: string[] = [];
@@ -9090,8 +9202,31 @@ async function saveLedgerKeys(
             ).catch(() => {});
           }
           if (toDelete.length > 0) {
-            const ph = toDelete.map(() => '?').join(', ');
-            await queryCloudflareD1(`DELETE FROM ledgers WHERE ledger_key IN (${ph});`, toDelete).catch(() => {});
+            for (let i = 0; i < toDelete.length; i += 45) {
+              const delChunk = toDelete.slice(i, i + 45);
+              const ph = delChunk.map(() => '?').join(', ');
+              await queryCloudflareD1(`DELETE FROM ledgers WHERE ledger_key IN (${ph});`, delChunk).catch(() => {});
+            }
+            await deleteD1LedgerChildren(toDelete).catch(() => {});
+          }
+          for (const lk of committedChildLedgerKeys) {
+            const prevRaw = prevSerialized.get(lk);
+            if (prevRaw) {
+              try {
+                const prevEntry = JSON.parse(prevRaw) as ServerLedgerEntry;
+                const rollbackChildRes = await upsertD1LedgerChildren(lk, prevEntry, null);
+                if (rollbackChildRes.ok) {
+                  await cleanupRemovedD1LedgerChildren(
+                    rollbackChildRes.contactRowIdsToDelete,
+                    rollbackChildRes.txRowIdsToDelete,
+                    rollbackChildRes.accountRowIdsToDelete,
+                    rollbackChildRes.tombstoneRowIdsToDelete
+                  );
+                }
+              } catch {}
+            } else {
+              await deleteD1LedgerChildren([lk]).catch(() => {});
+            }
           }
         }
         if (cfg.kvNamespaceId && committedKvKeys.length > 0) {
@@ -9115,9 +9250,44 @@ async function saveLedgerKeys(
       }
     };
 
-    // 1. Atomic multi-row D1 writes (9 rows * 10 params = 90 <= D1's 100-param limit)
+    // 1. Normalized D1 writes: upsert contacts/transactions/user_accounts first, then commit metadata row, then remove deleted children
     if (cfg.d1DatabaseId) {
       await ensureD1Table();
+      const pendingChildCleanups: Array<{
+        contactRowIdsToDelete: string[];
+        txRowIdsToDelete: string[];
+        accountRowIdsToDelete: string[];
+        tombstoneRowIdsToDelete: string[];
+      }> = [];
+      for (const [lk, entry] of entriesList) {
+        const prevRaw = prevSerialized.get(lk);
+        let prevEntry: ServerLedgerEntry | null = null;
+        if (prevRaw && (d1MigratedLedgerKeys.has(lk))) {
+          try { prevEntry = JSON.parse(prevRaw) as ServerLedgerEntry; } catch {}
+        }
+        const childRes = await upsertD1LedgerChildren(lk, entry, prevEntry);
+        if (!childRes.ok) {
+          console.error('[saveLedgerKeys] Normalized D1 child persistence failed for ledger:', lk);
+          committedChildLedgerKeys.push(lk);
+          await compensateRemoteWrites();
+          revertLocalState();
+          const persistErr: any = new Error(`Remote D1 normalized ledger persistence failed for key: ${lk}`);
+          persistErr.statusCode = 503;
+          persistErr.retryable = true;
+          persistErr.safeClientMessage = 'تعذر حفظ التغييرات لكلا الطرفين على قاعدة البيانات، يرجى المحاولة مرة أخرى';
+          throw persistErr;
+        }
+        committedChildLedgerKeys.push(lk);
+        if (
+          childRes.contactRowIdsToDelete.length > 0 ||
+          childRes.txRowIdsToDelete.length > 0 ||
+          childRes.accountRowIdsToDelete.length > 0 ||
+          childRes.tombstoneRowIdsToDelete.length > 0
+        ) {
+          pendingChildCleanups.push(childRes);
+        }
+      }
+
       const D1_BATCH_ROWS = 9;
       for (let i = 0; i < entriesList.length; i += D1_BATCH_ROWS) {
         const chunk = entriesList.slice(i, i + D1_BATCH_ROWS);
@@ -9145,6 +9315,23 @@ async function saveLedgerKeys(
           throw persistErr;
         }
         committedD1Chunks.push(chunk);
+      }
+
+      // Clean up removed contacts/transactions only after metadata rows are safely committed
+      for (const [lk] of entriesList) {
+        d1MigratedLedgerKeys.add(lk);
+      }
+      if (pendingChildCleanups.length > 0) {
+        await Promise.all(
+          pendingChildCleanups.map((c) =>
+            cleanupRemovedD1LedgerChildren(
+              c.contactRowIdsToDelete,
+              c.txRowIdsToDelete,
+              c.accountRowIdsToDelete,
+              c.tombstoneRowIdsToDelete
+            )
+          )
+        ).catch(() => {});
       }
     }
 
@@ -9468,41 +9655,81 @@ async function loadLedgersByTxOrUserKeys(
       if (cfg.d1DatabaseId) {
         await ensureD1Table();
         const likeSearchIds = Array.from(new Set([cleanTxId, cleanTxId.replace(/^tx_mirror_/, '')].filter(Boolean)));
-        const whereSql = likeSearchIds.map(() => `data LIKE ? ESCAPE '\\'`).join(' OR ');
-        const likeParams = likeSearchIds.map((id) => `%${id.replace(/[\\%_]/g, '\\$&')}%`);
-        const rows = await queryCloudflareD1(
-          `SELECT ledger_key, data FROM ledgers WHERE ${whereSql};`,
-          likeParams
-        );
-        if (rows === null && requireCloud) {
+        // Fast path: indexed lookup on normalized transactions table
+        const indexedLedgerKeys = await queryD1LedgerKeysByTxIds(likeSearchIds);
+        const indexedLookupFailed = indexedLedgerKeys === null;
+        let ledgersLookupFailed = false;
+        let legacyFallbackFailed = false;
+        const rowsByLedgerKey = new Map<string, any>();
+
+        if (Array.isArray(indexedLedgerKeys) && indexedLedgerKeys.length > 0) {
+          for (let i = 0; i < indexedLedgerKeys.length; i += 45) {
+            const lkChunk = indexedLedgerKeys.slice(i, i + 45);
+            const lkPh = lkChunk.map(() => '?').join(', ');
+            const chunkRows = await queryCloudflareD1(
+              `SELECT ledger_key, data FROM ledgers WHERE ledger_key IN (${lkPh});`,
+              lkChunk
+            );
+            if (chunkRows === null) {
+              ledgersLookupFailed = true;
+            } else {
+              for (const r of chunkRows) {
+                if (r?.ledger_key) rowsByLedgerKey.set(String(r.ledger_key), r);
+              }
+            }
+          }
+        }
+        // Fallback for legacy un-migrated v1 rows whose tx JSON is still embedded in ledgers.data
+        // Also runs when scanAllRemoteCopies is true so mixed v1 + v2 bilateral copies are never missed.
+        if (rowsByLedgerKey.size === 0 || scanAllRemoteCopies) {
+          const whereSql = likeSearchIds.map(() => `data LIKE ? ESCAPE '\\'`).join(' OR ');
+          const likeParams = likeSearchIds.map((id) => `%${id.replace(/[\\%_]/g, '\\$&')}%`);
+          const legacyRows = await queryCloudflareD1(
+            `SELECT ledger_key, data FROM ledgers WHERE ${whereSql};`,
+            likeParams
+          );
+          if (legacyRows === null) {
+            legacyFallbackFailed = true;
+          } else {
+            for (const r of legacyRows) {
+              if (r?.ledger_key && !rowsByLedgerKey.has(String(r.ledger_key))) {
+                rowsByLedgerKey.set(String(r.ledger_key), r);
+              }
+            }
+          }
+        }
+        if ((indexedLookupFailed || ledgersLookupFailed || legacyFallbackFailed) && requireCloud) {
           const cloudErr: any = new Error('Cloudflare D1 query failed while loading bilateral transaction ledgers');
           cloudErr.statusCode = 503;
           cloudErr.retryable = true;
           cloudErr.safeClientMessage = 'تعذر الوصول إلى قاعدة البيانات السحابية حالياً، يرجى المحاولة بعد لحظات';
           throw cloudErr;
         }
-        if (Array.isArray(rows)) {
+        const rows = Array.from(rowsByLedgerKey.values());
+        if (rows.length > 0) {
           const baseLedgers = ensureLedgersLoadedFromSplitDisk();
-          for (const row of rows) {
-            const lk = String(row?.ledger_key || '');
-            if (!lk || !row?.data) continue;
-            try {
-              const remoteEntry = JSON.parse(row.data) as ServerLedgerEntry;
-              const merged = mergeRemoteLedgerEntry(lk, remoteEntry, baseLedgers[lk]);
-              baseLedgers[lk] = merged;
-              result[lk] = merged;
-              writeSplitJsonFile(LEDGERS_SPLIT_DIR, lk, merged);
-              persistedLedgerHashes.set(lk, JSON.stringify(merged));
-              if (Array.isArray(merged.transactions)) {
-                for (const tx of merged.transactions) {
-                  if (txMatchesId(tx)) {
-                    for (const rk of collectRelatedKeysFromEntryAndTx(lk, merged, tx)) {
-                      if (!loadedKeys.has(rk)) discoveredExtraKeys.add(rk);
-                    }
+          const hydrated = await hydrateD1LedgerRows(rows);
+          for (const { ledgerKey: lk, entry: remoteEntry } of hydrated) {
+            if (!lk || !remoteEntry || typeof remoteEntry !== 'object') continue;
+            if (Number(remoteEntry?.storageVersion || 0) >= D1_LEDGER_STORAGE_VERSION) {
+              d1MigratedLedgerKeys.add(lk);
+            } else {
+              d1MigratedLedgerKeys.delete(lk);
+            }
+            const merged = mergeRemoteLedgerEntry(lk, remoteEntry as ServerLedgerEntry, baseLedgers[lk]);
+            baseLedgers[lk] = merged;
+            result[lk] = merged;
+            writeSplitJsonFile(LEDGERS_SPLIT_DIR, lk, merged);
+            persistedLedgerHashes.set(lk, JSON.stringify(merged));
+            if (Array.isArray(merged.transactions)) {
+              for (const tx of merged.transactions) {
+                if (txMatchesId(tx)) {
+                  for (const rk of collectRelatedKeysFromEntryAndTx(lk, merged, tx)) {
+                    if (!loadedKeys.has(rk)) discoveredExtraKeys.add(rk);
                   }
                 }
               }
-            } catch {}
+            }
           }
         }
       }
@@ -11650,6 +11877,9 @@ function pruneIdempotencyAndStepUpCaches(): void {
       if (++removed >= excess) break;
     }
   }
+  if (isCloudflareConfigured() && getCloudflareConfig().d1DatabaseId) {
+    void ensureD1Table().then((ok) => ok ? pruneD1ExpiredIdempotencyEntries(now) : undefined).catch(() => {});
+  }
 }
 
 function setIdempotencyCacheEntry(key: string, status: number, body: any): void {
@@ -11658,6 +11888,11 @@ function setIdempotencyCacheEntry(key: string, status: number, body: any): void 
     pruneIdempotencyAndStepUpCaches();
   }
   idempotencyCache.set(key, { status, body, createdAt: Date.now() });
+  if (isCloudflareConfigured() && getCloudflareConfig().d1DatabaseId) {
+    void ensureD1Table()
+      .then((ok) => (ok ? saveD1IdempotencyEntry(key, status, body, IDEMPOTENCY_CACHE_TTL_MS) : false))
+      .catch(() => {});
+  }
 }
 
 const cachePruneInterval = setInterval(pruneIdempotencyAndStepUpCaches, 10 * 60 * 1000);
@@ -12756,6 +12991,9 @@ app.post(['/api/test/reset', '/test/reset'], async (req, res) => {
       clearSplitDir(NOTIFICATIONS_SPLIT_DIR);
       persistedFriendRequestHashes.clear();
       persistedNotificationHashes.clear();
+      d1MigratedNotificationKeys.clear();
+      d1MigratedLedgerKeys.clear();
+      d1MigratedUserIds.clear();
       notificationsMigratedFromLegacy = false;
       if (!isTest) {
         await saveFriendRequests([]);
@@ -19760,6 +19998,52 @@ app.post(['/api/auth/delete-account', '/auth/delete-account'], async (req, res) 
             [...allDeletedOwnerIds, ...allDeletedOwnerIds, ...likeParams]
           ).catch(() => {})
         );
+        cloudPurgeOps.push(
+          queryCloudflareD1(
+            likeSql
+              ? `DELETE FROM contacts WHERE LOWER(user_id) IN (${ph}) OR ${likeSql};`
+              : `DELETE FROM contacts WHERE LOWER(user_id) IN (${ph});`,
+            [...allDeletedOwnerIds, ...likeParams]
+          ).catch(() => {})
+        );
+        cloudPurgeOps.push(
+          queryCloudflareD1(
+            likeSql
+              ? `DELETE FROM transactions WHERE LOWER(user_id) IN (${ph}) OR ${likeSql};`
+              : `DELETE FROM transactions WHERE LOWER(user_id) IN (${ph});`,
+            [...allDeletedOwnerIds, ...likeParams]
+          ).catch(() => {})
+        );
+        const allDeletedAccountOwners = Array.from(
+          new Set([...allDeletedOwnerIds, ...ownerInfo.ownerUsernames].map((v) => String(v || '').trim().toLowerCase()).filter(Boolean))
+        );
+        for (let i = 0; i < allDeletedAccountOwners.length; i += 45) {
+          const chunk = allDeletedAccountOwners.slice(i, i + 45);
+          const accPh = chunk.map(() => '?').join(', ');
+          cloudPurgeOps.push(
+            queryCloudflareD1(
+              `DELETE FROM user_accounts WHERE LOWER(owner_user_id) IN (${accPh});`,
+              chunk
+            ).catch(() => {})
+          );
+        }
+        for (let i = 0; i < opaqueDeleteIds.length; i += 45) {
+          const chunk = opaqueDeleteIds.slice(i, i + 45);
+          const ownerAccLikeSql = chunk.map(() => "LOWER(owner_ledger_key) LIKE ? ESCAPE '\\'").join(' OR ');
+          const chunkLikeParams = chunk.map((id) => `${id.replace(/[\\%_]/g, '\\$&')}\\_%`);
+          cloudPurgeOps.push(
+            queryCloudflareD1(
+              `DELETE FROM user_accounts WHERE ${ownerAccLikeSql};`,
+              chunkLikeParams
+            ).catch(() => {})
+          );
+        }
+        cloudPurgeOps.push(
+          deleteD1FriendshipsByUserKeys(allDeletedAccountOwners).catch(() => {})
+        );
+        if (allDeletedLedgerKeys.length > 0) {
+          cloudPurgeOps.push(deleteD1LedgerChildren(allDeletedLedgerKeys).catch(() => {}));
+        }
       }
       if (cfg.kvNamespaceId) {
         for (const ow of [...allDeletedOwnerIds, ...ownerInfo.ownerUsernames]) {
@@ -20194,6 +20478,9 @@ app.post(['/api/auth/delete-all-accounts', '/auth/delete-all-accounts', '/api/ad
     persistedLedgerHashes.clear();
     persistedFriendRequestHashes.clear();
     persistedNotificationHashes.clear();
+    d1MigratedNotificationKeys.clear();
+    d1MigratedLedgerKeys.clear();
+    d1MigratedUserIds.clear();
     splitUsersMigrated = true;
     splitLedgersMigrated = true;
     notificationsMigratedFromLegacy = true;
@@ -24041,7 +24328,12 @@ app.post(['/api/sync/accounts', '/sync/accounts'], async (req, res) => {
     return res.json(syncAccountsPayload);
     });
   } catch (err: any) {
-    return res.status(500).json({ success: false, error: getSafeServerErrorMessage(err, 'خطأ في حفظ الحسابات') });
+    const code = err?.statusCode === 503 ? 503 : 500;
+    return res.status(code).json({
+      success: false,
+      ...(code === 503 ? { retryable: true } : {}),
+      error: getSafeServerErrorMessage(err, 'خطأ في حفظ الحسابات'),
+    });
   }
 });
 
@@ -24267,7 +24559,12 @@ app.post(['/api/sync/get-accounts', '/sync/get-accounts'], async (req, res) => {
       updatedAt: entry.updatedAt,
     });
   } catch (err: any) {
-    return res.status(500).json({ success: false, error: getSafeServerErrorMessage(err, 'خطأ في جلب الحسابات') });
+    const code = err?.statusCode === 503 ? 503 : 500;
+    return res.status(code).json({
+      success: false,
+      ...(code === 503 ? { retryable: true } : {}),
+      error: getSafeServerErrorMessage(err, 'خطأ في جلب الحسابات'),
+    });
   }
 });
 
@@ -25252,7 +25549,7 @@ app.post(['/api/friends/respond', '/friends/respond'], async (req, res) => {
         }
       }
 
-      await saveFriendRequestRecords(updatedReqRecords.length > 0 ? updatedReqRecords : [reqItem]);
+      await saveFriendRequestRecords(updatedReqRecords.length > 0 ? updatedReqRecords : [reqItem], [], [], { requireCloud: true });
 
       const users = getUsers();
       const senderUser = users.find((u) => sanitizeUsername(u.username) === senderClean);
@@ -25475,7 +25772,12 @@ app.post(['/api/friends/respond', '/friends/respond'], async (req, res) => {
       await releaseCloudflareTxLocks(fRespCloudHandle);
     }
   } catch (err: any) {
-    return res.status(500).json({ success: false, error: getSafeServerErrorMessage(err, 'Error responding to friend request') });
+    const code = err?.statusCode === 503 ? 503 : 500;
+    return res.status(code).json({
+      success: false,
+      ...(code === 503 ? { retryable: true } : {}),
+      error: getSafeServerErrorMessage(err, 'Error responding to friend request'),
+    });
   }
 });
 
@@ -25621,16 +25923,26 @@ app.post(['/api/friends/remove', '/friends/remove', '/api/friends/unfriend', '/f
           const actorUid = String(actorUser?.id || cleanActorId || '').toLowerCase();
           const peerUid = String(peerUser?.id || cleanPeerId || '').toLowerCase();
           if (effActorUser && effPeerUser) {
-            await queryCloudflareD1(
+            const delByUser = await queryCloudflareD1(
               'DELETE FROM friend_requests WHERE (LOWER(sender_username) = ? AND LOWER(target_username) = ?) OR (LOWER(sender_username) = ? AND LOWER(target_username) = ?);',
               [effActorUser, effPeerUser, effPeerUser, effActorUser]
             );
+            if (delByUser === null) {
+              throw new Error('D1 delete friend_requests by username returned null');
+            }
           }
           if (actorUid && peerUid) {
-            await queryCloudflareD1(
+            const delById = await queryCloudflareD1(
               'DELETE FROM friend_requests WHERE (LOWER(sender_id) = ? AND LOWER(target_user_id) = ?) OR (LOWER(sender_id) = ? AND LOWER(target_user_id) = ?);',
               [actorUid, peerUid, peerUid, actorUid]
             );
+            if (delById === null) {
+              throw new Error('D1 delete friend_requests by id returned null');
+            }
+          }
+          const friendshipDeleted = await deleteD1FriendshipByPair(actorUid, peerUid, effActorUser, effPeerUser);
+          if (!friendshipDeleted) {
+            throw new Error('deleteD1FriendshipByPair returned false');
           }
         } catch (d1DelErr) {
           console.error('[friends/remove] Failed to delete friend_requests rows from D1:', d1DelErr);
@@ -25743,7 +26055,12 @@ app.post(['/api/friends/remove', '/friends/remove', '/api/friends/unfriend', '/f
     return res.json(unfriendPayload);
     });
   } catch (err: any) {
-    return res.status(500).json({ success: false, error: getSafeServerErrorMessage(err, 'خطأ في حذف الصديق') });
+    const code = err?.statusCode === 503 ? 503 : 500;
+    return res.status(code).json({
+      success: false,
+      ...(code === 503 ? { retryable: true } : {}),
+      error: getSafeServerErrorMessage(err, 'خطأ في حذف الصديق'),
+    });
   } finally {
     await releaseCloudflareTxLocks(unfriendCloudHandle);
     if (acquiredPairLock) activeUnfriendLocks.delete(acquiredPairLock);
@@ -25950,7 +26267,8 @@ app.post(['/api/notifications/read', '/notifications/read'], async (req, res) =>
       return res.json({ success: true });
     });
   } catch (err: any) {
-    return res.status(500).json({ success: false, error: getSafeServerErrorMessage(err, 'Error updating notifications') });
+    const code = err?.statusCode === 503 ? 503 : 500;
+    return res.status(code).json({ success: false, retryable: code === 503, error: getSafeServerErrorMessage(err, 'Error updating notifications') });
   }
 });
 
@@ -26009,7 +26327,8 @@ app.post(['/api/notifications/delete', '/notifications/delete'], async (req, res
       return res.json({ success: true });
     });
   } catch (err: any) {
-    return res.status(500).json({ success: false, error: getSafeServerErrorMessage(err, 'Error deleting notifications') });
+    const code = err?.statusCode === 503 ? 503 : 500;
+    return res.status(code).json({ success: false, retryable: code === 503, error: getSafeServerErrorMessage(err, 'Error deleting notifications') });
   }
 });
 
