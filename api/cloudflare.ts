@@ -136,7 +136,7 @@ export const D1_SCHEMA_STATEMENTS = [
     email TEXT NOT NULL,
     display_name TEXT,
     password_hash TEXT,
-    email_verified INTEGER DEFAULT 0,
+    email_verified INTEGER DEFAULT 0 CHECK(email_verified IN (0, 1)),
     currency TEXT DEFAULT 'USD',
     security_method TEXT,
     phone TEXT,
@@ -147,62 +147,22 @@ export const D1_SCHEMA_STATEMENTS = [
     wallet_currency TEXT DEFAULT 'USD',
     secondary_currency TEXT DEFAULT 'LBP',
     parent_user_id TEXT,
+    wallet_cash_updated_at INTEGER,
+    wallet_cash_version INTEGER DEFAULT 0,
+    password_changed_at INTEGER,
+    two_factor_enabled INTEGER DEFAULT 0 CHECK(two_factor_enabled IN (0, 1)),
+    pin_code TEXT,
+    biometrics_enabled INTEGER DEFAULT 0 CHECK(biometrics_enabled IN (0, 1)),
+    sensitive_action_lock_until INTEGER,
     raw_data TEXT,
     created_at TEXT,
     updated_at INTEGER
   );`,
   'CREATE INDEX IF NOT EXISTS idx_users_email ON users(email);',
   'CREATE INDEX IF NOT EXISTS idx_users_username ON users(username);',
+  "CREATE UNIQUE INDEX IF NOT EXISTS idx_users_email_unique ON users(LOWER(email)) WHERE TRIM(email) != '';",
+  "CREATE UNIQUE INDEX IF NOT EXISTS idx_users_username_unique ON users(LOWER(username)) WHERE TRIM(username) != '';",
   'CREATE INDEX IF NOT EXISTS idx_users_parent ON users(parent_user_id);',
-  `CREATE TABLE IF NOT EXISTS contacts (
-    id TEXT PRIMARY KEY,
-    user_id TEXT NOT NULL,
-    ledger_key TEXT,
-    name TEXT NOT NULL,
-    email TEXT,
-    phone TEXT,
-    net_balance REAL DEFAULT 0,
-    is_archived INTEGER DEFAULT 0,
-    avatar_color TEXT,
-    custom_category TEXT,
-    raw_data TEXT,
-    created_at TEXT,
-    updated_at INTEGER
-  );`,
-  'CREATE INDEX IF NOT EXISTS idx_contacts_user_id ON contacts(user_id);',
-  'CREATE INDEX IF NOT EXISTS idx_contacts_ledger_key ON contacts(ledger_key);',
-  `CREATE TABLE IF NOT EXISTS transactions (
-    id TEXT PRIMARY KEY,
-    user_id TEXT NOT NULL,
-    ledger_key TEXT,
-    tx_id TEXT,
-    contact_id TEXT NOT NULL,
-    contact_name TEXT NOT NULL,
-    signed_amount REAL NOT NULL,
-    currency TEXT DEFAULT 'USD',
-    flow_type TEXT,
-    status TEXT DEFAULT 'PENDING',
-    date TEXT NOT NULL,
-    due_date TEXT,
-    note TEXT,
-    is_direct_cashflow INTEGER DEFAULT 0,
-    original_amount REAL,
-    original_currency TEXT,
-    remaining_amount REAL,
-    settled INTEGER DEFAULT 0,
-    category TEXT,
-    settlement_rate_type TEXT,
-    repayment_history TEXT,
-    extension_history TEXT,
-    pending_extension TEXT,
-    raw_data TEXT,
-    created_at TEXT,
-    updated_at INTEGER
-  );`,
-  'CREATE INDEX IF NOT EXISTS idx_transactions_user_id ON transactions(user_id);',
-  'CREATE INDEX IF NOT EXISTS idx_transactions_contact_id ON transactions(contact_id);',
-  'CREATE INDEX IF NOT EXISTS idx_transactions_ledger_key ON transactions(ledger_key);',
-  'CREATE INDEX IF NOT EXISTS idx_transactions_tx_id ON transactions(tx_id);',
   `CREATE TABLE IF NOT EXISTS ledgers (
     ledger_key TEXT PRIMARY KEY,
     user_id TEXT,
@@ -213,10 +173,88 @@ export const D1_SCHEMA_STATEMENTS = [
     contacts_count INTEGER DEFAULT 0,
     transactions_count INTEGER DEFAULT 0,
     data TEXT,
-    updated_at TEXT
+    updated_at INTEGER
   );`,
   'CREATE INDEX IF NOT EXISTS idx_ledgers_user ON ledgers(user_id);',
   'CREATE INDEX IF NOT EXISTS idx_ledgers_account ON ledgers(account_id);',
+  `CREATE TABLE IF NOT EXISTS contacts (
+    id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL,
+    ledger_key TEXT,
+    name TEXT NOT NULL,
+    email TEXT,
+    phone TEXT,
+    net_balance REAL DEFAULT 0,
+    is_archived INTEGER DEFAULT 0 CHECK(is_archived IN (0, 1)),
+    avatar_color TEXT,
+    custom_category TEXT,
+    is_friend INTEGER DEFAULT 0 CHECK(is_friend IN (0, 1)),
+    is_online INTEGER DEFAULT 0 CHECK(is_online IN (0, 1)),
+    is_online_local INTEGER DEFAULT 0 CHECK(is_online_local IN (0, 1)),
+    is_online_verified INTEGER DEFAULT 0 CHECK(is_online_verified IN (0, 1)),
+    total_given_usd REAL DEFAULT 0,
+    total_paid_usd REAL DEFAULT 0,
+    unfriended_at TEXT,
+    archived_at TEXT,
+    linked_user_id TEXT,
+    linked_username TEXT,
+    raw_data TEXT,
+    created_at TEXT,
+    updated_at INTEGER,
+    FOREIGN KEY (ledger_key) REFERENCES ledgers(ledger_key) ON DELETE CASCADE
+  );`,
+  'CREATE INDEX IF NOT EXISTS idx_contacts_user_id ON contacts(user_id);',
+  'CREATE INDEX IF NOT EXISTS idx_contacts_ledger_key ON contacts(ledger_key);',
+  'CREATE INDEX IF NOT EXISTS idx_contacts_linked_user ON contacts(linked_user_id);',
+  `CREATE TABLE IF NOT EXISTS transactions (
+    id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL,
+    ledger_key TEXT,
+    tx_id TEXT,
+    contact_id TEXT NOT NULL,
+    contact_name TEXT NOT NULL,
+    signed_amount REAL NOT NULL,
+    currency TEXT DEFAULT 'USD',
+    flow_type TEXT,
+    status TEXT DEFAULT 'PENDING' CHECK(status IN ('PENDING', 'PENDING_APPROVAL', 'ACCEPTED', 'REJECTED', 'EXPIRED', 'SETTLED', 'CANCELLED', 'DIRECT', 'CONFIRMED', 'APPLIED', 'APPLIED_DIRECTLY', 'IDEMPOTENT', 'YOU_OWE', 'OWES_YOU')),
+    date TEXT NOT NULL,
+    due_date TEXT,
+    note TEXT,
+    is_direct_cashflow INTEGER DEFAULT 0 CHECK(is_direct_cashflow IN (0, 1)),
+    original_amount REAL,
+    original_currency TEXT,
+    remaining_amount REAL,
+    settled INTEGER DEFAULT 0 CHECK(settled IN (0, 1)),
+    category TEXT,
+    settlement_rate_type TEXT,
+    repayment_history TEXT,
+    extension_history TEXT,
+    pending_extension TEXT,
+    parent_debt_id TEXT,
+    original_tx_id TEXT,
+    debt_transaction_id TEXT,
+    settled_at TEXT,
+    is_archived INTEGER DEFAULT 0 CHECK(is_archived IN (0, 1)),
+    archived_at TEXT,
+    is_direct_debt INTEGER DEFAULT 0 CHECK(is_direct_debt IN (0, 1)),
+    is_request_cashflow INTEGER DEFAULT 0 CHECK(is_request_cashflow IN (0, 1)),
+    sender_user_id TEXT,
+    target_user_id TEXT,
+    tx_version INTEGER DEFAULT 0,
+    is_immutable INTEGER DEFAULT 0 CHECK(is_immutable IN (0, 1)),
+    rejection_reason TEXT,
+    raw_data TEXT,
+    created_at TEXT,
+    updated_at INTEGER,
+    FOREIGN KEY (ledger_key) REFERENCES ledgers(ledger_key) ON DELETE CASCADE
+  );`,
+  'CREATE INDEX IF NOT EXISTS idx_transactions_user_id ON transactions(user_id);',
+  'CREATE INDEX IF NOT EXISTS idx_transactions_contact_id ON transactions(contact_id);',
+  'CREATE INDEX IF NOT EXISTS idx_transactions_ledger_key ON transactions(ledger_key);',
+  'CREATE INDEX IF NOT EXISTS idx_transactions_tx_id ON transactions(tx_id);',
+  'CREATE INDEX IF NOT EXISTS idx_transactions_parent_debt ON transactions(parent_debt_id);',
+  'CREATE INDEX IF NOT EXISTS idx_transactions_original_tx ON transactions(original_tx_id);',
+  'CREATE INDEX IF NOT EXISTS idx_transactions_sender_target ON transactions(sender_user_id, target_user_id);',
   `CREATE TABLE IF NOT EXISTS notifications (
     user_key TEXT PRIMARY KEY,
     items TEXT,
@@ -230,11 +268,12 @@ export const D1_SCHEMA_STATEMENTS = [
     type TEXT,
     title TEXT,
     message TEXT,
-    is_read INTEGER DEFAULT 0,
+    is_read INTEGER DEFAULT 0 CHECK(is_read IN (0, 1)),
     owner_user_id TEXT,
     raw_data TEXT,
     created_at INTEGER,
-    updated_at INTEGER
+    updated_at INTEGER,
+    UNIQUE(user_key, notif_id)
   );`,
   'CREATE INDEX IF NOT EXISTS idx_notif_items_user_created ON notification_items(user_key, created_at DESC);',
   'CREATE INDEX IF NOT EXISTS idx_notif_items_user_notif ON notification_items(user_key, notif_id);',
@@ -242,7 +281,8 @@ export const D1_SCHEMA_STATEMENTS = [
     id TEXT PRIMARY KEY,
     user_key TEXT NOT NULL,
     notif_id TEXT NOT NULL,
-    deleted_at INTEGER NOT NULL
+    deleted_at INTEGER NOT NULL,
+    UNIQUE(user_key, notif_id)
   );`,
   'CREATE INDEX IF NOT EXISTS idx_deleted_notifs_user_key ON deleted_notifications(user_key, deleted_at DESC);',
   `CREATE TABLE IF NOT EXISTS friend_requests (
@@ -251,7 +291,7 @@ export const D1_SCHEMA_STATEMENTS = [
     sender_username TEXT,
     target_username TEXT,
     target_user_id TEXT,
-    status TEXT,
+    status TEXT CHECK(status IN ('PENDING', 'ACCEPTED', 'REJECTED', 'EXPIRED')),
     expires_at TEXT,
     data TEXT,
     updated_at INTEGER
@@ -269,10 +309,11 @@ export const D1_SCHEMA_STATEMENTS = [
     email TEXT,
     label TEXT,
     mode TEXT,
-    is_verified INTEGER DEFAULT 0,
+    is_verified INTEGER DEFAULT 0 CHECK(is_verified IN (0, 1)),
     raw_data TEXT,
     created_at INTEGER,
-    updated_at INTEGER
+    updated_at INTEGER,
+    FOREIGN KEY (owner_ledger_key) REFERENCES ledgers(ledger_key) ON DELETE CASCADE
   );`,
   'CREATE INDEX IF NOT EXISTS idx_user_accounts_owner_key ON user_accounts(owner_ledger_key);',
   'CREATE INDEX IF NOT EXISTS idx_user_accounts_owner_user ON user_accounts(owner_user_id);',
@@ -286,6 +327,7 @@ export const D1_SCHEMA_STATEMENTS = [
     source_request_id TEXT,
     created_at INTEGER,
     updated_at INTEGER,
+    CHECK(user_a_id != user_b_id),
     UNIQUE(user_a_id, user_b_id)
   );`,
   'CREATE INDEX IF NOT EXISTS idx_friendships_user_a ON friendships(user_a_id);',
@@ -344,9 +386,10 @@ export const D1_SCHEMA_STATEMENTS = [
   `CREATE TABLE IF NOT EXISTS ledger_tombstones (
     id TEXT PRIMARY KEY,
     ledger_key TEXT NOT NULL,
-    tombstone_type TEXT NOT NULL,
+    tombstone_type TEXT NOT NULL CHECK(tombstone_type IN ('TX', 'CONTACT', 'UNFRIENDED_PEER')),
     target_id TEXT NOT NULL,
-    created_at INTEGER NOT NULL
+    created_at INTEGER NOT NULL,
+    FOREIGN KEY (ledger_key) REFERENCES ledgers(ledger_key) ON DELETE CASCADE
   );`,
   'CREATE INDEX IF NOT EXISTS idx_ledger_tombstones_ledger_type ON ledger_tombstones(ledger_key, tombstone_type);',
   `CREATE TABLE IF NOT EXISTS idempotency_keys (
@@ -366,7 +409,8 @@ export const D1_SCHEMA_STATEMENTS = [
     ip TEXT,
     user_agent TEXT,
     created_at INTEGER,
-    last_active_at INTEGER
+    last_active_at INTEGER,
+    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
   );`,
   'CREATE INDEX IF NOT EXISTS idx_user_sessions_user_id ON user_sessions(user_id);',
   'CREATE INDEX IF NOT EXISTS idx_user_sessions_token_hash ON user_sessions(token_hash);',
@@ -374,7 +418,8 @@ export const D1_SCHEMA_STATEMENTS = [
     id TEXT PRIMARY KEY,
     user_id TEXT NOT NULL,
     code_hash TEXT NOT NULL,
-    created_at INTEGER NOT NULL
+    created_at INTEGER NOT NULL,
+    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
   );`,
   'CREATE INDEX IF NOT EXISTS idx_user_backup_codes_user_id ON user_backup_codes(user_id);',
   `CREATE TABLE IF NOT EXISTS user_devices (
@@ -384,10 +429,11 @@ export const D1_SCHEMA_STATEMENTS = [
     device_id TEXT,
     ip TEXT,
     browser_family TEXT,
-    is_origin_device INTEGER NOT NULL DEFAULT 0,
+    is_origin_device INTEGER NOT NULL DEFAULT 0 CHECK(is_origin_device IN (0, 1)),
     first_seen_at INTEGER,
     last_seen_at INTEGER,
-    is_known INTEGER NOT NULL DEFAULT 1
+    is_known INTEGER NOT NULL DEFAULT 1 CHECK(is_known IN (0, 1)),
+    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
   );`,
   'CREATE INDEX IF NOT EXISTS idx_user_devices_user_id ON user_devices(user_id);',
   `CREATE TABLE IF NOT EXISTS user_security_events (
@@ -400,21 +446,24 @@ export const D1_SCHEMA_STATEMENTS = [
     ip TEXT,
     device_id TEXT,
     method TEXT,
-    is_new_device_or_ip INTEGER NOT NULL DEFAULT 0
+    is_new_device_or_ip INTEGER NOT NULL DEFAULT 0 CHECK(is_new_device_or_ip IN (0, 1)),
+    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
   );`,
   'CREATE INDEX IF NOT EXISTS idx_user_security_events_user_id ON user_security_events(user_id, timestamp DESC);',
   `CREATE TABLE IF NOT EXISTS user_password_history (
     id TEXT PRIMARY KEY,
     user_id TEXT NOT NULL,
     password_hash TEXT NOT NULL,
-    created_at INTEGER NOT NULL
+    created_at INTEGER NOT NULL,
+    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
   );`,
   'CREATE INDEX IF NOT EXISTS idx_user_password_history_user_id ON user_password_history(user_id, created_at ASC);',
   `CREATE TABLE IF NOT EXISTS user_previous_emails (
     id TEXT PRIMARY KEY,
     user_id TEXT NOT NULL,
     email TEXT NOT NULL,
-    created_at INTEGER NOT NULL
+    created_at INTEGER NOT NULL,
+    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
   );`,
   'CREATE INDEX IF NOT EXISTS idx_user_previous_emails_user_id ON user_previous_emails(user_id);',
   'CREATE INDEX IF NOT EXISTS idx_user_previous_emails_email ON user_previous_emails(email);',
@@ -475,7 +524,7 @@ export const D1_SCHEMA_STATEMENTS = [
     batch_key TEXT PRIMARY KEY,
     owner_key TEXT NOT NULL,
     total_chunks INTEGER NOT NULL DEFAULT 0,
-    status TEXT NOT NULL DEFAULT 'PENDING',
+    status TEXT NOT NULL DEFAULT 'PENDING' CHECK(status IN ('PENDING', 'PROCESSING', 'COMPLETED', 'FAILED', 'CANCELLED')),
     meta TEXT,
     expires_at INTEGER,
     created_at INTEGER NOT NULL,
@@ -487,8 +536,10 @@ export const D1_SCHEMA_STATEMENTS = [
     batch_key TEXT NOT NULL,
     chunk_index INTEGER NOT NULL,
     payload TEXT NOT NULL,
-    status TEXT NOT NULL DEFAULT 'READY',
-    created_at INTEGER NOT NULL
+    status TEXT NOT NULL DEFAULT 'READY' CHECK(status IN ('READY', 'PENDING', 'PROCESSING', 'COMPLETED', 'FAILED')),
+    created_at INTEGER NOT NULL,
+    UNIQUE(batch_key, chunk_index),
+    FOREIGN KEY (batch_key) REFERENCES batch_jobs(batch_key) ON DELETE CASCADE
   );`,
   'CREATE INDEX IF NOT EXISTS idx_batch_job_items_batch ON batch_job_items(batch_key, chunk_index);',
   `CREATE TABLE IF NOT EXISTS transaction_repayments (
@@ -508,9 +559,10 @@ export const D1_SCHEMA_STATEMENTS = [
     exchange_rate REAL,
     date TEXT NOT NULL,
     note TEXT,
-    is_waiver INTEGER NOT NULL DEFAULT 0,
+    is_waiver INTEGER NOT NULL DEFAULT 0 CHECK(is_waiver IN (0, 1)),
     raw_json TEXT,
-    created_at INTEGER NOT NULL
+    created_at INTEGER NOT NULL,
+    FOREIGN KEY (tx_row_id) REFERENCES transactions(id) ON DELETE CASCADE
   );`,
   'CREATE INDEX IF NOT EXISTS idx_tx_repayments_tx_row ON transaction_repayments(tx_row_id);',
   'CREATE INDEX IF NOT EXISTS idx_tx_repayments_ledger ON transaction_repayments(ledger_key);',
@@ -520,7 +572,7 @@ export const D1_SCHEMA_STATEMENTS = [
     ledger_key TEXT NOT NULL,
     tx_id TEXT NOT NULL,
     ext_id TEXT NOT NULL,
-    is_pending INTEGER NOT NULL DEFAULT 0,
+    is_pending INTEGER NOT NULL DEFAULT 0 CHECK(is_pending IN (0, 1)),
     actor_username TEXT,
     actor_role TEXT,
     previous_due_date TEXT,
@@ -528,10 +580,11 @@ export const D1_SCHEMA_STATEMENTS = [
     requested_at TEXT,
     extended_at TEXT,
     reason TEXT,
-    is_shortening INTEGER NOT NULL DEFAULT 0,
+    is_shortening INTEGER NOT NULL DEFAULT 0 CHECK(is_shortening IN (0, 1)),
     status TEXT,
     raw_json TEXT,
-    created_at INTEGER NOT NULL
+    created_at INTEGER NOT NULL,
+    FOREIGN KEY (tx_row_id) REFERENCES transactions(id) ON DELETE CASCADE
   );`,
   'CREATE INDEX IF NOT EXISTS idx_tx_extensions_tx_row ON transaction_extensions(tx_row_id);',
   'CREATE INDEX IF NOT EXISTS idx_tx_extensions_ledger ON transaction_extensions(ledger_key);',
@@ -541,7 +594,7 @@ export const D1_SCHEMA_STATEMENTS = [
     ledger_key TEXT NOT NULL,
     tx_id TEXT NOT NULL,
     mod_id TEXT NOT NULL,
-    is_pending INTEGER NOT NULL DEFAULT 0,
+    is_pending INTEGER NOT NULL DEFAULT 0 CHECK(is_pending IN (0, 1)),
     actor_username TEXT,
     actor_role TEXT,
     previous_amount REAL NOT NULL,
@@ -555,7 +608,8 @@ export const D1_SCHEMA_STATEMENTS = [
     modified_at TEXT,
     reason TEXT,
     raw_json TEXT,
-    created_at INTEGER NOT NULL
+    created_at INTEGER NOT NULL,
+    FOREIGN KEY (tx_row_id) REFERENCES transactions(id) ON DELETE CASCADE
   );`,
   'CREATE INDEX IF NOT EXISTS idx_tx_modifications_tx_row ON transaction_modifications(tx_row_id);',
   'CREATE INDEX IF NOT EXISTS idx_tx_modifications_ledger ON transaction_modifications(ledger_key);',
@@ -572,9 +626,10 @@ export const D1_SCHEMA_STATEMENTS = [
     status TEXT NOT NULL,
     requested_at TEXT NOT NULL,
     settlement_tx_id TEXT,
-    is_partial INTEGER NOT NULL DEFAULT 0,
+    is_partial INTEGER NOT NULL DEFAULT 0 CHECK(is_partial IN (0, 1)),
     raw_json TEXT,
-    updated_at INTEGER NOT NULL
+    updated_at INTEGER NOT NULL,
+    FOREIGN KEY (tx_row_id) REFERENCES transactions(id) ON DELETE CASCADE
   );`,
   'CREATE INDEX IF NOT EXISTS idx_tx_settlement_req_tx_row ON transaction_settlement_requests(tx_row_id);',
   'CREATE INDEX IF NOT EXISTS idx_tx_settlement_req_ledger ON transaction_settlement_requests(ledger_key);',
@@ -584,7 +639,8 @@ export const D1_SCHEMA_STATEMENTS = [
     ledger_key TEXT NOT NULL,
     tx_id TEXT NOT NULL,
     reason_order INTEGER NOT NULL DEFAULT 0,
-    reason_text TEXT NOT NULL
+    reason_text TEXT NOT NULL,
+    FOREIGN KEY (tx_row_id) REFERENCES transactions(id) ON DELETE CASCADE
   );`,
   'CREATE INDEX IF NOT EXISTS idx_tx_reasons_tx_row ON transaction_reasons(tx_row_id);',
   'CREATE INDEX IF NOT EXISTS idx_tx_reasons_ledger ON transaction_reasons(ledger_key);',
@@ -596,7 +652,8 @@ export const D1_SCHEMA_STATEMENTS = [
     debt_tx_id TEXT NOT NULL,
     link_kind TEXT NOT NULL DEFAULT 'SETTLED_DEBT',
     created_at INTEGER NOT NULL,
-    UNIQUE(settlement_tx_row_id, debt_tx_id)
+    UNIQUE(settlement_tx_row_id, debt_tx_id),
+    FOREIGN KEY (settlement_tx_row_id) REFERENCES transactions(id) ON DELETE CASCADE
   );`,
   'CREATE INDEX IF NOT EXISTS idx_settlement_debt_links_tx ON settlement_debt_links(settlement_tx_row_id);',
   'CREATE INDEX IF NOT EXISTS idx_settlement_debt_links_debt ON settlement_debt_links(debt_tx_id);',
@@ -607,10 +664,11 @@ export const D1_SCHEMA_STATEMENTS = [
     ledger_key TEXT NOT NULL,
     tx_id TEXT NOT NULL,
     currency_code TEXT NOT NULL,
-    rate_from_usd REAL NOT NULL,
+    rate_from_usd REAL NOT NULL CHECK(rate_from_usd > 0),
     rate_type TEXT,
     created_at INTEGER NOT NULL,
-    UNIQUE(tx_row_id, currency_code)
+    UNIQUE(tx_row_id, currency_code),
+    FOREIGN KEY (tx_row_id) REFERENCES transactions(id) ON DELETE CASCADE
   );`,
   'CREATE INDEX IF NOT EXISTS idx_tx_fx_snapshots_tx_row ON transaction_fx_snapshots(tx_row_id);',
   'CREATE INDEX IF NOT EXISTS idx_tx_fx_snapshots_ledger ON transaction_fx_snapshots(ledger_key);',
@@ -629,14 +687,54 @@ export async function ensureD1Table(): Promise<boolean> {
     try {
       const deferredIndexStatements = [
         'CREATE INDEX IF NOT EXISTS idx_contacts_ledger_key ON contacts(ledger_key);',
+        'CREATE INDEX IF NOT EXISTS idx_contacts_linked_user ON contacts(linked_user_id);',
         'CREATE INDEX IF NOT EXISTS idx_transactions_ledger_key ON transactions(ledger_key);',
         'CREATE INDEX IF NOT EXISTS idx_transactions_tx_id ON transactions(tx_id);',
+        'CREATE INDEX IF NOT EXISTS idx_transactions_parent_debt ON transactions(parent_debt_id);',
+        'CREATE INDEX IF NOT EXISTS idx_transactions_original_tx ON transactions(original_tx_id);',
+        'CREATE INDEX IF NOT EXISTS idx_transactions_sender_target ON transactions(sender_user_id, target_user_id);',
+        "CREATE UNIQUE INDEX IF NOT EXISTS idx_users_email_unique ON users(LOWER(email)) WHERE TRIM(email) != '';",
+        "CREATE UNIQUE INDEX IF NOT EXISTS idx_users_username_unique ON users(LOWER(username)) WHERE TRIM(username) != '';",
+      ];
+      const updatedAtNormalizationMigrations = [
+        "UPDATE ledgers SET updated_at = CAST(strftime('%s', updated_at) AS INTEGER) * 1000 WHERE typeof(updated_at) = 'text' AND updated_at GLOB '????-??-??*' AND strftime('%s', updated_at) IS NOT NULL;",
+        "UPDATE ledgers SET updated_at = CAST(updated_at AS INTEGER) WHERE typeof(updated_at) = 'text' AND updated_at GLOB '[0-9]*' AND updated_at NOT GLOB '*[^0-9]*';",
       ];
       const alterColumnMigrations = [
         'ALTER TABLE users ADD COLUMN avatar_image TEXT;',
+        'ALTER TABLE users ADD COLUMN wallet_cash_updated_at INTEGER;',
+        'ALTER TABLE users ADD COLUMN wallet_cash_version INTEGER DEFAULT 0;',
+        'ALTER TABLE users ADD COLUMN password_changed_at INTEGER;',
+        'ALTER TABLE users ADD COLUMN two_factor_enabled INTEGER DEFAULT 0 CHECK(two_factor_enabled IN (0, 1));',
+        'ALTER TABLE users ADD COLUMN pin_code TEXT;',
+        'ALTER TABLE users ADD COLUMN biometrics_enabled INTEGER DEFAULT 0 CHECK(biometrics_enabled IN (0, 1));',
+        'ALTER TABLE users ADD COLUMN sensitive_action_lock_until INTEGER;',
         'ALTER TABLE contacts ADD COLUMN ledger_key TEXT;',
+        'ALTER TABLE contacts ADD COLUMN is_friend INTEGER DEFAULT 0 CHECK(is_friend IN (0, 1));',
+        'ALTER TABLE contacts ADD COLUMN is_online INTEGER DEFAULT 0 CHECK(is_online IN (0, 1));',
+        'ALTER TABLE contacts ADD COLUMN is_online_local INTEGER DEFAULT 0 CHECK(is_online_local IN (0, 1));',
+        'ALTER TABLE contacts ADD COLUMN is_online_verified INTEGER DEFAULT 0 CHECK(is_online_verified IN (0, 1));',
+        'ALTER TABLE contacts ADD COLUMN total_given_usd REAL DEFAULT 0;',
+        'ALTER TABLE contacts ADD COLUMN total_paid_usd REAL DEFAULT 0;',
+        'ALTER TABLE contacts ADD COLUMN unfriended_at TEXT;',
+        'ALTER TABLE contacts ADD COLUMN archived_at TEXT;',
+        'ALTER TABLE contacts ADD COLUMN linked_user_id TEXT;',
+        'ALTER TABLE contacts ADD COLUMN linked_username TEXT;',
         'ALTER TABLE transactions ADD COLUMN ledger_key TEXT;',
         'ALTER TABLE transactions ADD COLUMN tx_id TEXT;',
+        'ALTER TABLE transactions ADD COLUMN parent_debt_id TEXT;',
+        'ALTER TABLE transactions ADD COLUMN original_tx_id TEXT;',
+        'ALTER TABLE transactions ADD COLUMN debt_transaction_id TEXT;',
+        'ALTER TABLE transactions ADD COLUMN settled_at TEXT;',
+        'ALTER TABLE transactions ADD COLUMN is_archived INTEGER DEFAULT 0 CHECK(is_archived IN (0, 1));',
+        'ALTER TABLE transactions ADD COLUMN archived_at TEXT;',
+        'ALTER TABLE transactions ADD COLUMN is_direct_debt INTEGER DEFAULT 0 CHECK(is_direct_debt IN (0, 1));',
+        'ALTER TABLE transactions ADD COLUMN is_request_cashflow INTEGER DEFAULT 0 CHECK(is_request_cashflow IN (0, 1));',
+        'ALTER TABLE transactions ADD COLUMN sender_user_id TEXT;',
+        'ALTER TABLE transactions ADD COLUMN target_user_id TEXT;',
+        'ALTER TABLE transactions ADD COLUMN tx_version INTEGER DEFAULT 0;',
+        'ALTER TABLE transactions ADD COLUMN is_immutable INTEGER DEFAULT 0 CHECK(is_immutable IN (0, 1));',
+        'ALTER TABLE transactions ADD COLUMN rejection_reason TEXT;',
         'ALTER TABLE pending_registrations ADD COLUMN pending_user_id TEXT;',
         'ALTER TABLE pending_registrations ADD COLUMN username TEXT;',
         'ALTER TABLE pending_registrations ADD COLUMN display_name TEXT;',
@@ -655,11 +753,17 @@ export async function ensureD1Table(): Promise<boolean> {
       // (succeeds immediately on fresh DBs and already-migrated DBs)
       const batchRes = await queryCloudflareD1(D1_SCHEMA_STATEMENTS.join('\n'));
       if (batchRes === null) {
-        // Legacy DB fallback: create base tables & existing indexes first, then ALTER columns, then new indexes
+        // Legacy DB fallback: create base tables & existing indexes first, then ALTER columns, then new indexes/unique constraints, then normalize updated_at
         const isDeferredIndex = (sql: string) =>
           sql.includes('idx_contacts_ledger_key') ||
+          sql.includes('idx_contacts_linked_user') ||
           sql.includes('idx_transactions_ledger_key') ||
-          sql.includes('idx_transactions_tx_id');
+          sql.includes('idx_transactions_tx_id') ||
+          sql.includes('idx_transactions_parent_debt') ||
+          sql.includes('idx_transactions_original_tx') ||
+          sql.includes('idx_transactions_sender_target') ||
+          sql.includes('idx_users_email_unique') ||
+          sql.includes('idx_users_username_unique');
         for (const sql of D1_SCHEMA_STATEMENTS) {
           if (isDeferredIndex(sql)) continue;
           const ok = await queryCloudflareD1(sql);
@@ -675,13 +779,21 @@ export async function ensureD1Table(): Promise<boolean> {
         for (const idxSql of deferredIndexStatements) {
           const ok = await queryCloudflareD1(idxSql);
           if (ok === null) {
-            return false;
+            // Unique index creation may fail on pre-existing duplicate legacy rows; keep boot non-fatal only for unique email/username
+            if (!idxSql.includes('idx_users_email_unique') && !idxSql.includes('idx_users_username_unique')) {
+              return false;
+            }
           }
         }
       } else {
         // Ensure legacy users.avatar_image column exists even when new ledger indexes already pass
         try {
           await queryCloudflareD1('ALTER TABLE users ADD COLUMN avatar_image TEXT;');
+        } catch {}
+      }
+      for (const normSql of updatedAtNormalizationMigrations) {
+        try {
+          await queryCloudflareD1(normSql);
         } catch {}
       }
       d1InitializedForDbId = targetDbId;
@@ -1082,29 +1194,37 @@ export async function clearCloudflareDatabase(): Promise<boolean> {
     d1InitPromiseDbId = '';
     if (cfg.d1DatabaseId) {
       await ensureD1Table();
-      await queryCloudflareD1('DELETE FROM users;');
+      // Delete child tables before parent tables to satisfy FOREIGN KEY constraints cleanly
+      await queryCloudflareD1('DELETE FROM transaction_repayments;');
+      await queryCloudflareD1('DELETE FROM transaction_extensions;');
+      await queryCloudflareD1('DELETE FROM transaction_modifications;');
+      await queryCloudflareD1('DELETE FROM transaction_settlement_requests;');
+      await queryCloudflareD1('DELETE FROM transaction_reasons;');
+      await queryCloudflareD1('DELETE FROM settlement_debt_links;');
+      await queryCloudflareD1('DELETE FROM transaction_fx_snapshots;');
       await queryCloudflareD1('DELETE FROM contacts;');
       await queryCloudflareD1('DELETE FROM transactions;');
-      await queryCloudflareD1('DELETE FROM ledgers;');
-      await queryCloudflareD1('DELETE FROM notification_items;');
-      await queryCloudflareD1('DELETE FROM deleted_notifications;');
-      await queryCloudflareD1('DELETE FROM notifications;');
-      await queryCloudflareD1('DELETE FROM friend_requests;');
-      await queryCloudflareD1('DELETE FROM user_accounts;');
-      await queryCloudflareD1('DELETE FROM friendships;');
-      await queryCloudflareD1('DELETE FROM user_quotas;');
-      await queryCloudflareD1('DELETE FROM pending_registrations;');
-      await queryCloudflareD1('DELETE FROM otps;');
-      await queryCloudflareD1('DELETE FROM distributed_locks;');
-      await queryCloudflareD1('DELETE FROM retired_emails;');
       await queryCloudflareD1('DELETE FROM ledger_tombstones;');
-      await queryCloudflareD1('DELETE FROM idempotency_keys;');
+      await queryCloudflareD1('DELETE FROM user_accounts;');
+      await queryCloudflareD1('DELETE FROM ledgers;');
       await queryCloudflareD1('DELETE FROM user_sessions;');
       await queryCloudflareD1('DELETE FROM user_backup_codes;');
       await queryCloudflareD1('DELETE FROM user_devices;');
       await queryCloudflareD1('DELETE FROM user_security_events;');
       await queryCloudflareD1('DELETE FROM user_password_history;');
       await queryCloudflareD1('DELETE FROM user_previous_emails;');
+      await queryCloudflareD1('DELETE FROM users;');
+      await queryCloudflareD1('DELETE FROM notification_items;');
+      await queryCloudflareD1('DELETE FROM deleted_notifications;');
+      await queryCloudflareD1('DELETE FROM notifications;');
+      await queryCloudflareD1('DELETE FROM friend_requests;');
+      await queryCloudflareD1('DELETE FROM friendships;');
+      await queryCloudflareD1('DELETE FROM user_quotas;');
+      await queryCloudflareD1('DELETE FROM pending_registrations;');
+      await queryCloudflareD1('DELETE FROM otps;');
+      await queryCloudflareD1('DELETE FROM distributed_locks;');
+      await queryCloudflareD1('DELETE FROM retired_emails;');
+      await queryCloudflareD1('DELETE FROM idempotency_keys;');
       await queryCloudflareD1('DELETE FROM revoked_users;');
       await queryCloudflareD1('DELETE FROM pending_security_actions;');
       await queryCloudflareD1('DELETE FROM one_time_tokens;');
@@ -1113,13 +1233,6 @@ export async function clearCloudflareDatabase(): Promise<boolean> {
       await queryCloudflareD1('DELETE FROM handshakes;');
       await queryCloudflareD1('DELETE FROM batch_job_items;');
       await queryCloudflareD1('DELETE FROM batch_jobs;');
-      await queryCloudflareD1('DELETE FROM transaction_repayments;');
-      await queryCloudflareD1('DELETE FROM transaction_extensions;');
-      await queryCloudflareD1('DELETE FROM transaction_modifications;');
-      await queryCloudflareD1('DELETE FROM transaction_settlement_requests;');
-      await queryCloudflareD1('DELETE FROM transaction_reasons;');
-      await queryCloudflareD1('DELETE FROM settlement_debt_links;');
-      await queryCloudflareD1('DELETE FROM transaction_fx_snapshots;');
       await queryCloudflareD1('DELETE FROM fairshare_kv;');
     }
     if (cfg.kvNamespaceId) {
@@ -1154,7 +1267,7 @@ export async function clearCloudflareDatabase(): Promise<boolean> {
 
 export const D1_LEDGER_STORAGE_VERSION = 2;
 
-const D1_CONTACT_COLUMNS = [
+export const D1_CONTACT_COLUMNS = [
   'id',
   'user_id',
   'ledger_key',
@@ -1165,12 +1278,22 @@ const D1_CONTACT_COLUMNS = [
   'is_archived',
   'avatar_color',
   'custom_category',
+  'is_friend',
+  'is_online',
+  'is_online_local',
+  'is_online_verified',
+  'total_given_usd',
+  'total_paid_usd',
+  'unfriended_at',
+  'archived_at',
+  'linked_user_id',
+  'linked_username',
   'raw_data',
   'created_at',
   'updated_at',
 ] as const;
 
-const D1_TX_COLUMNS = [
+export const D1_TX_COLUMNS = [
   'id',
   'user_id',
   'ledger_key',
@@ -1194,33 +1317,70 @@ const D1_TX_COLUMNS = [
   'repayment_history',
   'extension_history',
   'pending_extension',
+  'parent_debt_id',
+  'original_tx_id',
+  'debt_transaction_id',
+  'settled_at',
+  'is_archived',
+  'archived_at',
+  'is_direct_debt',
+  'is_request_cashflow',
+  'sender_user_id',
+  'target_user_id',
+  'tx_version',
+  'is_immutable',
+  'rejection_reason',
   'raw_data',
   'created_at',
   'updated_at',
 ] as const;
 
 // Stay safely under Cloudflare D1's 100 bound-parameter limit per SQL query
-const D1_CONTACT_BATCH_ROWS = Math.max(1, Math.floor(90 / D1_CONTACT_COLUMNS.length)); // 6
-const D1_TX_BATCH_ROWS = Math.max(1, Math.floor(90 / D1_TX_COLUMNS.length)); // 3
+const D1_CONTACT_BATCH_ROWS = Math.max(1, Math.floor(90 / D1_CONTACT_COLUMNS.length)); // 3 (69 params <= 90)
+const D1_TX_BATCH_ROWS = Math.max(1, Math.floor(90 / D1_TX_COLUMNS.length)); // 2 (78 params <= 90)
 const D1_IN_CHUNK_SIZE = 45;
 
 export function makeD1ScopedRowId(ledgerKey: string, entityId: string): string {
   return `${ledgerKey}::${entityId}`;
 }
 
-function toUnixMs(value: unknown, fallback: number): number {
-  if (typeof value === 'number' && Number.isFinite(value)) return value;
-  if (typeof value === 'string' && value.trim()) {
-    const parsed = new Date(value).getTime();
-    if (Number.isFinite(parsed)) return parsed;
+export function normalizeD1UpdatedAtMs(value: unknown, fallback: number = Date.now()): number {
+  const safeFallback = typeof fallback === 'number' && Number.isFinite(fallback) ? Math.floor(fallback) : Date.now();
+  if (typeof value === 'number' && Number.isFinite(value)) return Math.floor(value);
+  if (typeof value === 'string') {
+    const trimmed = value.trim();
+    if (!trimmed) return safeFallback;
+    if (/^\d+(?:\.\d+)?$/.test(trimmed)) {
+      const num = Number(trimmed);
+      if (Number.isFinite(num)) return Math.floor(num);
+    }
+    const parsed = Date.parse(trimmed);
+    if (Number.isFinite(parsed)) return Math.floor(parsed);
   }
-  return fallback;
+  return safeFallback;
 }
+
+function toUnixMs(value: unknown, fallback: number): number {
+  return normalizeD1UpdatedAtMs(value, fallback);
+}
+
+const D1_CANONICAL_FLOW_TYPES = new Set([
+  'THEY_GAVE_YOU',
+  'YOU_PAID_THEM',
+  'YOU_GAVE_THEM',
+  'THEY_PAID_YOU',
+  'INCOME',
+  'EXPENSE',
+  'LENT',
+  'BORROWED',
+]);
 
 export function buildD1ContactRowParams(ledgerKey: string, userId: string, c: any): any[] {
   const now = Date.now();
   const rawId = String(c?.id || '').trim();
   const rowId = makeD1ScopedRowId(ledgerKey, rawId);
+  const linkedUserId = c?.linkedUserId ?? c?.linked_user_id ?? c?.userId ?? c?.onlineUserId ?? null;
+  const linkedUsername = c?.linkedUsername ?? c?.linked_username ?? c?.username ?? null;
   return [
     rowId,
     String(userId || c?.ownerUserId || ledgerKey.split('_')[0] || ''),
@@ -1232,6 +1392,16 @@ export function buildD1ContactRowParams(ledgerKey: string, userId: string, c: an
     c?.isArchived ? 1 : 0,
     c?.avatarColor ? String(c.avatarColor) : null,
     c?.customCategory ? String(c.customCategory) : null,
+    c?.isFriend ? 1 : 0,
+    c?.isOnline ?? c?.is_online ? 1 : 0,
+    c?.isOnlineLocal ?? c?.is_online_local ? 1 : 0,
+    c?.isOnlineVerified ?? c?.is_online_verified ? 1 : 0,
+    Number(c?.totalGivenUSD ?? c?.total_given_usd ?? 0) || 0,
+    Number(c?.totalPaidUSD ?? c?.total_paid_usd ?? 0) || 0,
+    c?.unfriendedAt ? String(c.unfriendedAt) : null,
+    c?.archivedAt ? String(c.archivedAt) : null,
+    linkedUserId ? String(linkedUserId) : null,
+    linkedUsername ? String(linkedUsername) : null,
     JSON.stringify(c),
     String(c?.createdAt || new Date(now).toISOString()),
     toUnixMs(c?.updatedAt ?? c?.createdAt, now),
@@ -1242,6 +1412,17 @@ export function buildD1TransactionRowParams(ledgerKey: string, userId: string, t
   const now = Date.now();
   const rawId = String(tx?.id || '').trim();
   const rowId = makeD1ScopedRowId(ledgerKey, rawId);
+  // Only map tx.type into flow_type when tx.type is actually a canonical FlowType (never SETTLEMENT/GIVE/TAKE/PAID)
+  const rawTypeUpper = typeof tx?.type === 'string' ? tx.type.trim().toUpperCase() : '';
+  const canonicalFlow = tx?.flowType ?? (D1_CANONICAL_FLOW_TYPES.has(rawTypeUpper) ? rawTypeUpper : null);
+  const canonicalCurrency = tx?.originalCurrency ?? tx?.currency ?? 'USD';
+  const canonicalNote = tx?.note ?? tx?.notes ?? null;
+  const canonicalRepayments = Array.isArray(tx?.repaymentHistory) && tx.repaymentHistory.length > 0
+    ? tx.repaymentHistory
+    : (Array.isArray(tx?.repayments) ? tx.repayments : null);
+  // IMPORTANT: originalTxId and debtTransactionId have DISTINCT meanings on SETTLEMENT transactions — never cross-populate!
+  const originalTxId = tx?.originalTxId ? String(tx.originalTxId) : null;
+  const debtTransactionId = tx?.debtTransactionId ? String(tx.debtTransactionId) : null;
   return [
     rowId,
     String(userId || tx?.ownerUserId || ledgerKey.split('_')[0] || ''),
@@ -1250,26 +1431,256 @@ export function buildD1TransactionRowParams(ledgerKey: string, userId: string, t
     String(tx?.contactId || ''),
     String(tx?.contactName || ''),
     Number(tx?.signedAmount ?? 0) || 0,
-    String(tx?.currency || tx?.originalCurrency || 'USD'),
-    tx?.flowType ? String(tx.flowType) : null,
+    String(tx?.currency || canonicalCurrency || 'USD'),
+    canonicalFlow ? String(canonicalFlow) : null,
     String(tx?.status || 'PENDING'),
     String(tx?.date || tx?.createdAt || new Date(now).toISOString()),
     tx?.dueDate ? String(tx.dueDate) : null,
-    tx?.note ? String(tx.note) : null,
+    canonicalNote !== null && canonicalNote !== undefined ? String(canonicalNote) : null,
     tx?.isDirectCashflow ? 1 : 0,
     tx?.originalAmount !== undefined && tx?.originalAmount !== null ? (Number(tx.originalAmount) || 0) : null,
-    tx?.originalCurrency ? String(tx.originalCurrency) : null,
+    tx?.originalCurrency ? String(tx.originalCurrency) : (tx?.currency ? String(tx.currency) : null),
     tx?.remainingAmount !== undefined && tx?.remainingAmount !== null ? (Number(tx.remainingAmount) || 0) : null,
     tx?.settled ? 1 : 0,
     tx?.category ? String(tx.category) : null,
     tx?.settlementRateType ? String(tx.settlementRateType) : null,
-    Array.isArray(tx?.repaymentHistory) ? JSON.stringify(tx.repaymentHistory) : null,
+    canonicalRepayments ? JSON.stringify(canonicalRepayments) : null,
     Array.isArray(tx?.extensionHistory) ? JSON.stringify(tx.extensionHistory) : null,
     tx?.pendingExtension ? JSON.stringify(tx.pendingExtension) : null,
+    tx?.parentDebtId ? String(tx.parentDebtId) : null,
+    originalTxId,
+    debtTransactionId,
+    tx?.settledAt ? String(tx.settledAt) : null,
+    tx?.isArchived ? 1 : 0,
+    tx?.archivedAt ? String(tx.archivedAt) : null,
+    tx?.isDirectDebt ? 1 : 0,
+    tx?.isRequestCashflow ? 1 : 0,
+    tx?.senderUserId ? String(tx.senderUserId) : null,
+    tx?.targetUserId ? String(tx.targetUserId) : null,
+    Number.isFinite(Number(tx?.txVersion)) ? Math.max(0, Math.floor(Number(tx.txVersion))) : 0,
+    tx?.isImmutable ? 1 : 0,
+    tx?.rejectionReason !== undefined && tx?.rejectionReason !== null ? String(tx.rejectionReason) : null,
     JSON.stringify(tx),
     String(tx?.createdAt || tx?.date || new Date(now).toISOString()),
     toUnixMs(tx?.updatedAt ?? tx?.date ?? tx?.createdAt, now),
   ];
+}
+
+/**
+ * Strips promoted SQL columns and duplicate synonym keys from a contact/tx JSON payload
+ * so compact/raw_data-free storage stays aligned with explicit SQL columns.
+ */
+export function buildD1CompactContactPayload(c: any): Record<string, any> {
+  const {
+    name: _n,
+    email: _e,
+    phone: _p,
+    netBalanceUSD: _nb,
+    netBalance: _nb2,
+    isArchived: _ia,
+    avatarColor: _ac,
+    customCategory: _cc,
+    isFriend: _if,
+    isOnline: _io,
+    isOnlineLocal: _iol,
+    isOnlineVerified: _iov,
+    totalGivenUSD: _tg,
+    totalPaidUSD: _tp,
+    unfriendedAt: _ua,
+    archivedAt: _aa,
+    linkedUserId: _lui,
+    linkedUsername: _lun,
+    ...rest
+  } = c || {};
+  return rest;
+}
+
+export function buildD1CompactTxPayload(tx: any): Record<string, any> {
+  const {
+    contactId: _cid,
+    contactName: _cn,
+    signedAmount: _sa,
+    currency: _cur,
+    flowType: _ft,
+    status: _st,
+    date: _dt,
+    dueDate: _dd,
+    note: _nt,
+    notes: _nts,
+    isDirectCashflow: _idc,
+    originalAmount: _oa,
+    originalCurrency: _oc,
+    remainingAmount: _ra,
+    settled: _se,
+    category: _cat,
+    settlementRateType: _srt,
+    repayments: _rep,
+    repaymentHistory: _rh,
+    extensionHistory: _eh,
+    pendingExtension: _pe,
+    parentDebtId: _pdi,
+    originalTxId: _oti,
+    debtTransactionId: _dti,
+    settledAt: _sat,
+    isArchived: _iar,
+    archivedAt: _aar,
+    isDirectDebt: _idd,
+    isRequestCashflow: _irc,
+    senderUserId: _sui,
+    targetUserId: _tui,
+    txVersion: _tv,
+    isImmutable: _ii,
+    rejectionReason: _rr,
+    ...rest
+  } = tx || {};
+  // Strip `type` only when it duplicates a canonical FlowType; preserve distinct values like 'SETTLEMENT', 'GIVE', 'TAKE', 'PAID'
+  if (typeof rest.type === 'string' && D1_CANONICAL_FLOW_TYPES.has(rest.type.trim().toUpperCase())) {
+    delete rest.type;
+  }
+  return rest;
+}
+
+export function applyD1ContactSqlColumns(row: Record<string, any>): Record<string, any> | null {
+  let base: Record<string, any> = {};
+  if (typeof row?.raw_data === 'string' && row.raw_data.trim()) {
+    try {
+      const parsed = JSON.parse(row.raw_data);
+      if (parsed && typeof parsed === 'object') base = parsed;
+    } catch {}
+  }
+  const hasCol = (k: string) => row !== null && row !== undefined && Object.prototype.hasOwnProperty.call(row, k) && row[k] !== undefined;
+  const scopedId = typeof row?.id === 'string' ? row.id : '';
+  const entityIdFromRow = scopedId.includes('::') ? scopedId.slice(scopedId.indexOf('::') + 2) : scopedId;
+  const out: Record<string, any> = { ...base };
+  if (!out.id && entityIdFromRow) out.id = entityIdFromRow;
+  if (hasCol('name') && row.name !== null) out.name = String(row.name);
+  if (!out.name && out.username) out.name = String(out.username);
+  if (hasCol('email') && row.email !== null) out.email = String(row.email);
+  if (hasCol('phone') && row.phone !== null) out.phone = String(row.phone);
+  if (hasCol('net_balance') && row.net_balance !== null) out.netBalanceUSD = Number(row.net_balance) || 0;
+  if (hasCol('is_archived') && row.is_archived !== null) out.isArchived = Number(row.is_archived) === 1;
+  if (hasCol('avatar_color') && row.avatar_color !== null) out.avatarColor = String(row.avatar_color);
+  if (hasCol('custom_category') && row.custom_category !== null) out.customCategory = String(row.custom_category);
+  if (hasCol('is_friend') && row.is_friend !== null) out.isFriend = Number(row.is_friend) === 1;
+  if (hasCol('is_online') && row.is_online !== null) out.isOnline = Number(row.is_online) === 1;
+  if (hasCol('is_online_local') && row.is_online_local !== null) out.isOnlineLocal = Number(row.is_online_local) === 1;
+  if (hasCol('is_online_verified') && row.is_online_verified !== null) out.isOnlineVerified = Number(row.is_online_verified) === 1;
+  if (hasCol('total_given_usd') && row.total_given_usd !== null) out.totalGivenUSD = Number(row.total_given_usd) || 0;
+  if (hasCol('total_paid_usd') && row.total_paid_usd !== null) out.totalPaidUSD = Number(row.total_paid_usd) || 0;
+  if (hasCol('unfriended_at') && row.unfriended_at !== null) out.unfriendedAt = String(row.unfriended_at);
+  if (hasCol('archived_at') && row.archived_at !== null) out.archivedAt = String(row.archived_at);
+  if (hasCol('linked_user_id') && row.linked_user_id !== null) {
+    const linkedUid = String(row.linked_user_id);
+    out.linkedUserId = linkedUid;
+    if (!out.userId) out.userId = linkedUid;
+  }
+  if (hasCol('linked_username') && row.linked_username !== null) {
+    const linkedUname = String(row.linked_username);
+    out.linkedUsername = linkedUname;
+    if (!out.username) out.username = linkedUname;
+  }
+  if (hasCol('created_at') && row.created_at !== null && !out.createdAt) out.createdAt = String(row.created_at);
+  if (hasCol('updated_at') && row.updated_at !== null && !out.updatedAt) {
+    out.updatedAt = new Date(normalizeD1UpdatedAtMs(row.updated_at)).toISOString();
+  }
+  return out.id ? out : null;
+}
+
+export function applyD1TransactionSqlColumns(row: Record<string, any>): Record<string, any> | null {
+  let base: Record<string, any> = {};
+  if (typeof row?.raw_data === 'string' && row.raw_data.trim()) {
+    try {
+      const parsed = JSON.parse(row.raw_data);
+      if (parsed && typeof parsed === 'object') base = parsed;
+    } catch {}
+  }
+  const hasCol = (k: string) => row !== null && row !== undefined && Object.prototype.hasOwnProperty.call(row, k) && row[k] !== undefined;
+  const scopedId = typeof row?.id === 'string' ? row.id : '';
+  const entityIdFromRow = row?.tx_id ? String(row.tx_id) : (scopedId.includes('::') ? scopedId.slice(scopedId.indexOf('::') + 2) : scopedId);
+  const out: Record<string, any> = { ...base };
+  if (!out.id && entityIdFromRow) out.id = entityIdFromRow;
+  if (hasCol('contact_id') && row.contact_id !== null) out.contactId = String(row.contact_id);
+  if (hasCol('contact_name') && row.contact_name !== null) out.contactName = String(row.contact_name);
+  if (hasCol('signed_amount') && row.signed_amount !== null) out.signedAmount = Number(row.signed_amount) || 0;
+  if (hasCol('currency') && row.currency !== null) out.currency = String(row.currency);
+  if (hasCol('original_currency') && row.original_currency !== null) out.originalCurrency = String(row.original_currency);
+  if (!out.originalCurrency && out.currency) out.originalCurrency = out.currency;
+  if (!out.currency && out.originalCurrency) out.currency = out.originalCurrency;
+  if (hasCol('flow_type') && row.flow_type !== null) out.flowType = String(row.flow_type);
+  if (!out.flowType && typeof out.type === 'string' && D1_CANONICAL_FLOW_TYPES.has(out.type.trim().toUpperCase())) {
+    out.flowType = out.type.trim().toUpperCase();
+  }
+  if (hasCol('status') && row.status !== null) out.status = String(row.status);
+  if (hasCol('date') && row.date !== null) out.date = String(row.date);
+  if (hasCol('due_date') && row.due_date !== null) out.dueDate = String(row.due_date);
+  if (hasCol('note') && row.note !== null) out.note = String(row.note);
+  if (out.note === undefined && out.notes !== undefined) out.note = out.notes;
+  if (hasCol('is_direct_cashflow') && row.is_direct_cashflow !== null) out.isDirectCashflow = Number(row.is_direct_cashflow) === 1;
+  if (hasCol('original_amount') && row.original_amount !== null) out.originalAmount = Number(row.original_amount) || 0;
+  if (hasCol('remaining_amount') && row.remaining_amount !== null) out.remainingAmount = Number(row.remaining_amount) || 0;
+  if (hasCol('settled') && row.settled !== null) out.settled = Number(row.settled) === 1;
+  if (hasCol('category') && row.category !== null) out.category = String(row.category);
+  if (hasCol('settlement_rate_type') && row.settlement_rate_type !== null) out.settlementRateType = String(row.settlement_rate_type);
+  if (hasCol('parent_debt_id') && row.parent_debt_id !== null) out.parentDebtId = String(row.parent_debt_id);
+  // Keep originalTxId and debtTransactionId strictly separate (settlement mirrors rely on them differing!)
+  if (hasCol('original_tx_id') && row.original_tx_id !== null) out.originalTxId = String(row.original_tx_id);
+  if (hasCol('debt_transaction_id') && row.debt_transaction_id !== null) out.debtTransactionId = String(row.debt_transaction_id);
+  if (hasCol('settled_at') && row.settled_at !== null) out.settledAt = String(row.settled_at);
+  if (hasCol('is_archived') && row.is_archived !== null) out.isArchived = Number(row.is_archived) === 1;
+  if (hasCol('archived_at') && row.archived_at !== null) out.archivedAt = String(row.archived_at);
+  if (hasCol('is_direct_debt') && row.is_direct_debt !== null) out.isDirectDebt = Number(row.is_direct_debt) === 1;
+  if (hasCol('is_request_cashflow') && row.is_request_cashflow !== null) out.isRequestCashflow = Number(row.is_request_cashflow) === 1;
+  if (hasCol('sender_user_id') && row.sender_user_id !== null) out.senderUserId = String(row.sender_user_id);
+  if (hasCol('target_user_id') && row.target_user_id !== null) out.targetUserId = String(row.target_user_id);
+  if (hasCol('tx_version') && row.tx_version !== null) out.txVersion = Number(row.tx_version) || 0;
+  if (hasCol('is_immutable') && row.is_immutable !== null) out.isImmutable = Number(row.is_immutable) === 1;
+  if (hasCol('rejection_reason') && row.rejection_reason !== null) out.rejectionReason = String(row.rejection_reason);
+  if ((!Array.isArray(out.repaymentHistory) || out.repaymentHistory.length === 0) && Array.isArray(out.repayments) && out.repayments.length > 0) {
+    out.repaymentHistory = out.repayments;
+  }
+  if (!out.repaymentHistory && typeof row?.repayment_history === 'string' && row.repayment_history.trim()) {
+    try { out.repaymentHistory = JSON.parse(row.repayment_history); } catch {}
+  }
+  if (!out.extensionHistory && typeof row?.extension_history === 'string' && row.extension_history.trim()) {
+    try { out.extensionHistory = JSON.parse(row.extension_history); } catch {}
+  }
+  if (!out.pendingExtension && typeof row?.pending_extension === 'string' && row.pending_extension.trim()) {
+    try { out.pendingExtension = JSON.parse(row.pending_extension); } catch {}
+  }
+  if (hasCol('created_at') && row.created_at !== null && !out.createdAt) out.createdAt = String(row.created_at);
+  return out.id ? out : null;
+}
+
+export function applyD1UserSqlColumns<T extends Record<string, any>>(user: T, row: Record<string, any> | null | undefined): T {
+  if (!user || !row) return user;
+  const hasCol = (k: string) => Object.prototype.hasOwnProperty.call(row, k) && row[k] !== undefined;
+  const out: any = { ...user };
+  if (hasCol('wallet_cash') && row.wallet_cash !== null) out.walletCash = Number(row.wallet_cash) || 0;
+  if (hasCol('wallet_currency') && row.wallet_currency !== null) out.walletCurrency = String(row.wallet_currency);
+  if (hasCol('currency') && row.currency !== null) out.preferredCurrency = String(row.currency);
+  if (hasCol('email_verified') && row.email_verified !== null) out.emailVerified = Number(row.email_verified) === 1;
+  if (hasCol('wallet_cash_updated_at') && row.wallet_cash_updated_at !== null) {
+    out.walletCashUpdatedAt = normalizeD1UpdatedAtMs(row.wallet_cash_updated_at);
+  }
+  if (hasCol('wallet_cash_version') && row.wallet_cash_version !== null) {
+    out.walletCashVersion = Math.floor(Number(row.wallet_cash_version) || 0);
+  }
+  if (hasCol('password_changed_at') && row.password_changed_at !== null) {
+    out.passwordChangedAt = normalizeD1UpdatedAtMs(row.password_changed_at);
+  }
+  if (hasCol('two_factor_enabled') && row.two_factor_enabled !== null) {
+    out.twoFactorEnabled = Number(row.two_factor_enabled) === 1;
+  }
+  if (hasCol('pin_code') && row.pin_code !== null) {
+    out.pinCode = String(row.pin_code);
+  }
+  if (hasCol('biometrics_enabled') && row.biometrics_enabled !== null) {
+    out.biometricsEnabled = Number(row.biometrics_enabled) === 1;
+  }
+  if (hasCol('sensitive_action_lock_until') && row.sensitive_action_lock_until !== null) {
+    out.sensitiveActionLockUntil = normalizeD1UpdatedAtMs(row.sensitive_action_lock_until);
+  }
+  return out as T;
 }
 
 /**
@@ -1407,20 +1818,14 @@ export function reconstructLedgerFromD1(
 
   const contacts: any[] = [];
   for (const row of contactRows || []) {
-    if (typeof row?.raw_data === 'string' && row.raw_data.trim()) {
-      try {
-        contacts.push(JSON.parse(row.raw_data));
-      } catch {}
-    }
+    const hydratedContact = applyD1ContactSqlColumns(row);
+    if (hydratedContact) contacts.push(hydratedContact);
   }
 
   const transactions: any[] = [];
   for (const row of txRows || []) {
-    if (typeof row?.raw_data === 'string' && row.raw_data.trim()) {
-      try {
-        transactions.push(JSON.parse(row.raw_data));
-      } catch {}
-    }
+    const hydratedTx = applyD1TransactionSqlColumns(row);
+    if (hydratedTx) transactions.push(hydratedTx);
   }
 
   const reconstructed: any = {
@@ -1517,9 +1922,11 @@ export async function upsertD1LedgerChildren(
   if (diff.txsToUpsert.length > 0) {
     const colList = D1_TX_COLUMNS.join(', ');
     const rowPh = `(${D1_TX_COLUMNS.map(() => '?').join(', ')})`;
+    const txUpdateSet = D1_TX_COLUMNS.filter((c) => c !== 'id').map((c) => `${c} = excluded.${c}`).join(', ');
     for (let i = 0; i < diff.txsToUpsert.length; i += D1_TX_BATCH_ROWS) {
       const chunk = diff.txsToUpsert.slice(i, i + D1_TX_BATCH_ROWS);
-      const sql = `INSERT OR REPLACE INTO transactions (${colList}) VALUES ${chunk.map(() => rowPh).join(', ')};`;
+      // Use ON CONFLICT DO UPDATE so updating a transaction never triggers ON DELETE CASCADE on child tables
+      const sql = `INSERT INTO transactions (${colList}) VALUES ${chunk.map(() => rowPh).join(', ')} ON CONFLICT(id) DO UPDATE SET ${txUpdateSet};`;
       const params = chunk.flatMap((tx) => buildD1TransactionRowParams(ledgerKey, userId, tx));
       let ok = false;
       for (let attempt = 0; attempt < 2 && !ok; attempt++) {
@@ -1706,8 +2113,8 @@ export async function hydrateD1LedgerRows(
   }
 
   const [contactBatchResults, txBatchResults, accountBatchResults, tombstoneBatchResults] = await Promise.all([
-    Promise.all(contactChunks.map((chunk) => fetchChildChunkWithRetry('contacts', 'ledger_key', chunk))),
-    Promise.all(contactChunks.map((chunk) => fetchChildChunkWithRetry('transactions', 'ledger_key', chunk))),
+    Promise.all(contactChunks.map((chunk) => fetchChildChunkWithRetry('contacts', 'ledger_key', chunk, D1_CONTACT_COLUMNS.join(', ')))),
+    Promise.all(contactChunks.map((chunk) => fetchChildChunkWithRetry('transactions', 'ledger_key', chunk, D1_TX_COLUMNS.join(', ')))),
     Promise.all(accountChunks.map((chunk) => fetchChildChunkWithRetry('user_accounts', 'owner_ledger_key', chunk))),
     Promise.all(
       contactChunks.map((chunk) =>
@@ -1749,16 +2156,21 @@ export async function hydrateD1LedgerRows(
     }
   }
 
-  // Hydrate normalized Point 7 child tables for all loaded transactions (preserves legacy JSON fallback per tx)
+  // Hydrate normalized Point 7 child tables for all loaded transactions (works even when raw_data is NULL)
   const txRowEntries: Array<{ ledgerKey: string; txId: string; txRowId: string }> = [];
   for (const [lk, rowsForLedger] of txsByLedger.entries()) {
     for (const r of rowsForLedger) {
-      if (typeof r?.raw_data !== 'string' || !r.raw_data.trim()) continue;
-      try {
-        const parsedTx = JSON.parse(r.raw_data);
-        const tid = String(parsedTx?.id || '').trim();
-        if (tid) txRowEntries.push({ ledgerKey: lk, txId: tid, txRowId: makeD1ScopedRowId(lk, tid) });
-      } catch {}
+      let tid = String(r?.tx_id || '').trim();
+      if (!tid && typeof r?.raw_data === 'string' && r.raw_data.trim()) {
+        try {
+          const parsedTx = JSON.parse(r.raw_data);
+          tid = String(parsedTx?.id || '').trim();
+        } catch {}
+      }
+      if (!tid && typeof r?.id === 'string' && r.id.includes('::')) {
+        tid = r.id.slice(r.id.indexOf('::') + 2).trim();
+      }
+      if (tid) txRowEntries.push({ ledgerKey: lk, txId: tid, txRowId: makeD1ScopedRowId(lk, tid) });
     }
   }
   const txChildrenMap = txRowEntries.length > 0
@@ -1823,14 +2235,12 @@ export async function queryD1ContactsPage(
   if (options.isArchived !== undefined) params.push(options.isArchived ? 1 : 0);
   params.push(limit, offset);
   const rows = await queryCloudflareD1(
-    `SELECT raw_data FROM contacts WHERE ledger_key = ?${archiveClause} ORDER BY updated_at DESC LIMIT ? OFFSET ?;`,
+    `SELECT ${D1_CONTACT_COLUMNS.join(', ')} FROM contacts WHERE ledger_key = ?${archiveClause} ORDER BY updated_at DESC LIMIT ? OFFSET ?;`,
     params
   );
   if (!Array.isArray(rows)) return null;
   return rows
-    .map((r: any) => {
-      try { return JSON.parse(r.raw_data); } catch { return null; }
-    })
+    .map((r: any) => applyD1ContactSqlColumns(r))
     .filter(Boolean);
 }
 
@@ -1845,14 +2255,12 @@ export async function queryD1TransactionsPage(
   if (options.contactId) params.push(options.contactId);
   params.push(limit, offset);
   const rows = await queryCloudflareD1(
-    `SELECT raw_data FROM transactions WHERE ledger_key = ?${contactClause} ORDER BY updated_at DESC LIMIT ? OFFSET ?;`,
+    `SELECT ${D1_TX_COLUMNS.join(', ')} FROM transactions WHERE ledger_key = ?${contactClause} ORDER BY updated_at DESC LIMIT ? OFFSET ?;`,
     params
   );
   if (!Array.isArray(rows)) return null;
   return rows
-    .map((r: any) => {
-      try { return JSON.parse(r.raw_data); } catch { return null; }
-    })
+    .map((r: any) => applyD1TransactionSqlColumns(r))
     .filter(Boolean);
 }
 
@@ -4156,7 +4564,7 @@ export async function saveD1BatchJob(input: {
   if (!cleanKey || !cleanOwner) return false;
   const now = Date.now();
   const res = await queryCloudflareD1(
-    'INSERT OR REPLACE INTO batch_jobs (batch_key, owner_key, total_chunks, status, meta, expires_at, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?);',
+    'INSERT INTO batch_jobs (batch_key, owner_key, total_chunks, status, meta, expires_at, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(batch_key) DO UPDATE SET owner_key = excluded.owner_key, total_chunks = excluded.total_chunks, status = excluded.status, meta = excluded.meta, expires_at = excluded.expires_at, updated_at = excluded.updated_at;',
     [
       cleanKey,
       cleanOwner,
@@ -4601,6 +5009,9 @@ export function extractTxChildParams(ledgerKey: string, tx: any): {
     for (const dId of tx.settledDebtIds) addLink(dId, 'SETTLED_DEBT');
   }
   if (tx?.debtTransactionId) addLink(tx.debtTransactionId, 'DEBT_TX_ID');
+  if (tx?.originalTxId && String(tx?.subType || '').toUpperCase() === 'SETTLEMENT') {
+    addLink(tx.originalTxId, 'ORIGINAL_TX_ID');
+  }
 
   const fxSnapshots: any[][] = [];
   const seenCurr = new Set<string>();
@@ -4728,9 +5139,6 @@ export async function upsertD1TransactionChildren(
   const hadPrevChild = Boolean(
     prevTxsById && validTxs.some((t) => prevTxsById.has(String(t.id || '').trim()))
   );
-  if (!hasAnyChild && !hadPrevChild) {
-    return { ok: true };
-  }
 
   const restorePrevSnapshot = async () => {
     await deleteD1TxChildrenByTxRowIds(touchedTxRowIds).catch(() => false);
@@ -4765,12 +5173,15 @@ export async function upsertD1TransactionChildren(
     ]).catch(() => {});
   };
 
-  // Clear old child rows for touched tx IDs if updating existing transactions so removed sub-records never linger
   if (hadPrevChild) {
+    // Clear old child rows for touched tx IDs before inserting so removed sub-records never linger
     const cleared = await deleteD1TxChildrenByTxRowIds(touchedTxRowIds);
     if (!cleared) {
       await restorePrevSnapshot();
       return { ok: false, failedTable: 'delete_stale_tx_children', rolledBack: true };
+    }
+    if (!hasAnyChild) {
+      return { ok: true };
     }
   }
 
@@ -4778,8 +5189,51 @@ export async function upsertD1TransactionChildren(
     if (step.rows.length === 0) continue;
     const ok = await batchInsertRowsWithRetry(step.table, step.cols, step.batch, step.rows);
     if (!ok) {
-      await restorePrevSnapshot();
-      return { ok: false, failedTable: step.table, rolledBack: true };
+      if (hadPrevChild) {
+        await restorePrevSnapshot();
+        return { ok: false, failedTable: step.table, rolledBack: true };
+      }
+      // On cold start nothing was deleted before inserts, so pre-existing rows remain intact
+      return { ok: false, failedTable: step.table, rolledBack: false };
+    }
+  }
+
+  if (!hadPrevChild) {
+    // Cold-start reconciliation: delete only stale child rows not in the new keep-set after inserts succeeded
+    const cleanIds = Array.from(new Set(touchedTxRowIds.map((id) => String(id || '').trim()).filter(Boolean)));
+    for (const step of steps) {
+      const keyCol = step.table === 'settlement_debt_links' ? 'settlement_tx_row_id' : 'tx_row_id';
+      const keepIds = new Set(step.rows.map((r) => String(r[0] || '').trim()).filter(Boolean));
+      const staleIds: string[] = [];
+      for (let i = 0; i < cleanIds.length; i += D1_IN_CHUNK_SIZE) {
+        const chunk = cleanIds.slice(i, i + D1_IN_CHUNK_SIZE);
+        const ph = chunk.map(() => '?').join(', ');
+        let existing: any[] | null = null;
+        for (let attempt = 0; attempt < 2 && existing === null; attempt++) {
+          if (attempt > 0) await new Promise((r) => setTimeout(r, 80));
+          const res = await queryCloudflareD1(`SELECT id FROM ${step.table} WHERE ${keyCol} IN (${ph});`, chunk).catch(() => null);
+          if (Array.isArray(res)) existing = res;
+        }
+        if (existing === null) {
+          return { ok: false, failedTable: `cleanup_select_${step.table}`, rolledBack: false };
+        }
+        for (const r of existing) {
+          const rid = String(r?.id || '').trim();
+          if (rid && !keepIds.has(rid)) staleIds.push(rid);
+        }
+      }
+      for (let i = 0; i < staleIds.length; i += D1_IN_CHUNK_SIZE) {
+        const chunk = staleIds.slice(i, i + D1_IN_CHUNK_SIZE);
+        const ph = chunk.map(() => '?').join(', ');
+        let delOk = false;
+        for (let attempt = 0; attempt < 2 && !delOk; attempt++) {
+          if (attempt > 0) await new Promise((r) => setTimeout(r, 80));
+          delOk = (await queryCloudflareD1(`DELETE FROM ${step.table} WHERE id IN (${ph});`, chunk).catch(() => null)) !== null;
+        }
+        if (!delOk) {
+          return { ok: false, failedTable: `cleanup_delete_${step.table}`, rolledBack: false };
+        }
+      }
     }
   }
 
@@ -4938,24 +5392,48 @@ export async function hydrateD1TransactionChildren(
 
 export function applyD1TxChildrenToTransaction<T extends Record<string, any>>(
   tx: T,
-  bundle: D1TxChildrenBundle
+  bundle: D1TxChildrenBundle,
+  options: { authoritative?: boolean } = {}
 ): T {
+  const authoritative = Boolean(options.authoritative);
   const out: any = { ...tx };
   if (bundle.repayments.length > 0) out.repaymentHistory = bundle.repayments;
+  else if (authoritative) delete out.repaymentHistory;
+
   if (bundle.extensions.length > 0) out.extensionHistory = bundle.extensions;
+  else if (authoritative) delete out.extensionHistory;
+
   if (bundle.pendingExtension) out.pendingExtension = bundle.pendingExtension;
+  else if (authoritative) delete out.pendingExtension;
+
   if (bundle.modifications.length > 0) out.amountModificationHistory = bundle.modifications;
+  else if (authoritative) delete out.amountModificationHistory;
+
   if (bundle.pendingModification) out.pendingAmountModification = bundle.pendingModification;
+  else if (authoritative) delete out.pendingAmountModification;
+
   if (bundle.pendingSettlement) out.pendingSettlement = bundle.pendingSettlement;
+  else if (authoritative) delete out.pendingSettlement;
+
   if (bundle.reasons.length > 0) out.reasons = bundle.reasons;
+  else if (authoritative) delete out.reasons;
+
   if (bundle.settledDebtIds.length > 0) out.settledDebtIds = bundle.settledDebtIds;
+  else if (authoritative) delete out.settledDebtIds;
+
   if (Object.keys(bundle.fixedRatesFromUSD).length > 0) {
-    out.fixedRatesFromUSD = { ...(tx.fixedRatesFromUSD || {}), ...bundle.fixedRatesFromUSD };
+    out.fixedRatesFromUSD = authoritative
+      ? { ...bundle.fixedRatesFromUSD }
+      : { ...(tx.fixedRatesFromUSD || {}), ...bundle.fixedRatesFromUSD };
     const primCurr = String(tx?.originalCurrency || 'USD').trim().toUpperCase();
     if (bundle.fixedRatesFromUSD[primCurr] !== undefined && out.fixedRateFromUSD === undefined) {
       out.fixedRateFromUSD = bundle.fixedRatesFromUSD[primCurr];
     }
+  } else if (authoritative) {
+    delete out.fixedRatesFromUSD;
+    delete out.fixedRateFromUSD;
   }
+
   if (bundle.settlementRateType && !out.settlementRateType) {
     out.settlementRateType = bundle.settlementRateType;
   }

@@ -99,6 +99,10 @@ import {
   loadD1BatchJobWithItems,
   loadD1BatchJobWithItemsStatus,
   deleteD1BatchJob,
+  normalizeD1UpdatedAtMs,
+  applyD1UserSqlColumns,
+  D1_TX_COLUMNS,
+  applyD1TransactionSqlColumns,
 } from './cloudflare.js';
 import {
   BloomFilter,
@@ -4277,31 +4281,35 @@ async function saveFriendRequestRecords(
         if (!rec || !rec.id || delSet.has(rec.id)) continue;
         ops.push(putCloudflareKV(`fairshare_freq:${encodeURIComponent(rec.id)}`, rec).catch(() => {}));
       }
-      for (const [owner, addedIds] of newKvIndexOwners.entries()) {
-        const kvIdxKey = `fairshare_freq_idx:${encodeURIComponent(owner)}`;
-        ops.push(
-          (async () => {
-            const existingIds = (await getCloudflareKV<string[]>(kvIdxKey)) || [];
-            const nextIds = Array.from(new Set([...(Array.isArray(existingIds) ? existingIds : []), ...addedIds]));
-            await putCloudflareKV(kvIdxKey, nextIds);
-          })().catch(() => {})
-        );
-      }
-      for (const owner of deletedKvIndexOwners) {
-        if (delSet.size === 0) continue;
-        const kvIdxKey = `fairshare_freq_idx:${encodeURIComponent(owner)}`;
-        ops.push(
-          (async () => {
-            const existingIds = await getCloudflareKV<string[]>(kvIdxKey);
-            if (!Array.isArray(existingIds)) return;
-            const remaining = existingIds.filter((id) => !delSet.has(id));
-            if (remaining.length === 0) {
-              await deleteCloudflareKV(kvIdxKey);
-            } else if (remaining.length !== existingIds.length) {
-              await putCloudflareKV(kvIdxKey, remaining);
-            }
-          })().catch(() => {})
-        );
+      // Point 10: Manual fairshare_freq_idx:* KV index keys are only maintained in legacy KV-only mode;
+      // when D1 is configured, friend_requests SQL indexes are authoritative.
+      if (!cfg.d1DatabaseId) {
+        for (const [owner, addedIds] of newKvIndexOwners.entries()) {
+          const kvIdxKey = `fairshare_freq_idx:${encodeURIComponent(owner)}`;
+          ops.push(
+            (async () => {
+              const existingIds = (await getCloudflareKV<string[]>(kvIdxKey)) || [];
+              const nextIds = Array.from(new Set([...(Array.isArray(existingIds) ? existingIds : []), ...addedIds]));
+              await putCloudflareKV(kvIdxKey, nextIds);
+            })().catch(() => {})
+          );
+        }
+        for (const owner of deletedKvIndexOwners) {
+          if (delSet.size === 0) continue;
+          const kvIdxKey = `fairshare_freq_idx:${encodeURIComponent(owner)}`;
+          ops.push(
+            (async () => {
+              const existingIds = await getCloudflareKV<string[]>(kvIdxKey);
+              if (!Array.isArray(existingIds)) return;
+              const remaining = existingIds.filter((id) => !delSet.has(id));
+              if (remaining.length === 0) {
+                await deleteCloudflareKV(kvIdxKey);
+              } else if (remaining.length !== existingIds.length) {
+                await putCloudflareKV(kvIdxKey, remaining);
+              }
+            })().catch(() => {})
+          );
+        }
       }
       for (const delId of delSet) {
         ops.push(deleteCloudflareKV(`fairshare_freq:${encodeURIComponent(delId)}`).catch(() => {}));
@@ -5214,7 +5222,7 @@ async function hasGlobalServerTxIdCollision(
       await ensureD1Table();
       const rows = await queryCloudflareD1(
         isAllowedExisting
-          ? 'SELECT id, raw_data FROM transactions WHERE tx_id = ? OR tx_id = ? OR id = ? OR id = ? LIMIT 5;'
+          ? `SELECT ${D1_TX_COLUMNS.join(', ')} FROM transactions WHERE tx_id = ? OR tx_id = ? OR id = ? OR id = ? LIMIT 5;`
           : 'SELECT id FROM transactions WHERE tx_id = ? OR tx_id = ? OR id = ? OR id = ? LIMIT 1;',
         [cleanCand, `tx_mirror_${bareCand}`, cleanCand, `tx_mirror_${bareCand}`]
       );
@@ -5223,14 +5231,7 @@ async function hasGlobalServerTxIdCollision(
           return true;
         }
         for (const row of rows) {
-          let parsed: any = null;
-          if (typeof row?.raw_data === 'string' && row.raw_data.trim()) {
-            try {
-              parsed = JSON.parse(row.raw_data);
-            } catch {
-              parsed = null;
-            }
-          }
+          const parsed = applyD1TransactionSqlColumns(row);
           if (!parsed || !isAllowedExisting(parsed)) {
             return true;
           }
@@ -7080,13 +7081,13 @@ async function getUserRecord(identifier: string, options?: { forceCloud?: boolea
         ? [clean, cleanNoAt, clean, canonEmail || clean]
         : [clean, cleanNoAt, clean, cleanNoAt];
       const rows = await queryCloudflareD1(
-        'SELECT raw_data FROM users WHERE LOWER(id) = ? OR LOWER(username) = ? OR LOWER(email) = ? OR LOWER(email) = ? LIMIT 1;',
+        'SELECT raw_data, wallet_cash, wallet_currency, currency, email_verified, wallet_cash_updated_at, wallet_cash_version, password_changed_at, two_factor_enabled, pin_code, biometrics_enabled, sensitive_action_lock_until FROM users WHERE LOWER(id) = ? OR LOWER(username) = ? OR LOWER(email) = ? OR LOWER(email) = ? LIMIT 1;',
         params
       );
       if (Array.isArray(rows)) {
         remoteQuerySucceeded = true;
         if (rows[0]?.raw_data) {
-          const parsed = JSON.parse(rows[0].raw_data) as ServerUser;
+          const parsed = applyD1UserSqlColumns(JSON.parse(rows[0].raw_data) as ServerUser, rows[0]);
           if (parsed && parsed.id) {
             remoteUser = await hydrateD1UserFromChildren(parsed);
           }
@@ -7096,16 +7097,19 @@ async function getUserRecord(identifier: string, options?: { forceCloud?: boolea
     if (!remoteUser && cfg.kvNamespaceId) {
       const lookupSplitKVUser = async (): Promise<ServerUser | null> => {
         let kvUser = await getCloudflareKV<ServerUser>(`fairshare_user:${encodeURIComponent(clean)}`);
-        if (!kvUser && cleanNoAt && (!bloomFilters.registeredUsers.isHydrated() || bloomFilters.registeredUsers.has(cleanNoAt))) {
-          const idxByName = await getCloudflareKV<string>(`fairshare_user_idx_name:${encodeURIComponent(cleanNoAt)}`);
-          if (idxByName) {
-            kvUser = await getCloudflareKV<ServerUser>(`fairshare_user:${encodeURIComponent(idxByName.toLowerCase())}`);
+        // Point 10: Skip manual fairshare_user_idx_name:* / fairshare_user_idx_email:* lookups when D1 SQL is configured
+        if (!cfg.d1DatabaseId) {
+          if (!kvUser && cleanNoAt && (!bloomFilters.registeredUsers.isHydrated() || bloomFilters.registeredUsers.has(cleanNoAt))) {
+            const idxByName = await getCloudflareKV<string>(`fairshare_user_idx_name:${encodeURIComponent(cleanNoAt)}`);
+            if (idxByName) {
+              kvUser = await getCloudflareKV<ServerUser>(`fairshare_user:${encodeURIComponent(idxByName.toLowerCase())}`);
+            }
           }
-        }
-        if (!kvUser && isEmail && (!bloomFilters.registeredUsers.isHydrated() || bloomFilters.registeredUsers.has(canonEmail || clean) || bloomFilters.registeredUsers.has(clean))) {
-          const idxByEmail = await getCloudflareKV<string>(`fairshare_user_idx_email:${encodeURIComponent(canonEmail || clean)}`);
-          if (idxByEmail) {
-            kvUser = await getCloudflareKV<ServerUser>(`fairshare_user:${encodeURIComponent(idxByEmail.toLowerCase())}`);
+          if (!kvUser && isEmail && (!bloomFilters.registeredUsers.isHydrated() || bloomFilters.registeredUsers.has(canonEmail || clean) || bloomFilters.registeredUsers.has(clean))) {
+            const idxByEmail = await getCloudflareKV<string>(`fairshare_user_idx_email:${encodeURIComponent(canonEmail || clean)}`);
+            if (idxByEmail) {
+              kvUser = await getCloudflareKV<ServerUser>(`fairshare_user:${encodeURIComponent(idxByEmail.toLowerCase())}`);
+            }
           }
         }
         return kvUser && kvUser.id ? kvUser : null;
@@ -7187,7 +7191,7 @@ async function getUsersByKeys(keys: string[]): Promise<ServerUser[]> {
         ].filter(Boolean)));
         const ph = expanded.map(() => '?').join(', ');
         const rows = await queryCloudflareD1(
-          `SELECT raw_data FROM users WHERE LOWER(id) IN (${ph}) OR LOWER(username) IN (${ph}) OR LOWER(email) IN (${ph});`,
+          `SELECT raw_data, wallet_cash, wallet_currency, currency, email_verified, wallet_cash_updated_at, wallet_cash_version, password_changed_at, two_factor_enabled, pin_code, biometrics_enabled, sensitive_action_lock_until FROM users WHERE LOWER(id) IN (${ph}) OR LOWER(username) IN (${ph}) OR LOWER(email) IN (${ph});`,
           [...expanded, ...expanded, ...expanded]
         );
         if (Array.isArray(rows)) {
@@ -7195,7 +7199,7 @@ async function getUsersByKeys(keys: string[]): Promise<ServerUser[]> {
           for (const row of rows) {
             if (!row?.raw_data) continue;
             try {
-              const parsed = JSON.parse(row.raw_data) as ServerUser;
+              const parsed = applyD1UserSqlColumns(JSON.parse(row.raw_data) as ServerUser, row);
               if (parsed && parsed.id) {
                 const pid = String(parsed.id).toLowerCase();
                 if (await isUserIdRevokedInCloud(pid)) {
@@ -7332,6 +7336,12 @@ async function saveUserRecord(user: ServerUser, options?: { strict?: boolean; pr
     if (cfg.d1DatabaseId) {
       await ensureD1Table();
       const useUserDiff = d1MigratedUserIds.has(cleanId);
+      const userUpdatedAtMs = normalizeD1UpdatedAtMs(persistedUser.recordUpdatedAt);
+      // Ensure parent users row exists before inserting FK-constrained child rows (safe no-op if id already exists)
+      await queryCloudflareD1(
+        'INSERT OR IGNORE INTO users (id, username, email, email_verified, updated_at) VALUES (?, ?, ?, ?, ?);',
+        [persistedUser.id, cleanUsername, cleanEmail, persistedUser.emailVerified ? 1 : 0, userUpdatedAtMs]
+      ).catch(() => null);
       const [sessRes, bcRes, devRes, evRes, pwRes, peRes] = await Promise.all([
         syncD1UserSessions(
           cleanId,
@@ -7375,7 +7385,8 @@ async function saveUserRecord(user: ServerUser, options?: { strict?: boolean; pr
         ? JSON.stringify(buildD1UserRawDataPayload(persistedUser))
         : JSON.stringify(persistedUser);
 
-      const d1Sql = 'INSERT OR REPLACE INTO users (id, username, email, display_name, password_hash, email_verified, currency, phone, age, avatar_color, avatar_image, wallet_cash, wallet_currency, secondary_currency, parent_user_id, raw_data, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);';
+      // Use ON CONFLICT(id) DO UPDATE so updating a user never triggers ON DELETE CASCADE on user_* child tables
+      const d1Sql = 'INSERT INTO users (id, username, email, display_name, password_hash, email_verified, currency, phone, age, avatar_color, avatar_image, wallet_cash, wallet_currency, secondary_currency, parent_user_id, wallet_cash_updated_at, wallet_cash_version, password_changed_at, two_factor_enabled, pin_code, biometrics_enabled, sensitive_action_lock_until, raw_data, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET username = excluded.username, email = excluded.email, display_name = excluded.display_name, password_hash = excluded.password_hash, email_verified = excluded.email_verified, currency = excluded.currency, phone = excluded.phone, age = excluded.age, avatar_color = excluded.avatar_color, avatar_image = excluded.avatar_image, wallet_cash = excluded.wallet_cash, wallet_currency = excluded.wallet_currency, secondary_currency = excluded.secondary_currency, parent_user_id = excluded.parent_user_id, wallet_cash_updated_at = excluded.wallet_cash_updated_at, wallet_cash_version = excluded.wallet_cash_version, password_changed_at = excluded.password_changed_at, two_factor_enabled = excluded.two_factor_enabled, pin_code = excluded.pin_code, biometrics_enabled = excluded.biometrics_enabled, sensitive_action_lock_until = excluded.sensitive_action_lock_until, raw_data = excluded.raw_data, created_at = excluded.created_at, updated_at = excluded.updated_at;';
       const d1Params = [
         persistedUser.id,
         cleanUsername,
@@ -7392,9 +7403,16 @@ async function saveUserRecord(user: ServerUser, options?: { strict?: boolean; pr
         String(persistedUser.walletCurrency || persistedUser.preferredCurrency || 'USD'),
         String(persistedUser.secondaryCurrency || 'LBP'),
         (persistedUser as any).parentUserId ? String((persistedUser as any).parentUserId) : null,
+        typeof persistedUser.walletCashUpdatedAt === 'number' && Number.isFinite(persistedUser.walletCashUpdatedAt) ? Math.floor(persistedUser.walletCashUpdatedAt) : null,
+        typeof persistedUser.walletCashVersion === 'number' && Number.isFinite(persistedUser.walletCashVersion) ? Math.floor(persistedUser.walletCashVersion) : 0,
+        typeof persistedUser.passwordChangedAt === 'number' && Number.isFinite(persistedUser.passwordChangedAt) ? Math.floor(persistedUser.passwordChangedAt) : null,
+        persistedUser.twoFactorEnabled ? 1 : 0,
+        persistedUser.pinCode ? String(persistedUser.pinCode) : null,
+        persistedUser.biometricsEnabled ? 1 : 0,
+        typeof persistedUser.sensitiveActionLockUntil === 'number' && Number.isFinite(persistedUser.sensitiveActionLockUntil) ? Math.floor(persistedUser.sensitiveActionLockUntil) : null,
         d1RawData,
         String(persistedUser.createdAt || new Date().toISOString()),
-        persistedUser.recordUpdatedAt || Date.now(),
+        userUpdatedAtMs,
       ];
       for (let attempt = 0; attempt < 2 && !d1Ok; attempt++) {
         if (attempt > 0) await new Promise((r) => setTimeout(r, 100));
@@ -7448,13 +7466,17 @@ async function saveUserRecord(user: ServerUser, options?: { strict?: boolean; pr
           }
         })()
       );
-      if (cleanUsername) {
-        kvOps.push(putCloudflareKV(`fairshare_user_idx_name:${encodeURIComponent(cleanUsername)}`, cleanId).catch(() => {}));
-      }
-      if (cleanEmail) {
-        kvOps.push(putCloudflareKV(`fairshare_user_idx_email:${encodeURIComponent(cleanEmail)}`, cleanId).catch(() => {}));
-        if (canonEmail && canonEmail !== cleanEmail) {
-          kvOps.push(putCloudflareKV(`fairshare_user_idx_email:${encodeURIComponent(canonEmail)}`, cleanId).catch(() => {}));
+      // Point 10: Only write manual fairshare_user_idx_name:* / fairshare_user_idx_email:* keys in legacy KV-only mode;
+      // D1 UNIQUE SQL indexes on LOWER(username) / LOWER(email) replace them when D1 is configured.
+      if (!cfg.d1DatabaseId) {
+        if (cleanUsername) {
+          kvOps.push(putCloudflareKV(`fairshare_user_idx_name:${encodeURIComponent(cleanUsername)}`, cleanId).catch(() => {}));
+        }
+        if (cleanEmail) {
+          kvOps.push(putCloudflareKV(`fairshare_user_idx_email:${encodeURIComponent(cleanEmail)}`, cleanId).catch(() => {}));
+          if (canonEmail && canonEmail !== cleanEmail) {
+            kvOps.push(putCloudflareKV(`fairshare_user_idx_email:${encodeURIComponent(canonEmail)}`, cleanId).catch(() => {}));
+          }
         }
       }
       await Promise.all(kvOps);
@@ -9304,21 +9326,23 @@ async function deleteLedgerKeys(keys: string[]): Promise<void> {
       for (const lk of targetKeys) {
         ops.push(deleteCloudflareKV(`fairshare_ledger:${encodeURIComponent(lk)}`).catch(() => {}));
       }
-      for (const ow of ownerIndexUpdates) {
-        const idxKey = `fairshare_user_ledger_keys:${encodeURIComponent(ow)}`;
-        ops.push(
-          (async () => {
-            const existingIdx = await getCloudflareKV<string[]>(idxKey);
-            if (!Array.isArray(existingIdx)) return;
-            const remaining = existingIdx.filter((k) => !targetSet.has(k));
-            if (remaining.length === 0) {
-              await deleteCloudflareKV(idxKey);
-              bloomFilters.userLedgerKeys.remove(ow);
-            } else if (remaining.length !== existingIdx.length) {
-              await putCloudflareKV(idxKey, remaining);
-            }
-          })().catch(() => {})
-        );
+      if (!cfg.d1DatabaseId) {
+        for (const ow of ownerIndexUpdates) {
+          const idxKey = `fairshare_user_ledger_keys:${encodeURIComponent(ow)}`;
+          ops.push(
+            (async () => {
+              const existingIdx = await getCloudflareKV<string[]>(idxKey);
+              if (!Array.isArray(existingIdx)) return;
+              const remaining = existingIdx.filter((k) => !targetSet.has(k));
+              if (remaining.length === 0) {
+                await deleteCloudflareKV(idxKey);
+                bloomFilters.userLedgerKeys.remove(ow);
+              } else if (remaining.length !== existingIdx.length) {
+                await putCloudflareKV(idxKey, remaining);
+              }
+            })().catch(() => {})
+          );
+        }
       }
     }
     await Promise.all(ops);
@@ -9389,7 +9413,7 @@ async function saveLedgerKeys(
       Array.isArray(entry.contacts) ? entry.contacts.length : 0,
       Array.isArray(entry.transactions) ? entry.transactions.length : 0,
       JSON.stringify(buildD1LedgerMetadataPayload(entry)),
-      String(entry.updatedAt || new Date().toISOString()),
+      normalizeD1UpdatedAtMs(entry.updatedAt),
     ];
 
     const committedD1Chunks: Array<Array<[string, ServerLedgerEntry]>> = [];
@@ -9417,7 +9441,7 @@ async function saveLedgerKeys(
             const placeholders = chunk.map(() => '(?, ?, ?, ?, ?, ?, ?, ?, ?, ?)').join(', ');
             const params = chunk.flatMap(([lk, e]) => buildLedgerRowParams(lk, e));
             await queryCloudflareD1(
-              `INSERT OR REPLACE INTO ledgers (ledger_key, user_id, account_id, mode, wallet_cash, currency, contacts_count, transactions_count, data, updated_at) VALUES ${placeholders};`,
+              `INSERT INTO ledgers (ledger_key, user_id, account_id, mode, wallet_cash, currency, contacts_count, transactions_count, data, updated_at) VALUES ${placeholders} ON CONFLICT(ledger_key) DO UPDATE SET user_id = excluded.user_id, account_id = excluded.account_id, mode = excluded.mode, wallet_cash = excluded.wallet_cash, currency = excluded.currency, contacts_count = excluded.contacts_count, transactions_count = excluded.transactions_count, data = excluded.data, updated_at = excluded.updated_at;`,
               params
             ).catch(() => {});
           }
@@ -9485,10 +9509,22 @@ async function saveLedgerKeys(
         if (prevRaw && (d1MigratedLedgerKeys.has(lk))) {
           try { prevEntry = JSON.parse(prevRaw) as ServerLedgerEntry; } catch {}
         }
+        let insertedStubParent = false;
+        if (!prevEntry) {
+          // Ensure parent ledgers row exists before inserting FK-constrained child rows
+          const stubRes = await queryCloudflareD1(
+            'INSERT OR IGNORE INTO ledgers (ledger_key, user_id, account_id, mode, wallet_cash, currency, contacts_count, transactions_count, data, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?);',
+            buildLedgerRowParams(lk, entry)
+          ).catch(() => null);
+          insertedStubParent = stubRes !== null && !prevRaw;
+        }
         const childRes = await upsertD1LedgerChildren(lk, entry, prevEntry);
         if (!childRes.ok) {
           console.error('[saveLedgerKeys] Normalized D1 child persistence failed for ledger:', lk);
           committedChildLedgerKeys.push(lk);
+          if (insertedStubParent) {
+            await queryCloudflareD1('DELETE FROM ledgers WHERE ledger_key = ?;', [lk]).catch(() => {});
+          }
           await compensateRemoteWrites();
           revertLocalState();
           const persistErr: any = new Error(`Remote D1 normalized ledger persistence failed for key: ${lk}`);
@@ -9533,7 +9569,8 @@ async function saveLedgerKeys(
         const chunk = entriesList.slice(i, i + D1_BATCH_ROWS);
         const placeholders = chunk.map(() => '(?, ?, ?, ?, ?, ?, ?, ?, ?, ?)').join(', ');
         const params = chunk.flatMap(([lk, entry]) => buildLedgerRowParams(lk, entry));
-        const sql = `INSERT OR REPLACE INTO ledgers (ledger_key, user_id, account_id, mode, wallet_cash, currency, contacts_count, transactions_count, data, updated_at) VALUES ${placeholders};`;
+        // Use ON CONFLICT(ledger_key) DO UPDATE so updating ledger metadata never triggers ON DELETE CASCADE on child rows
+        const sql = `INSERT INTO ledgers (ledger_key, user_id, account_id, mode, wallet_cash, currency, contacts_count, transactions_count, data, updated_at) VALUES ${placeholders} ON CONFLICT(ledger_key) DO UPDATE SET user_id = excluded.user_id, account_id = excluded.account_id, mode = excluded.mode, wallet_cash = excluded.wallet_cash, currency = excluded.currency, contacts_count = excluded.contacts_count, transactions_count = excluded.transactions_count, data = excluded.data, updated_at = excluded.updated_at;`;
         let d1Ok = false;
         for (let attempt = 0; attempt < 2 && !d1Ok; attempt++) {
           if (attempt > 0) await new Promise((r) => setTimeout(r, 120));
@@ -9606,7 +9643,8 @@ async function saveLedgerKeys(
           throw persistErr;
         }
       }
-      if (kvOwnerKeyUpdates.size > 0) {
+      // Point 10: Skip manual fairshare_user_ledger_keys:* KV index updates when D1 SQL is configured
+      if (!cfg.d1DatabaseId && kvOwnerKeyUpdates.size > 0) {
         await Promise.all(
           Array.from(kvOwnerKeyUpdates.entries()).map(([ow, newKeys]) => {
             const idxKey = `fairshare_user_ledger_keys:${encodeURIComponent(ow)}`;
@@ -14695,9 +14733,13 @@ app.post(['/api/auth/logout', '/auth/logout'], async (req, res) => {
         if (!delOk) {
           await saveUserRecord(auth.authUser);
         } else {
-          // Keep in-memory cache and disk copy aligned without rewriting the full users row in D1
+          // Keep in-memory cache, disk copy, and optional KV mirror aligned without rewriting the full users row in D1
+          const cleanLogoutUserId = String(auth.authUser.id || '').trim().toLowerCase();
           mergeUserIntoMemoryCache(auth.authUser);
-          writeSplitJsonFile(USERS_SPLIT_DIR, String(auth.authUser.id || '').trim().toLowerCase(), auth.authUser);
+          writeSplitJsonFile(USERS_SPLIT_DIR, cleanLogoutUserId, auth.authUser);
+          if (cleanLogoutUserId && getCloudflareConfig().kvNamespaceId) {
+            await putCloudflareKV(`fairshare_user:${encodeURIComponent(cleanLogoutUserId)}`, auth.authUser).catch(() => {});
+          }
         }
       } else {
         await saveUserRecord(auth.authUser);
@@ -25267,14 +25309,14 @@ app.get(['/api/users/search', '/users/search'], async (req, res) => {
           const likePattern = `%${escapedQ}%`;
           const rawLikePattern = `%${escapedRawQ}%`;
           const rows = await queryCloudflareD1(
-            "SELECT raw_data FROM users WHERE LOWER(username) LIKE ? ESCAPE '\\' OR LOWER(display_name) LIKE ? ESCAPE '\\' OR username LIKE ? ESCAPE '\\' OR display_name LIKE ? ESCAPE '\\' LIMIT 25;",
+            "SELECT raw_data, wallet_cash, wallet_currency, currency, email_verified, wallet_cash_updated_at, wallet_cash_version, password_changed_at, two_factor_enabled, pin_code, biometrics_enabled, sensitive_action_lock_until FROM users WHERE LOWER(username) LIKE ? ESCAPE '\\' OR LOWER(display_name) LIKE ? ESCAPE '\\' OR username LIKE ? ESCAPE '\\' OR display_name LIKE ? ESCAPE '\\' LIMIT 25;",
             [likePattern, likePattern, rawLikePattern, rawLikePattern]
           );
           if (Array.isArray(rows)) {
             for (const row of rows) {
               if (!row?.raw_data) continue;
               try {
-                const parsed = JSON.parse(row.raw_data) as ServerUser;
+                const parsed = applyD1UserSqlColumns(JSON.parse(row.raw_data) as ServerUser, row);
                 if (parsed && parsed.id && isSearchableUser(parsed)) {
                   mergeUserIntoMemoryCache(parsed);
                   matchedById.set(String(parsed.id).toLowerCase(), parsed);

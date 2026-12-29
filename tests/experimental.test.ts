@@ -162,6 +162,14 @@ import {
   upsertD1TransactionChildren,
   hydrateD1TransactionChildren,
   applyD1TxChildrenToTransaction,
+  normalizeD1UpdatedAtMs,
+  D1_CONTACT_COLUMNS,
+  D1_TX_COLUMNS,
+  applyD1ContactSqlColumns,
+  applyD1TransactionSqlColumns,
+  applyD1UserSqlColumns,
+  buildD1CompactContactPayload,
+  buildD1CompactTxPayload,
 } from '../api/cloudflare';
 import { AuthScreen } from '../src/components/AuthScreen';
 import { NegotiateDebtModal } from '../src/components/NegotiateDebtModal';
@@ -106403,7 +106411,7 @@ if (__shouldRunExperimentalSuite(67, 'd1-normalized-ledger-storage.test.ts')) {
       expect(fullEntry.transactions).toHaveLength(1);
     });
 
-    test('buildD1ContactRowParams (13 cols) and buildD1TransactionRowParams (26 cols) populate indexed fields and raw_data', () => {
+    test('buildD1ContactRowParams (23 cols) and buildD1TransactionRowParams (39 cols) populate indexed fields and raw_data', () => {
       const contact = {
         id: 'c1',
         name: 'Sara',
@@ -106417,14 +106425,14 @@ if (__shouldRunExperimentalSuite(67, 'd1-normalized-ledger-storage.test.ts')) {
         updatedAt: '2026-01-02T00:00:00.000Z',
       };
       const cParams = buildD1ContactRowParams('u1_acc1_ONLINE', 'u1', contact);
-      expect(cParams).toHaveLength(13);
+      expect(cParams).toHaveLength(23);
       expect(cParams[0]).toBe('u1_acc1_ONLINE::c1');
       expect(cParams[1]).toBe('u1');
       expect(cParams[2]).toBe('u1_acc1_ONLINE');
       expect(cParams[3]).toBe('Sara');
       expect(cParams[6]).toBe(-42.5);
       expect(cParams[7]).toBe(1);
-      expect(JSON.parse(cParams[10])).toEqual(contact);
+      expect(JSON.parse(cParams[20])).toEqual(contact);
 
       const tx = {
         id: 'tx_100',
@@ -106449,7 +106457,7 @@ if (__shouldRunExperimentalSuite(67, 'd1-normalized-ledger-storage.test.ts')) {
         pendingExtension: { newDueDate: '2026-03-03' },
       };
       const tParams = buildD1TransactionRowParams('u1_acc1_ONLINE', 'u1', tx);
-      expect(tParams).toHaveLength(26);
+      expect(tParams).toHaveLength(39);
       expect(tParams[0]).toBe('u1_acc1_ONLINE::tx_100');
       expect(tParams[1]).toBe('u1');
       expect(tParams[2]).toBe('u1_acc1_ONLINE');
@@ -106457,7 +106465,7 @@ if (__shouldRunExperimentalSuite(67, 'd1-normalized-ledger-storage.test.ts')) {
       expect(tParams[4]).toBe('c1');
       expect(tParams[13]).toBe(1);
       expect(tParams[17]).toBe(0);
-      expect(JSON.parse(tParams[23])).toEqual(tx);
+      expect(JSON.parse(tParams[36])).toEqual(tx);
     });
 
     test('computeLedgerDiffForD1 emits minimal upserts and deletes', () => {
@@ -106554,7 +106562,7 @@ if (__shouldRunExperimentalSuite(67, 'd1-normalized-ledger-storage.test.ts')) {
           expect(accRes.accountRowIdsToDelete).toEqual(['u1_accounts_list::acc_stale']);
           expect(calls.some((c) => c.sql.startsWith('INSERT OR REPLACE INTO user_accounts'))).toBe(true);
           expect(calls.some((c) => c.sql.startsWith('INSERT OR REPLACE INTO contacts'))).toBe(false);
-          expect(calls.some((c) => c.sql.startsWith('INSERT OR REPLACE INTO transactions'))).toBe(false);
+          expect(calls.some((c) => c.sql.startsWith('INSERT INTO transactions ('))).toBe(false);
 
           // Cold start upserts in bounded batches and detects stale rows
           const res = await upsertD1LedgerChildren('lk_batch', { userId: 'u1', contacts, transactions }, null);
@@ -106562,11 +106570,11 @@ if (__shouldRunExperimentalSuite(67, 'd1-normalized-ledger-storage.test.ts')) {
           expect(res.contactRowIdsToDelete).toEqual(['lk_batch::c_stale']);
           expect(res.txRowIdsToDelete).toEqual(['lk_batch::t_stale']);
 
-          // 14 contacts / 6 = 3 batches; 8 txs / 3 = 3 batches; + 2 SELECT id queries
+          // 14 contacts / 3 = 5 batches; 8 txs / 2 = 4 batches; + 2 SELECT id queries
           const contactInserts = calls.filter((c) => c.sql.startsWith('INSERT OR REPLACE INTO contacts'));
-          const txInserts = calls.filter((c) => c.sql.startsWith('INSERT OR REPLACE INTO transactions'));
-          expect(contactInserts).toHaveLength(3);
-          expect(txInserts).toHaveLength(3);
+          const txInserts = calls.filter((c) => c.sql.startsWith('INSERT INTO transactions ('));
+          expect(contactInserts).toHaveLength(5);
+          expect(txInserts).toHaveLength(4);
           for (const call of calls) {
             expect(call.params.length).toBeLessThanOrEqual(90);
           }
@@ -106581,7 +106589,7 @@ if (__shouldRunExperimentalSuite(67, 'd1-normalized-ledger-storage.test.ts')) {
       let txAttempts = 0;
       await withMockD1(
         (sql) => {
-          if (sql.startsWith('INSERT OR REPLACE INTO transactions')) {
+          if (sql.startsWith('INSERT INTO transactions (')) {
             txAttempts++;
             return { ok: false };
           }
@@ -106602,12 +106610,12 @@ if (__shouldRunExperimentalSuite(67, 'd1-normalized-ledger-storage.test.ts')) {
     test('hydrateD1LedgerRows, deleteD1LedgerChildren, queryD1LedgerKeysByTxIds and pagination helpers enforce chunking and fallback', async () => {
       await withMockD1(
         (sql, params) => {
-          if (sql.startsWith('SELECT ledger_key, raw_data FROM contacts')) {
+          if (sql.includes('FROM contacts WHERE ledger_key IN (')) {
             return {
               results: [{ ledger_key: 'lk_v2', raw_data: JSON.stringify({ id: 'c1', name: 'V2 Contact' }) }],
             };
           }
-          if (sql.startsWith('SELECT ledger_key, raw_data FROM transactions')) {
+          if (sql.includes('FROM transactions WHERE ledger_key IN (')) {
             return {
               results: [{ ledger_key: 'lk_v2', raw_data: JSON.stringify({ id: 'tx1', signedAmount: 55 }) }],
             };
@@ -106615,10 +106623,10 @@ if (__shouldRunExperimentalSuite(67, 'd1-normalized-ledger-storage.test.ts')) {
           if (sql.startsWith('SELECT DISTINCT ledger_key FROM transactions')) {
             return { results: [{ ledger_key: params.includes('tx_0') ? 'lk_a' : 'lk_b' }] };
           }
-          if (sql.startsWith('SELECT raw_data FROM contacts WHERE ledger_key = ?')) {
+          if (sql.includes('FROM contacts WHERE ledger_key = ?')) {
             return { results: [{ raw_data: JSON.stringify({ id: 'c_page', isArchived: true }) }] };
           }
-          if (sql.startsWith('SELECT raw_data FROM transactions WHERE ledger_key = ?')) {
+          if (sql.includes('FROM transactions WHERE ledger_key = ?')) {
             return { results: [{ raw_data: JSON.stringify({ id: 't_page', contactId: 'c1' }) }] };
           }
           return { results: [] };
@@ -106661,12 +106669,12 @@ if (__shouldRunExperimentalSuite(67, 'd1-normalized-ledger-storage.test.ts')) {
           // SQL pagination clamping
           const cPage = await queryD1ContactsPage('lk_v2', { limit: 999, offset: -5, isArchived: true });
           expect(cPage).toEqual([{ id: 'c_page', isArchived: true }]);
-          const cCall = calls.find((c) => c.sql.startsWith('SELECT raw_data FROM contacts WHERE ledger_key = ?'));
+          const cCall = calls.find((c) => c.sql.includes('FROM contacts WHERE ledger_key = ?'));
           expect(cCall?.params).toEqual(['lk_v2', 1, 200, 0]);
 
           const tPage = await queryD1TransactionsPage('lk_v2', { limit: 0, offset: 10, contactId: 'c1' });
           expect(tPage).toEqual([{ id: 't_page', contactId: 'c1' }]);
-          const tCall = calls.find((c) => c.sql.startsWith('SELECT raw_data FROM transactions WHERE ledger_key = ?'));
+          const tCall = calls.find((c) => c.sql.includes('FROM transactions WHERE ledger_key = ?'));
           expect(tCall?.params).toEqual(['lk_v2', 'c1', 1, 10]);
         }
       );
@@ -106728,7 +106736,7 @@ if (__shouldRunExperimentalSuite(67, 'd1-normalized-ledger-storage.test.ts')) {
       let contactAttempts = 0;
       await withMockD1(
         (sql) => {
-          if (sql.startsWith('SELECT ledger_key, raw_data FROM contacts')) {
+          if (sql.includes('FROM contacts WHERE ledger_key IN (')) {
             contactAttempts++;
             return { ok: false };
           }
@@ -108779,7 +108787,7 @@ if (__shouldRunExperimentalSuite(71, 'd1-normalized-tx-children.test.ts')) {
       // Legacy fallback: tx without normalized child rows keeps embedded JSON arrays
       await withMockD1(
         (sql) => {
-          if (sql.startsWith('SELECT ledger_key, raw_data FROM transactions')) {
+          if (sql.includes('FROM transactions WHERE ledger_key IN (')) {
             return {
               results: [{
                 ledger_key: 'lk_legacy',
@@ -108806,5 +108814,838 @@ if (__shouldRunExperimentalSuite(71, 'd1-normalized-tx-children.test.ts')) {
         }
       );
     });
+
+    test('Point 7 links originalTxId on SETTLEMENT txs, supports authoritative clearing, and chunks large child batches <=90 params', async () => {
+      const settlementTx = {
+        id: 'stx_big',
+        subType: 'SETTLEMENT',
+        originalTxId: 'debt_orig',
+        debtTransactionId: 'debt_orig', // duplicate should be deduped
+        settledDebtIds: Array.from({ length: 25 }, (_, i) => `debt_${i}`),
+        reasons: Array.from({ length: 22 }, (_, i) => `reason_${i}`),
+        repaymentHistory: Array.from({ length: 18 }, (_, i) => ({
+          repaymentId: `big_rep_${i}`,
+          amount: 10.125 + i,
+          date: '2026-12-10T00:00:00.000Z',
+        })),
+      };
+      const ex = extractTxChildParams('lk_big', settlementTx);
+      expect(ex.debtLinks).toHaveLength(26); // debt_0..debt_24 + debt_orig (deduped)
+
+      await withMockD1(
+        () => ({ results: [] }),
+        async (calls) => {
+          const res = await upsertD1TransactionChildren('lk_big', [settlementTx]);
+          expect(res).toEqual({ ok: true });
+          const inserts = calls.filter((c) => c.sql.startsWith('INSERT OR REPLACE INTO '));
+          expect(inserts.length).toBeGreaterThanOrEqual(8);
+          for (const ins of inserts) {
+            expect(ins.params.length).toBeLessThanOrEqual(90);
+          }
+        }
+      );
+
+      // Authoritative clearing drops stale removed pending child records
+      const emptyBundle = {
+        repayments: [],
+        extensions: [],
+        pendingExtension: null,
+        modifications: [],
+        pendingModification: null,
+        pendingSettlement: null,
+        reasons: [],
+        settledDebtIds: [],
+        fixedRatesFromUSD: {},
+      };
+      const legacyTx = {
+        id: 'tx_stale',
+        pendingExtension: { extId: 'old' },
+        pendingSettlement: { requestedBy: 'u1' },
+        reasons: ['old'],
+        fixedRateFromUSD: 89500,
+        fixedRatesFromUSD: { LBP: 89500 },
+      };
+      expect(applyD1TxChildrenToTransaction(legacyTx, emptyBundle).pendingExtension).toEqual({ extId: 'old' });
+      const cleared = applyD1TxChildrenToTransaction(legacyTx, emptyBundle, { authoritative: true });
+      expect(cleared.pendingExtension).toBeUndefined();
+      expect(cleared.pendingSettlement).toBeUndefined();
+      expect(cleared.reasons).toBeUndefined();
+      expect(cleared.fixedRatesFromUSD).toBeUndefined();
+      expect(cleared.fixedRateFromUSD).toBeUndefined();
+    });
+
+    test('Point 7 cold-start reconciles stale child rows safely after inserts and avoids wiping rows on partial failure, plus logout KV sync', async () => {
+      // Case A: Cold-start update removes the transaction's last pendingExtension and keeps only a new reason
+      const existingExtId = 'lk_cs::tx_cs::pext::old_pe';
+      const existingReasonId = 'lk_cs::tx_cs::r::0';
+      await withMockD1(
+        (sql) => {
+          if (sql.startsWith('SELECT id FROM transaction_extensions WHERE')) {
+            return { results: [{ id: existingExtId }] };
+          }
+          if (sql.startsWith('SELECT id FROM transaction_reasons WHERE')) {
+            return { results: [{ id: existingReasonId }] };
+          }
+          return { results: [] };
+        },
+        async (calls) => {
+          const res = await upsertD1TransactionChildren('lk_cs', [{ id: 'tx_cs' }]);
+          expect(res).toEqual({ ok: true });
+          const extDel = calls.find((c) => c.sql.startsWith('DELETE FROM transaction_extensions WHERE id IN'));
+          const reasonDel = calls.find((c) => c.sql.startsWith('DELETE FROM transaction_reasons WHERE id IN'));
+          expect(extDel?.params).toEqual([existingExtId]);
+          expect(reasonDel?.params).toEqual([existingReasonId]);
+        }
+      );
+
+      // Case B: Cold-start partial insert failure preserves existing rows (no DELETE issued)
+      await withMockD1(
+        (sql, params) => {
+          if (sql.startsWith('INSERT OR REPLACE INTO transaction_extensions') && params.includes('e_fail')) {
+            return { ok: false };
+          }
+          return { results: [] };
+        },
+        async (calls) => {
+          const res = await upsertD1TransactionChildren('lk_cs_fail', [{
+            id: 'tx_cs_fail',
+            repaymentHistory: [{ repaymentId: 'r_ok', amount: 5, date: '2026-12-01T00:00:00.000Z' }],
+            extensionHistory: [{ extId: 'e_fail', extendedBy: 'alice', newDueDate: '2026-12-20', extendedAt: '2026-12-01T00:00:00.000Z' }],
+          }]);
+          expect(res).toEqual({ ok: false, failedTable: 'transaction_extensions', rolledBack: false });
+          expect(calls.some((c) => c.sql.startsWith('DELETE FROM '))).toBe(false);
+        }
+      );
+
+      const apiSrc = fs.readFileSync(path.join(process.cwd(), 'api/index.ts'), 'utf8');
+      expect(apiSrc).toContain('if (cleanLogoutUserId && getCloudflareConfig().kvNamespaceId)');
+      expect(apiSrc).toContain('putCloudflareKV(`fairshare_user:${encodeURIComponent(cleanLogoutUserId)}`, auth.authUser)');
+    });
   });
 }
+
+if (__shouldRunExperimentalSuite(72, 'd1-normalized-constraints.test.ts')) {
+  describe('Normalized D1 Point 8 Relational Constraints (FK, UNIQUE, CHECK) & Unified updated_at INTEGER', () => {
+    let __snap: ReturnType<typeof __captureSuiteGlobals>;
+    beforeEach(() => {
+      __snap = __captureSuiteGlobals();
+    });
+    afterEach(() => {
+      __restoreSuiteGlobals(__snap);
+    });
+
+    const withMockD1 = async (
+      handler: (sql: string, params: any[]) => { ok?: boolean; results?: any[] } | Promise<{ ok?: boolean; results?: any[] }>,
+      fn: (calls: Array<{ sql: string; params: any[] }>) => Promise<void>
+    ) => {
+      process.env.TEST_CLOUDFLARE = 'true';
+      process.env.CLOUDFLARE_API_TOKEN = 'test_token_p8';
+      process.env.CLOUDFLARE_ACCOUNT_ID = 'test_account_p8';
+      process.env.CLOUDFLARE_D1_DATABASE_ID = 'test_d1_p8';
+      delete process.env.CLOUDFLARE_KV_NAMESPACE_ID;
+      const calls: Array<{ sql: string; params: any[] }> = [];
+      const origFetch = globalThis.fetch;
+      globalThis.fetch = (async (_url: any, init: any) => {
+        const body = init?.body ? JSON.parse(String(init.body)) : {};
+        const sql = String(body?.sql || '');
+        const params = Array.isArray(body?.params) ? body.params : [];
+        calls.push({ sql, params });
+        const reply = await handler(sql, params);
+        if (reply.ok === false) {
+          return new Response(JSON.stringify({ success: false, errors: [{ message: 'mock d1 error' }] }), {
+            status: 500,
+            headers: { 'Content-Type': 'application/json' },
+          });
+        }
+        return new Response(JSON.stringify({ success: true, result: [{ results: reply.results ?? [] }] }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }) as typeof fetch;
+      try {
+        await fn(calls);
+      } finally {
+        globalThis.fetch = origFetch;
+      }
+    };
+
+    test('D1_SCHEMA_STATEMENTS defines FOREIGN KEY ON DELETE CASCADE, UNIQUE, CHECK constraints, parent-first order, and INTEGER updated_at on ledgers', () => {
+      const schemaSql = D1_SCHEMA_STATEMENTS.join('\n');
+
+      // Parent tables declared before their FK children
+      const idxOfTable = (t: string) =>
+        D1_SCHEMA_STATEMENTS.findIndex((s) => s.startsWith(`CREATE TABLE IF NOT EXISTS ${t} `));
+      expect(idxOfTable('users')).toBeGreaterThan(-1);
+      expect(idxOfTable('ledgers')).toBeGreaterThan(-1);
+      expect(idxOfTable('ledgers')).toBeLessThan(idxOfTable('contacts'));
+      expect(idxOfTable('ledgers')).toBeLessThan(idxOfTable('transactions'));
+      expect(idxOfTable('ledgers')).toBeLessThan(idxOfTable('user_accounts'));
+      expect(idxOfTable('ledgers')).toBeLessThan(idxOfTable('ledger_tombstones'));
+      expect(idxOfTable('batch_jobs')).toBeLessThan(idxOfTable('batch_job_items'));
+      for (const childTbl of D1_TX_CHILD_TABLES) {
+        expect(idxOfTable('transactions')).toBeLessThan(idxOfTable(childTbl));
+      }
+      for (const userChild of [
+        'user_sessions',
+        'user_backup_codes',
+        'user_devices',
+        'user_security_events',
+        'user_password_history',
+        'user_previous_emails',
+      ]) {
+        expect(idxOfTable('users')).toBeLessThan(idxOfTable(userChild));
+      }
+
+      // FOREIGN KEY ON DELETE CASCADE checks
+      expect(schemaSql).toContain('FOREIGN KEY (ledger_key) REFERENCES ledgers(ledger_key) ON DELETE CASCADE');
+      expect(schemaSql).toContain('FOREIGN KEY (owner_ledger_key) REFERENCES ledgers(ledger_key) ON DELETE CASCADE');
+      expect(schemaSql).toContain('FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE');
+      expect(schemaSql).toContain('FOREIGN KEY (batch_key) REFERENCES batch_jobs(batch_key) ON DELETE CASCADE');
+      expect(schemaSql).toContain('FOREIGN KEY (tx_row_id) REFERENCES transactions(id) ON DELETE CASCADE');
+      expect(schemaSql).toContain('FOREIGN KEY (settlement_tx_row_id) REFERENCES transactions(id) ON DELETE CASCADE');
+
+      // UNIQUE constraints
+      expect(schemaSql).toContain("CREATE UNIQUE INDEX IF NOT EXISTS idx_users_email_unique ON users(LOWER(email)) WHERE TRIM(email) != '';");
+      expect(schemaSql).toContain("CREATE UNIQUE INDEX IF NOT EXISTS idx_users_username_unique ON users(LOWER(username)) WHERE TRIM(username) != '';");
+      expect(schemaSql).toContain('UNIQUE(user_a_id, user_b_id)');
+      expect(schemaSql).toContain('UNIQUE(user_key, notif_id)');
+      expect(schemaSql).toContain('UNIQUE(batch_key, chunk_index)');
+      expect(schemaSql).toContain('UNIQUE(settlement_tx_row_id, debt_tx_id)');
+      expect(schemaSql).toContain('UNIQUE(tx_row_id, currency_code)');
+
+      // CHECK constraints
+      expect(schemaSql).toContain('CHECK(email_verified IN (0, 1))');
+      expect(schemaSql).toContain('CHECK(is_archived IN (0, 1))');
+      expect(schemaSql).toContain('CHECK(is_direct_cashflow IN (0, 1))');
+      expect(schemaSql).toContain('CHECK(settled IN (0, 1))');
+      expect(schemaSql).toContain("CHECK(status IN ('PENDING', 'ACCEPTED', 'REJECTED', 'EXPIRED'))");
+      expect(schemaSql).toContain("CHECK(tombstone_type IN ('TX', 'CONTACT', 'UNFRIENDED_PEER'))");
+      expect(schemaSql).toContain('CHECK(user_a_id != user_b_id)');
+      expect(schemaSql).toContain('CHECK(rate_from_usd > 0)');
+      expect(schemaSql).toContain('CHECK(is_read IN (0, 1))');
+      expect(schemaSql).toContain('CHECK(is_waiver IN (0, 1))');
+
+      // Unified updated_at INTEGER on ledgers (no TEXT updated_at anywhere in D1 schema)
+      const ledgersDdl = D1_SCHEMA_STATEMENTS[idxOfTable('ledgers')];
+      expect(ledgersDdl).toContain('updated_at INTEGER');
+      expect(schemaSql).not.toMatch(/updated_at\s+TEXT/i);
+    });
+
+    test('ensureD1Table follows CREATE TABLE -> ALTER TABLE -> CREATE INDEX/UNIQUE -> updated_at normalization order safely', async () => {
+      await withMockD1(
+        (sql) => {
+          // Force legacy fallback path
+          if (sql.includes('\n') && sql.includes('CREATE TABLE IF NOT EXISTS fairshare_kv')) {
+            return { ok: false };
+          }
+          // Simulate pre-existing duplicate email row when creating unique index (must stay non-fatal)
+          if (sql.includes('idx_users_email_unique')) {
+            return { ok: false };
+          }
+          return { results: [] };
+        },
+        async (calls) => {
+          const ok = await ensureD1Table();
+          expect(ok).toBe(true);
+          const firstCreateIdx = calls.findIndex((c) => c.sql.startsWith('CREATE TABLE IF NOT EXISTS users'));
+          const alterIdx = calls.findIndex((c) => c.sql.startsWith('ALTER TABLE contacts ADD COLUMN ledger_key'));
+          const uniqueIdx = calls.findIndex((c) => c.sql.startsWith('CREATE UNIQUE INDEX IF NOT EXISTS idx_users_username_unique'));
+          const normIsoIdx = calls.findIndex((c) => c.sql.includes("UPDATE ledgers SET updated_at = CAST(strftime('%s', updated_at)"));
+          const normNumIdx = calls.findIndex((c) => c.sql.includes('UPDATE ledgers SET updated_at = CAST(updated_at AS INTEGER)'));
+          expect(firstCreateIdx).toBeGreaterThan(-1);
+          expect(alterIdx).toBeGreaterThan(firstCreateIdx);
+          expect(uniqueIdx).toBeGreaterThan(alterIdx);
+          expect(normIsoIdx).toBeGreaterThan(uniqueIdx);
+          expect(normNumIdx).toBeGreaterThan(normIsoIdx);
+        }
+      );
+    });
+
+    test('Schema CHECK/UNIQUE/FK rules reject invalid statuses/booleans/duplicates/self-pairs and clearCloudflareDatabase deletes children before parents', () => {
+      const schemaSql = D1_SCHEMA_STATEMENTS.join('\n');
+      const txStatusMatch = schemaSql.match(/CREATE TABLE IF NOT EXISTS transactions[\s\S]*?CHECK\(status IN \(([^)]+)\)\)/);
+      expect(txStatusMatch).not.toBeNull();
+      const allowedTxStatuses = new Set(Array.from(txStatusMatch![1].matchAll(/'([^']+)'/g)).map((m) => m[1]));
+      expect(allowedTxStatuses.has('PENDING')).toBe(true);
+      expect(allowedTxStatuses.has('SETTLED')).toBe(true);
+      expect(allowedTxStatuses.has('CANCELLED')).toBe(true);
+      expect(allowedTxStatuses.has('BOGUS_STATUS')).toBe(false);
+
+      // Verify child-before-parent delete order inside clearCloudflareDatabase
+      const cfSrc = fs.readFileSync(path.join(process.cwd(), 'api/cloudflare.ts'), 'utf8');
+      const clearBody = cfSrc.slice(cfSrc.indexOf('export async function clearCloudflareDatabase'));
+      const pos = (needle: string) => clearBody.indexOf(needle);
+      expect(pos('DELETE FROM transaction_repayments;')).toBeLessThan(pos('DELETE FROM transactions;'));
+      expect(pos('DELETE FROM settlement_debt_links;')).toBeLessThan(pos('DELETE FROM transactions;'));
+      expect(pos('DELETE FROM transactions;')).toBeLessThan(pos('DELETE FROM ledgers;'));
+      expect(pos('DELETE FROM contacts;')).toBeLessThan(pos('DELETE FROM ledgers;'));
+      expect(pos('DELETE FROM user_accounts;')).toBeLessThan(pos('DELETE FROM ledgers;'));
+      expect(pos('DELETE FROM ledger_tombstones;')).toBeLessThan(pos('DELETE FROM ledgers;'));
+      expect(pos('DELETE FROM user_sessions;')).toBeLessThan(pos('DELETE FROM users;'));
+      expect(pos('DELETE FROM user_backup_codes;')).toBeLessThan(pos('DELETE FROM users;'));
+      expect(pos('DELETE FROM batch_job_items;')).toBeLessThan(pos('DELETE FROM batch_jobs;'));
+
+      // Verify api/index.ts ensures parent rows exist before FK child writes and cleans stub on failure
+      const apiSrc = fs.readFileSync(path.join(process.cwd(), 'api/index.ts'), 'utf8');
+      expect(apiSrc).toContain('INSERT OR IGNORE INTO users (id, username, email, email_verified, updated_at)');
+      expect(apiSrc).toContain('INSERT OR IGNORE INTO ledgers (ledger_key, user_id, account_id, mode, wallet_cash, currency, contacts_count, transactions_count, data, updated_at)');
+      expect(apiSrc).toContain('normalizeD1UpdatedAtMs(entry.updatedAt)');
+    });
+
+    test('normalizeD1UpdatedAtMs converts ISO strings, numeric strings, and numbers to integer Unix ms without NaN', () => {
+      const fb = 1700000000000;
+      expect(normalizeD1UpdatedAtMs(1735490000123.9, fb)).toBe(1735490000123);
+      expect(normalizeD1UpdatedAtMs('1735490000456', fb)).toBe(1735490000456);
+      expect(normalizeD1UpdatedAtMs('2026-12-29T10:00:00.000Z', fb)).toBe(Date.parse('2026-12-29T10:00:00.000Z'));
+      expect(normalizeD1UpdatedAtMs('not-a-date', fb)).toBe(fb);
+      expect(normalizeD1UpdatedAtMs('', fb)).toBe(fb);
+      expect(normalizeD1UpdatedAtMs(Number.NaN, fb)).toBe(fb);
+      expect(normalizeD1UpdatedAtMs(Infinity, fb)).toBe(fb);
+      expect(Number.isInteger(normalizeD1UpdatedAtMs('2026-12-29T10:00:00.555Z', fb))).toBe(true);
+    });
+
+    test('FK parent tables never use INSERT OR REPLACE (uses ON CONFLICT DO UPDATE to prevent ON DELETE CASCADE data loss)', () => {
+      const cfSrc = fs.readFileSync(path.join(process.cwd(), 'api/cloudflare.ts'), 'utf8');
+      const apiSrc = fs.readFileSync(path.join(process.cwd(), 'api/index.ts'), 'utf8');
+      for (const tbl of ['users', 'ledgers', 'transactions', 'batch_jobs']) {
+        const re = new RegExp(`INSERT OR REPLACE INTO ${tbl}\\b`);
+        expect(cfSrc).not.toMatch(re);
+        expect(apiSrc).not.toMatch(re);
+      }
+      expect(cfSrc).toContain('ON CONFLICT(id) DO UPDATE SET');
+      expect(cfSrc).toContain('ON CONFLICT(batch_key) DO UPDATE SET');
+      expect(apiSrc).toContain('ON CONFLICT(id) DO UPDATE SET');
+      expect(apiSrc).toContain('ON CONFLICT(ledger_key) DO UPDATE SET');
+      expect(cfSrc).toContain("AND strftime('%s', updated_at) IS NOT NULL");
+      expect(cfSrc).toContain("AND updated_at NOT GLOB '*[^0-9]*'");
+    });
+  });
+}
+
+if (__shouldRunExperimentalSuite(73, 'd1-normalized-promoted-columns.test.ts')) {
+  describe('Suite 73: D1 Promoted SQL Columns, Zero-Drift Hydration & Synonym Canonicalization (Point 9)', () => {
+    let savedGlobals: Record<string, any>;
+    const origEnv = { ...process.env };
+    const origFetch = global.fetch;
+
+    const withMockD1 = async (
+      handler: (sql: string, params: any[]) => any,
+      fn: (calls: Array<{ sql: string; params: any[] }>) => Promise<void>
+    ) => {
+      const calls: Array<{ sql: string; params: any[] }> = [];
+      process.env.CLOUDFLARE_ACCOUNT_ID = 'acct_test_p9';
+      process.env.CLOUDFLARE_API_TOKEN = 'tok_test_p9';
+      process.env.CLOUDFLARE_D1_DATABASE_ID = 'db_test_p9';
+      global.fetch = jest.fn(async (_url: any, init: any) => {
+        const body = JSON.parse(String(init?.body || '{}'));
+        const sql = String(body.sql || '');
+        const params = Array.isArray(body.params) ? body.params : [];
+        calls.push({ sql, params });
+        const out = handler(sql, params);
+        if (out?.ok === false) {
+          return {
+            ok: false,
+            status: 500,
+            text: async () => JSON.stringify({ success: false, errors: [{ message: 'D1 failure' }] }),
+            json: async () => ({ success: false }),
+          } as any;
+        }
+        return {
+          ok: true,
+          status: 200,
+          text: async () => JSON.stringify({ success: true, result: [{ results: out?.results ?? [] }] }),
+          json: async () => ({ success: true, result: [{ results: out?.results ?? [] }] }),
+        } as any;
+      }) as any;
+      try {
+        await fn(calls);
+      } finally {
+        global.fetch = origFetch;
+        process.env = { ...origEnv };
+      }
+    };
+
+    beforeEach(() => {
+      savedGlobals = __captureSuiteGlobals();
+    });
+
+    afterEach(() => {
+      __restoreSuiteGlobals(savedGlobals);
+      global.fetch = origFetch;
+      process.env = { ...origEnv };
+    });
+
+    test('D1 schema and ALTER TABLE migrations include all 30 promoted columns and new indexes', () => {
+      const schemaSql = D1_SCHEMA_STATEMENTS.join('\n');
+      const cfSrc = fs.readFileSync(path.join(process.cwd(), 'api/cloudflare.ts'), 'utf8');
+
+      const userPromoted = [
+        'wallet_cash_updated_at',
+        'wallet_cash_version',
+        'password_changed_at',
+        'two_factor_enabled',
+        'pin_code',
+        'biometrics_enabled',
+        'sensitive_action_lock_until',
+      ];
+      const contactPromoted = [
+        'is_friend',
+        'is_online',
+        'is_online_local',
+        'is_online_verified',
+        'total_given_usd',
+        'total_paid_usd',
+        'unfriended_at',
+        'archived_at',
+        'linked_user_id',
+        'linked_username',
+      ];
+      const txPromoted = [
+        'parent_debt_id',
+        'original_tx_id',
+        'debt_transaction_id',
+        'settled_at',
+        'is_archived',
+        'archived_at',
+        'is_direct_debt',
+        'is_request_cashflow',
+        'sender_user_id',
+        'target_user_id',
+        'tx_version',
+        'is_immutable',
+        'rejection_reason',
+      ];
+      expect(userPromoted.length + contactPromoted.length + txPromoted.length).toBe(30);
+
+      for (const col of userPromoted) {
+        expect(schemaSql).toContain(col);
+        expect(cfSrc).toContain(`ALTER TABLE users ADD COLUMN ${col}`);
+      }
+      for (const col of contactPromoted) {
+        expect(schemaSql).toContain(col);
+        expect(cfSrc).toContain(`ALTER TABLE contacts ADD COLUMN ${col}`);
+      }
+      for (const col of txPromoted) {
+        expect(schemaSql).toContain(col);
+        expect(cfSrc).toContain(`ALTER TABLE transactions ADD COLUMN ${col}`);
+      }
+
+      expect(schemaSql).toContain('idx_contacts_linked_user');
+      expect(schemaSql).toContain('idx_transactions_parent_debt');
+      expect(schemaSql).toContain('idx_transactions_original_tx');
+      expect(schemaSql).toContain('idx_transactions_sender_target');
+      expect(D1_CONTACT_COLUMNS).toHaveLength(23);
+      expect(D1_TX_COLUMNS).toHaveLength(39);
+    });
+
+    test('buildD1ContactRowParams and buildD1TransactionRowParams populate promoted columns, canonicalize synonyms, and clamp tx_version >= 0', () => {
+      const contact = {
+        id: 'c_syn',
+        username: 'ali_user',
+        isFriend: true,
+        isOnline: true,
+        isOnlineLocal: false,
+        isOnlineVerified: true,
+        totalGivenUSD: 150,
+        totalPaidUSD: 40,
+        unfriendedAt: '2026-09-01T00:00:00.000Z',
+        archivedAt: '2026-09-02T00:00:00.000Z',
+        onlineUserId: 'u_ali',
+      };
+      const cp = buildD1ContactRowParams('lk_p9', 'u1', contact);
+      expect(cp).toHaveLength(23);
+      expect(cp[3]).toBe('ali_user'); // username -> name canonicalization
+      expect(cp[10]).toBe(1); // is_friend
+      expect(cp[11]).toBe(1); // is_online
+      expect(cp[12]).toBe(0); // is_online_local
+      expect(cp[13]).toBe(1); // is_online_verified
+      expect(cp[14]).toBe(150); // total_given_usd
+      expect(cp[15]).toBe(40); // total_paid_usd
+      expect(cp[16]).toBe('2026-09-01T00:00:00.000Z'); // unfriended_at
+      expect(cp[17]).toBe('2026-09-02T00:00:00.000Z'); // archived_at
+      expect(cp[18]).toBe('u_ali'); // linked_user_id from onlineUserId
+      expect(cp[19]).toBe('ali_user'); // linked_username
+
+      const tx = {
+        id: 'tx_syn',
+        contactId: 'c_syn',
+        contactName: 'Ali',
+        signedAmount: -90,
+        originalCurrency: 'EUR',
+        type: 'BORROWED',
+        notes: 'Rent split',
+        repayments: [{ repaymentId: 'r1', amount: 30 }],
+        debtTransactionId: 'debt_orig_9',
+        parentDebtId: 'parent_7',
+        settledAt: '2026-10-01T00:00:00.000Z',
+        isArchived: true,
+        archivedAt: '2026-10-02T00:00:00.000Z',
+        isDirectDebt: true,
+        isRequestCashflow: false,
+        senderUserId: 'u1',
+        targetUserId: 'u_ali',
+        txVersion: -5,
+        isImmutable: true,
+        rejectionReason: 'Mismatch',
+      };
+      const tp = buildD1TransactionRowParams('lk_p9', 'u1', tx);
+      expect(tp).toHaveLength(39);
+      expect(tp[7]).toBe('EUR'); // currency from originalCurrency
+      expect(tp[8]).toBe('BORROWED'); // flow_type from type
+      expect(tp[12]).toBe('Rent split'); // note from notes
+      expect(tp[15]).toBe('EUR'); // original_currency
+      expect(JSON.parse(tp[20])).toEqual([{ repaymentId: 'r1', amount: 30 }]); // repayment_history from repayments
+      expect(tp[23]).toBe('parent_7');
+      expect(tp[24]).toBeNull(); // original_tx_id must NOT be copied from debtTransactionId
+      expect(tp[25]).toBe('debt_orig_9'); // debt_transaction_id stays distinct
+      expect(tp[26]).toBe('2026-10-01T00:00:00.000Z');
+      expect(tp[27]).toBe(1);
+      expect(tp[28]).toBe('2026-10-02T00:00:00.000Z');
+      expect(tp[29]).toBe(1);
+      expect(tp[30]).toBe(0);
+      expect(tp[31]).toBe('u1');
+      expect(tp[32]).toBe('u_ali');
+      expect(tp[33]).toBe(0); // clamped >= 0
+      expect(tp[34]).toBe(1);
+      expect(tp[35]).toBe('Mismatch');
+
+      // Contact.userId must populate linked_user_id even when linkedUserId is absent
+      const realOnlineContact = { id: 'c_real', name: 'Mona', userId: 'u_mona', username: 'mona_99', isFriend: true, isOnline: true };
+      const rcp = buildD1ContactRowParams('lk_p9', 'u1', realOnlineContact);
+      expect(rcp[18]).toBe('u_mona');
+      expect(rcp[19]).toBe('mona_99');
+
+      // Settlement tx: originalTxId & debtTransactionId stay strictly distinct, and type='SETTLEMENT' is NOT copied into flow_type
+      const settleTx = {
+        id: 'tx_s1',
+        contactId: 'c_real',
+        contactName: 'Mona',
+        signedAmount: 50,
+        type: 'SETTLEMENT',
+        originalTxId: 'tx-settle-mirror-1',
+        status: 'SETTLED',
+      };
+      const stp = buildD1TransactionRowParams('lk_p9', 'u1', settleTx);
+      expect(stp[8]).toBeNull(); // flow_type must NOT become 'SETTLEMENT'
+      expect(stp[24]).toBe('tx-settle-mirror-1');
+      expect(stp[25]).toBeNull(); // debt_transaction_id must NOT become 'tx-settle-mirror-1'
+    });
+
+    test('SQL columns authoritatively override stale raw_data for contacts, transactions, and users (zero drift)', () => {
+      const staleContactRow = {
+        id: 'lk::c1',
+        name: 'Fresh SQL Name',
+        net_balance: 321.5,
+        is_archived: 1,
+        is_friend: 1,
+        is_online: 1,
+        is_online_verified: 1,
+        total_given_usd: 500,
+        total_paid_usd: 178.5,
+        linked_user_id: 'u_fresh',
+        linked_username: 'fresh_user',
+        raw_data: JSON.stringify({
+          id: 'c1',
+          name: 'Stale JSON Name',
+          netBalanceUSD: -999,
+          isArchived: false,
+          isFriend: false,
+          isOnline: false,
+          isOnlineVerified: false,
+          totalGivenUSD: 1,
+          totalPaidUSD: 0,
+        }),
+      };
+      const hydratedContact = applyD1ContactSqlColumns(staleContactRow)!;
+      expect(hydratedContact.name).toBe('Fresh SQL Name');
+      expect(hydratedContact.netBalanceUSD).toBe(321.5);
+      expect(hydratedContact.isArchived).toBe(true);
+      expect(hydratedContact.isFriend).toBe(true);
+      expect(hydratedContact.isOnline).toBe(true);
+      expect(hydratedContact.isOnlineVerified).toBe(true);
+      expect(hydratedContact.totalGivenUSD).toBe(500);
+      expect(hydratedContact.totalPaidUSD).toBe(178.5);
+      expect(hydratedContact.linkedUserId).toBe('u_fresh');
+      expect(hydratedContact.userId).toBe('u_fresh');
+      expect(hydratedContact.linkedUsername).toBe('fresh_user');
+      expect(hydratedContact.username).toBe('fresh_user');
+
+      const staleTxRow = {
+        id: 'lk::tx1',
+        tx_id: 'tx1',
+        contact_name: 'Updated Contact',
+        signed_amount: 88,
+        currency: 'SAR',
+        flow_type: 'LENT',
+        status: 'SETTLED',
+        settled: 1,
+        parent_debt_id: 'p_sql',
+        original_tx_id: 'orig_sql',
+        debt_transaction_id: null,
+        tx_version: 4,
+        is_immutable: 1,
+        rejection_reason: 'Updated reason',
+        raw_data: JSON.stringify({
+          id: 'tx1',
+          contactName: 'Old Contact',
+          signedAmount: 10,
+          currency: 'USD',
+          status: 'PENDING',
+          settled: false,
+          txVersion: 1,
+          isImmutable: false,
+        }),
+      };
+      const hydratedTx = applyD1TransactionSqlColumns(staleTxRow)!;
+      expect(hydratedTx.contactName).toBe('Updated Contact');
+      expect(hydratedTx.signedAmount).toBe(88);
+      expect(hydratedTx.currency).toBe('SAR');
+      expect(hydratedTx.originalCurrency).toBe('SAR');
+      expect(hydratedTx.flowType).toBe('LENT');
+      expect(hydratedTx.status).toBe('SETTLED');
+      expect(hydratedTx.settled).toBe(true);
+      expect(hydratedTx.parentDebtId).toBe('p_sql');
+      expect(hydratedTx.originalTxId).toBe('orig_sql');
+      expect(hydratedTx.debtTransactionId).toBeUndefined(); // stays distinct!
+      expect(hydratedTx.txVersion).toBe(4);
+      expect(hydratedTx.isImmutable).toBe(true);
+      expect(hydratedTx.rejectionReason).toBe('Updated reason');
+
+      const settleHydrated = applyD1TransactionSqlColumns({
+        id: 'lk::s1',
+        tx_id: 's1',
+        flow_type: null,
+        original_tx_id: 'tx-settle-1',
+        raw_data: JSON.stringify({ id: 's1', type: 'SETTLEMENT' }),
+      })!;
+      expect(settleHydrated.type).toBe('SETTLEMENT');
+      expect(settleHydrated.flowType).toBeUndefined();
+      expect(settleHydrated.originalTxId).toBe('tx-settle-1');
+      expect(settleHydrated.debtTransactionId).toBeUndefined();
+
+      const staleUser: any = {
+        id: 'u1',
+        walletCash: 5,
+        walletCurrency: 'USD',
+        preferredCurrency: 'USD',
+        emailVerified: false,
+        walletCashVersion: 1,
+        twoFactorEnabled: false,
+        biometricsEnabled: false,
+        pinCode: '0000',
+      };
+      const hydratedUser = applyD1UserSqlColumns(staleUser, {
+        wallet_cash: 750.25,
+        wallet_currency: 'EUR',
+        currency: 'SAR',
+        email_verified: 1,
+        wallet_cash_updated_at: 1735490000000,
+        wallet_cash_version: 9,
+        password_changed_at: '2026-11-01T00:00:00.000Z',
+        two_factor_enabled: 1,
+        pin_code: 'hashed_pin',
+        biometrics_enabled: 1,
+        sensitive_action_lock_until: 1735500000000,
+      });
+      expect(hydratedUser.walletCash).toBe(750.25);
+      expect(hydratedUser.walletCurrency).toBe('EUR');
+      expect(hydratedUser.preferredCurrency).toBe('SAR');
+      expect(hydratedUser.emailVerified).toBe(true);
+      expect(hydratedUser.walletCashUpdatedAt).toBe(1735490000000);
+      expect(hydratedUser.walletCashVersion).toBe(9);
+      expect(hydratedUser.passwordChangedAt).toBe(Date.parse('2026-11-01T00:00:00.000Z'));
+      expect(hydratedUser.twoFactorEnabled).toBe(true);
+      expect(hydratedUser.pinCode).toBe('hashed_pin');
+      expect(hydratedUser.biometricsEnabled).toBe(true);
+      expect(hydratedUser.sensitiveActionLockUntil).toBe(1735500000000);
+    });
+
+    test('compact payloads strip promoted keys (keeping non-FlowType type) and hydrateD1LedgerRows reconstructs rows with raw_data=NULL including Point 7 children', async () => {
+      const compactC = buildD1CompactContactPayload({
+        id: 'c_cmp',
+        name: 'DropMe',
+        isFriend: true,
+        totalGivenUSD: 99,
+        extraTag: 'vip',
+      });
+      expect(compactC).toEqual({ id: 'c_cmp', extraTag: 'vip' });
+
+      const compactT = buildD1CompactTxPayload({
+        id: 't_cmp',
+        contactId: 'c_cmp',
+        signedAmount: 25,
+        repayments: [],
+        repaymentHistory: [],
+        originalTxId: 'o1',
+        debtTransactionId: 'o1',
+        flowType: 'LENT',
+        type: 'LENT',
+        note: 'n',
+        notes: 'n',
+        customMeta: { source: 'mobile' },
+      });
+      expect(compactT).toEqual({ id: 't_cmp', customMeta: { source: 'mobile' } });
+
+      const compactSettle = buildD1CompactTxPayload({
+        id: 't_set',
+        type: 'SETTLEMENT',
+        originalTxId: 'tx-settle-9',
+        debtTransactionId: 'tx-debt-9',
+      });
+      expect(compactSettle).toEqual({ id: 't_set', type: 'SETTLEMENT' });
+
+      await withMockD1(
+        (sql) => {
+          if (sql.includes('FROM contacts WHERE ledger_key IN (')) {
+            return {
+              results: [{
+                id: 'lk_null::c_null',
+                ledger_key: 'lk_null',
+                name: 'SQL Only Contact',
+                net_balance: -55,
+                is_friend: 1,
+                is_online: 1,
+                raw_data: null,
+              }],
+            };
+          }
+          if (sql.includes('FROM transactions WHERE ledger_key IN (')) {
+            return {
+              results: [{
+                id: 'lk_null::tx_null',
+                ledger_key: 'lk_null',
+                tx_id: 'tx_null',
+                contact_id: 'c_null',
+                contact_name: 'SQL Only Contact',
+                signed_amount: -55,
+                currency: 'USD',
+                flow_type: 'BORROWED',
+                status: 'PENDING',
+                parent_debt_id: 'p_null',
+                tx_version: 2,
+                raw_data: null,
+              }],
+            };
+          }
+          if (sql.includes('FROM transaction_repayments')) {
+            return {
+              results: [{
+                id: 'lk_null::tx_null::rp1',
+                tx_row_id: 'lk_null::tx_null',
+                repayment_id: 'rp1',
+                amount: 15,
+                currency: 'USD',
+                date: '2026-12-01',
+                is_waiver: 0,
+              }],
+            };
+          }
+          return { results: [] };
+        },
+        async () => {
+          const hydrated = await hydrateD1LedgerRows([
+            {
+              ledger_key: 'lk_null',
+              data: JSON.stringify({ userId: 'u1', storageVersion: 2, contacts: [], transactions: [] }),
+            },
+          ]);
+          const entry = hydrated[0].entry;
+          expect(entry.contacts).toHaveLength(1);
+          expect(entry.contacts[0]).toMatchObject({
+            id: 'c_null',
+            name: 'SQL Only Contact',
+            netBalanceUSD: -55,
+            isFriend: true,
+            isOnline: true,
+          });
+          expect(entry.transactions).toHaveLength(1);
+          expect(entry.transactions[0]).toMatchObject({
+            id: 'tx_null',
+            contactId: 'c_null',
+            signedAmount: -55,
+            flowType: 'BORROWED',
+            parentDebtId: 'p_null',
+            txVersion: 2,
+          });
+          expect(entry.transactions[0].repaymentHistory).toEqual([
+            expect.objectContaining({ repaymentId: 'rp1', amount: 15 }),
+          ]);
+        }
+      );
+    });
+  });
+}
+
+if (__shouldRunExperimentalSuite(74, 'd1-normalized-no-manual-kv-indexes.test.ts')) {
+  describe('Suite 74: Removal of Manual KV Index Keys When D1 SQL Is Configured (Point 10)', () => {
+    let savedGlobals: Record<string, any>;
+
+    beforeEach(() => {
+      savedGlobals = __captureSuiteGlobals();
+    });
+
+    afterEach(() => {
+      __restoreSuiteGlobals(savedGlobals);
+    });
+
+    test('all 4 manual KV index prefixes are strictly gated behind !cfg.d1DatabaseId for reads/writes and retain purge cleanup', () => {
+      const apiSrc = fs.readFileSync(path.join(process.cwd(), 'api/index.ts'), 'utf8');
+      const cfSrc = fs.readFileSync(path.join(process.cwd(), 'api/cloudflare.ts'), 'utf8');
+
+      // 1) saveFriendRequestRecords skips fairshare_freq_idx:* in D1 mode
+      const saveFreqBlock = apiSrc.slice(
+        apiSrc.indexOf('Point 10: Manual fairshare_freq_idx:*'),
+        apiSrc.indexOf('deleteCloudflareKV(`fairshare_freq:', apiSrc.indexOf('Point 10: Manual fairshare_freq_idx:*'))
+      );
+      expect(saveFreqBlock).toContain('if (!cfg.d1DatabaseId)');
+      expect(saveFreqBlock).toContain('fairshare_freq_idx:');
+
+      // 2) findUserByIdentifierAsync skips fairshare_user_idx_name:* / email:* in D1 mode
+      const lookupUserBlock = apiSrc.slice(
+        apiSrc.indexOf('Point 10: Skip manual fairshare_user_idx_name:*'),
+        apiSrc.indexOf('return kvUser && kvUser.id ? kvUser : null;')
+      );
+      expect(lookupUserBlock).toContain('if (!cfg.d1DatabaseId)');
+      expect(lookupUserBlock).toContain('fairshare_user_idx_name:');
+      expect(lookupUserBlock).toContain('fairshare_user_idx_email:');
+
+      // 3) saveUserRecord skips writing fairshare_user_idx_name:* / email:* in D1 mode
+      const saveUserBlock = apiSrc.slice(
+        apiSrc.indexOf('Point 10: Only write manual fairshare_user_idx_name:*'),
+        apiSrc.indexOf('await Promise.all(kvOps);', apiSrc.indexOf('Point 10: Only write manual fairshare_user_idx_name:*'))
+      );
+      expect(saveUserBlock).toContain('if (!cfg.d1DatabaseId)');
+      expect(saveUserBlock).toContain('putCloudflareKV(`fairshare_user_idx_name:');
+      expect(saveUserBlock).toContain('putCloudflareKV(`fairshare_user_idx_email:');
+
+      // 4) deleteLedgerKeys & saveLedgerKeys skip fairshare_user_ledger_keys:* in D1 mode
+      const saveLedgerBlock = apiSrc.slice(
+        apiSrc.indexOf('Point 10: Skip manual fairshare_user_ledger_keys:*'),
+        apiSrc.indexOf('for (const [lk, entry] of entriesList)', apiSrc.indexOf('Point 10: Skip manual fairshare_user_ledger_keys:*'))
+      );
+      expect(saveLedgerBlock).toContain('if (!cfg.d1DatabaseId && kvOwnerKeyUpdates.size > 0)');
+
+      const delLedgerStart = apiSrc.indexOf('async function deleteLedgerKeys');
+      const delLedgerEnd = apiSrc.indexOf('async function saveLedgerKeys');
+      const delLedgerBlock = apiSrc.slice(delLedgerStart, delLedgerEnd);
+      expect(delLedgerBlock).toContain('if (!cfg.d1DatabaseId)');
+      expect(delLedgerBlock).toContain('fairshare_user_ledger_keys:');
+
+      // 5) clearCloudflareDatabase retains purge prefixes so legacy index keys are always swept on reset
+      expect(cfSrc).toContain("'fairshare_user_ledger_keys:'");
+      expect(cfSrc).toContain("'fairshare_freq_idx:'");
+      expect(cfSrc).toContain("'fairshare_user_'");
+
+      // 6) loadUserLedgers calls loadKVUserLedgers ONLY in the else-if branch when !cfg.d1DatabaseId
+      const loadLedgersStart = apiSrc.indexOf('if (cfg.d1DatabaseId) {');
+      expect(loadLedgersStart).toBeGreaterThan(-1);
+      expect(apiSrc).toContain('} else if (cfg.kvNamespaceId) {\n        await loadKVUserLedgers();');
+
+      // 7) Ensure no unguarded putCloudflareKV writes exist for any of the 4 manual index keys
+      const putIdxMatches = apiSrc.match(/putCloudflareKV\(`fairshare_(user_idx_email|user_idx_name|user_ledger_keys|freq_idx):/g) || [];
+      expect(putIdxMatches).toHaveLength(3); // ONLY the 3 guarded saveUserRecord lines (user_idx_name, user_idx_email, canonEmail)
+    });
+  });
+}
+
+
