@@ -69,6 +69,8 @@ interface QuickInputModalProps {
   unfriendedPeers?: string[];
   currentUsername?: string;
   currentAccountName?: string;
+  currentUserId?: string;
+  currentAccountId?: string;
   onOpenFriendRequests?: () => void;
   onOpenAddContact?: (initialName?: string) => void;
   walletCash?: number;
@@ -93,6 +95,8 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
   unfriendedPeers = [],
   currentUsername = '',
   currentAccountName = '',
+  currentUserId = '',
+  currentAccountId = '',
   onOpenFriendRequests,
   onOpenAddContact,
   walletCash = 0,
@@ -140,13 +144,19 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
     }
     let cancelled = false;
     setIsLoadingOnlineFriends(true);
-    apiService.getFriendRequests(curUser, sessionUser?.id).then((res: any) => {
-      if (!cancelled && res && Array.isArray(res.friends)) {
-        setOnlineFriends(sanitizeFriendsList(res.friends));
+    (async () => {
+      try {
+        const res: any = await apiService.getFriendRequests(curUser, sessionUser?.id, {
+          limit: 50,
+        });
+        if (!cancelled && res && Array.isArray(res.friends)) {
+          setOnlineFriends(sanitizeFriendsList(res.friends));
+        }
+      } catch {}
+      finally {
+        if (!cancelled) setIsLoadingOnlineFriends(false);
       }
-    }).catch(() => {}).finally(() => {
-      if (!cancelled) setIsLoadingOnlineFriends(false);
-    });
+    })();
     return () => {
       cancelled = true;
       setIsLoadingOnlineFriends(false);
@@ -487,16 +497,71 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
     setHasDraftLoaded(false);
   };
 
+  const [serverAutocompleteContacts, setServerAutocompleteContacts] = useState<Contact[]>([]);
+  const isFriendAutocompleteMode =
+    activeSyncMode === 'ONLINE' &&
+    ((entryMode === 'DEBT' && onlineDebtType === 'REQUEST') ||
+      (entryMode === 'DIRECT' && onlineCashflowType === 'REQUEST'));
+
+  useEffect(() => {
+    const q = contactInput.trim().replace(/^@+/, '');
+    if (!isOpen || activeSyncMode !== 'ONLINE' || !effectiveNetworkOnline || q.length < 1) {
+      setServerAutocompleteContacts([]);
+      return;
+    }
+    const effectiveUid = currentUserId || apiService.getCurrentSession()?.user?.id || '';
+    if (!effectiveUid) {
+      setServerAutocompleteContacts([]);
+      return;
+    }
+    const controller = new AbortController();
+    const timer = window.setTimeout(async () => {
+      try {
+        const res = await apiService.searchContacts({
+          userId: effectiveUid,
+          accountId: currentAccountId || undefined,
+          q,
+          limit: 20,
+          isArchived: false,
+          isFriend: isFriendAutocompleteMode ? true : false,
+          signal: controller.signal,
+        });
+        if (!controller.signal.aborted) {
+          setServerAutocompleteContacts(res.success && Array.isArray(res.items) ? (res.items as Contact[]) : []);
+        }
+      } catch {
+        if (!controller.signal.aborted) setServerAutocompleteContacts([]);
+      }
+    }, 250);
+    return () => {
+      window.clearTimeout(timer);
+      controller.abort();
+    };
+  }, [isOpen, activeSyncMode, effectiveNetworkOnline, contactInput, currentUserId, currentAccountId, isFriendAutocompleteMode]);
+
   const filteredContacts = useMemo(() => {
+    const mergedContacts = [...contacts];
+    const seenIds = new Set(contacts.map((c) => c.id));
+    for (const sc of serverAutocompleteContacts) {
+      if (sc && sc.id && !sc.isArchived && !seenIds.has(sc.id)) {
+        seenIds.add(sc.id);
+        mergedContacts.push(sc);
+      }
+    }
     const baseContacts = activeSyncMode === 'ONLINE'
-      ? contacts.filter((c) => isLocalContact(c) && !c.isArchived)
-      : contacts.filter((c) => !c.isArchived);
+      ? mergedContacts.filter((c) => isLocalContact(c) && !c.isArchived)
+      : mergedContacts.filter((c) => !c.isArchived);
 
     if (!contactInput.trim()) return baseContacts;
-    return baseContacts.filter((c) =>
-      c.name.toLowerCase().includes(contactInput.toLowerCase().trim())
-    );
-  }, [contacts, contactInput, activeSyncMode]);
+    const tokens = contactInput.toLowerCase().trim().split(/\s+/).filter(Boolean).slice(0, 6);
+    return baseContacts.filter((c) => {
+      const hay = [c.name, c.notes, c.phone, (c as any).email, (c as any).customCategory]
+        .filter(Boolean)
+        .join(' ')
+        .toLowerCase();
+      return tokens.every((tok) => hay.includes(tok));
+    });
+  }, [contacts, serverAutocompleteContacts, contactInput, activeSyncMode]);
 
   const filteredFriends = useMemo(() => {
     const curSession = apiService.getCurrentSession();
@@ -506,8 +571,27 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
     const curEmail = (curSession?.user?.email || '').toLowerCase().trim();
     const curAccount = (currentAccountName || '').toLowerCase().trim().replace(/^@+/, '');
 
+    const unfriendedSet = new Set((unfriendedPeers || []).map((u) => String(u || '').replace(/^@+/, '').toLowerCase().trim()).filter(Boolean));
+    const combinedFriends = new Set<string>(onlineFriends);
+    const serverFriendMap = new Map<string, Contact>();
+    for (const sc of serverAutocompleteContacts) {
+      if (!sc || sc.isArchived || !isFriendContact(sc)) continue;
+      const handle = String((sc as any).linkedUsername || sc.username || '').replace(/^@+/, '').toLowerCase().trim();
+      if (handle && !unfriendedSet.has(handle)) {
+        combinedFriends.add(handle);
+        serverFriendMap.set(handle, sc);
+      }
+    }
+    const localFriendByHandle = new Map<string, Contact>();
+    for (const c of contacts) {
+      if (!c || c.isArchived || !isFriendContact(c)) continue;
+      const handle = String((c as any).linkedUsername || c.username || '').replace(/^@+/, '').toLowerCase().trim();
+      if (handle) localFriendByHandle.set(handle, c);
+    }
+
     const q = contactInput.replace(/^@/, '').toLowerCase().trim();
-    return onlineFriends.filter((f) => {
+    const tokens = q ? q.split(/\s+/).filter(Boolean).slice(0, 6) : [];
+    return Array.from(combinedFriends).filter((f) => {
       const cleanF = f.toLowerCase().trim().replace(/^@+/, '');
       if (!cleanF) return false;
       if (
@@ -519,10 +603,25 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
       ) {
         return false;
       }
-      if (!q) return true;
-      return cleanF.includes(q);
+      if (tokens.length === 0) return true;
+      const meta = serverFriendMap.get(cleanF) || localFriendByHandle.get(cleanF);
+      const hay = [
+        cleanF,
+        meta?.name,
+        meta?.notes,
+        meta?.phone,
+        (meta as any)?.email,
+        (meta as any)?.customCategory,
+      ]
+        .filter(Boolean)
+        .join(' ')
+        .toLowerCase();
+      return tokens.every((tok) => {
+        const handleTok = tok.replace(/^@+/, '');
+        return hay.includes(tok) || (Boolean(handleTok) && cleanF.includes(handleTok));
+      });
     });
-  }, [onlineFriends, contactInput, currentUsername, currentAccountName]);
+  }, [onlineFriends, serverAutocompleteContacts, contacts, unfriendedPeers, contactInput, currentUsername, currentAccountName]);
 
   const handleAmountChange = (val: string) => {
     setDuplicateWarning(null);

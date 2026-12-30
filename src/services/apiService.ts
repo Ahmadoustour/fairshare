@@ -5697,6 +5697,7 @@ export const apiService = {
     unchanged?: boolean;
     syncVersion?: string;
     totalCount?: number;
+    unreadCount?: number;
     hasMore?: boolean;
     nextCursor?: string | null;
     notifications: any[];
@@ -5709,13 +5710,13 @@ export const apiService = {
     const callerManagesVersion = options?.sinceVersion !== undefined;
     const versionKey = `notifs:${userId || ''}:${username.toLowerCase()}`;
     const isPaged = options?.limit !== undefined || Boolean(options?.cursor) || Boolean(options?.since);
-    const effSinceVersion = isPaged
-      ? ''
-      : callerManagesVersion
-        ? (options?.sinceVersion || '')
+    const effSinceVersion = callerManagesVersion
+      ? (options?.sinceVersion || '')
+      : isPaged
+        ? ''
         : (options?.useDelta ? (syncVersionCache.get(versionKey) || '') : '');
     const dedupeKey = isPaged
-      ? `getServerNotifications:${userId || ''}:${username.toLowerCase()}:p:${options?.limit ?? ''}:${options?.cursor ?? ''}:${options?.since ?? ''}`
+      ? `getServerNotifications:${userId || ''}:${username.toLowerCase()}:p:${options?.limit ?? ''}:${options?.cursor ?? ''}:${options?.since ?? ''}:${effSinceVersion}`
       : `getServerNotifications:${userId || ''}:${username.toLowerCase()}:${options?.useDelta ? 'd' : 'f'}:${effSinceVersion}`;
     return dedupeRead(dedupeKey, async () => {
     const doFetch = async () => {
@@ -5776,6 +5777,7 @@ export const apiService = {
             unchanged: true,
             syncVersion: data.syncVersion,
             totalCount: typeof data.totalCount === 'number' ? data.totalCount : undefined,
+            unreadCount: typeof data.unreadCount === 'number' ? data.unreadCount : undefined,
             notifications: [],
             deletedIds: [],
           };
@@ -5784,6 +5786,7 @@ export const apiService = {
           success: Boolean(data?.success),
           syncVersion: data?.syncVersion,
           totalCount: typeof data?.totalCount === 'number' ? data.totalCount : undefined,
+          unreadCount: typeof data?.unreadCount === 'number' ? data.unreadCount : undefined,
           hasMore: Boolean(data?.hasMore),
           nextCursor: data?.nextCursor ?? null,
           notifications: Array.isArray(data?.notifications) ? data.notifications : [],
@@ -5810,6 +5813,214 @@ export const apiService = {
     }
     return { success: false, notifications: [], deletedIds: [] };
     });
+  },
+
+  /**
+   * Fetch a paginated slice of transactions from the server (D1 SQL LIMIT/OFFSET + summary)
+   */
+  async getTransactionsPage(params: {
+    userId?: string;
+    accountId?: string;
+    limit?: number;
+    cursor?: string | null;
+    contactId?: string;
+    status?: string;
+    flowType?: string;
+    isArchived?: boolean;
+    settled?: boolean;
+    q?: string;
+    signal?: AbortSignal;
+  }): Promise<{
+    success: boolean;
+    items: any[];
+    totalCount: number;
+    hasMore: boolean;
+    nextCursor: string | null;
+    summary?: { totalCount: number; settledCount: number; pendingCount: number; netBalanceUSD: number };
+    source?: string;
+    retryable?: boolean;
+    error?: string;
+  }> {
+    if (isOfflineNetworkFastFail()) {
+      return { success: false, items: [], totalCount: 0, hasMore: false, nextCursor: null, retryable: true, error: 'Offline' };
+    }
+    const query = new URLSearchParams();
+    if (params.userId) query.set('userId', params.userId);
+    if (params.accountId) query.set('accountId', params.accountId);
+    query.set('limit', String(Math.max(1, Math.min(200, Math.floor(params.limit ?? 40)))));
+    if (params.cursor) query.set('cursor', params.cursor);
+    if (params.contactId) query.set('contactId', params.contactId);
+    if (params.status) query.set('status', params.status);
+    if (params.flowType) query.set('flowType', params.flowType);
+    if (params.isArchived !== undefined) query.set('isArchived', String(params.isArchived));
+    if (params.settled !== undefined) query.set('settled', String(params.settled));
+    if (params.q) query.set('q', params.q);
+    try {
+      const endpoint = params.q ? '/api/transactions/search' : '/api/transactions/page';
+      const res = await fetch(`${endpoint}?${query.toString()}`, {
+        method: 'GET',
+        headers: getAuthHeadersSnapshot(undefined, params.userId),
+        credentials: 'include',
+        signal: params.signal,
+      });
+      const data = await res.json().catch(() => null);
+      if (!res.ok || !data?.success) {
+        return {
+          success: false,
+          items: [],
+          totalCount: 0,
+          hasMore: false,
+          nextCursor: null,
+          retryable: Boolean(data?.retryable || res.status >= 500),
+          error: data?.error || 'Unable to load transactions',
+        };
+      }
+      return {
+        success: true,
+        items: Array.isArray(data.items) ? data.items : [],
+        totalCount: Number(data.totalCount ?? 0) || 0,
+        hasMore: Boolean(data.hasMore),
+        nextCursor: data.nextCursor ?? null,
+        summary: data.summary,
+        source: data.source,
+      };
+    } catch (err: any) {
+      if (err?.name === 'AbortError') {
+        return { success: false, items: [], totalCount: 0, hasMore: false, nextCursor: null, error: 'aborted' };
+      }
+      return { success: false, items: [], totalCount: 0, hasMore: false, nextCursor: null, retryable: true, error: 'Network error' };
+    }
+  },
+
+  async searchTransactions(params: {
+    userId?: string;
+    accountId?: string;
+    q: string;
+    limit?: number;
+    cursor?: string | null;
+    isArchived?: boolean;
+    signal?: AbortSignal;
+  }) {
+    return this.getTransactionsPage({ ...params, q: params.q });
+  },
+
+  /**
+   * Fetch a paginated slice (or server-side search) of contacts from the server
+   */
+  async getContactsPage(params: {
+    userId?: string;
+    accountId?: string;
+    limit?: number;
+    cursor?: string | null;
+    isArchived?: boolean;
+    isFriend?: boolean;
+    q?: string;
+    signal?: AbortSignal;
+  }): Promise<{
+    success: boolean;
+    items: any[];
+    totalCount: number;
+    hasMore: boolean;
+    nextCursor: string | null;
+    source?: string;
+    retryable?: boolean;
+    error?: string;
+  }> {
+    if (isOfflineNetworkFastFail()) {
+      return { success: false, items: [], totalCount: 0, hasMore: false, nextCursor: null, retryable: true, error: 'Offline' };
+    }
+    const query = new URLSearchParams();
+    if (params.userId) query.set('userId', params.userId);
+    if (params.accountId) query.set('accountId', params.accountId);
+    query.set('limit', String(Math.max(1, Math.min(200, Math.floor(params.limit ?? 40)))));
+    if (params.cursor) query.set('cursor', params.cursor);
+    if (params.isArchived !== undefined) query.set('isArchived', String(params.isArchived));
+    if (params.isFriend !== undefined) query.set('isFriend', String(params.isFriend));
+    if (params.q) query.set('q', params.q);
+    try {
+      const endpoint = params.q ? '/api/contacts/search' : '/api/contacts/page';
+      const res = await fetch(`${endpoint}?${query.toString()}`, {
+        method: 'GET',
+        headers: getAuthHeadersSnapshot(undefined, params.userId),
+        credentials: 'include',
+        signal: params.signal,
+      });
+      const data = await res.json().catch(() => null);
+      if (!res.ok || !data?.success) {
+        return {
+          success: false,
+          items: [],
+          totalCount: 0,
+          hasMore: false,
+          nextCursor: null,
+          retryable: Boolean(data?.retryable || res.status >= 500),
+          error: data?.error || 'Unable to load contacts',
+        };
+      }
+      return {
+        success: true,
+        items: Array.isArray(data.items) ? data.items : [],
+        totalCount: Number(data.totalCount ?? 0) || 0,
+        hasMore: Boolean(data.hasMore),
+        nextCursor: data.nextCursor ?? null,
+        source: data.source,
+      };
+    } catch (err: any) {
+      if (err?.name === 'AbortError') {
+        return { success: false, items: [], totalCount: 0, hasMore: false, nextCursor: null, error: 'aborted' };
+      }
+      return { success: false, items: [], totalCount: 0, hasMore: false, nextCursor: null, retryable: true, error: 'Network error' };
+    }
+  },
+
+  async searchContacts(params: {
+    userId?: string;
+    accountId?: string;
+    q: string;
+    limit?: number;
+    cursor?: string | null;
+    isArchived?: boolean;
+    isFriend?: boolean;
+    signal?: AbortSignal;
+  }) {
+    return this.getContactsPage({ ...params, q: params.q });
+  },
+
+  async searchUsers(params: {
+    q: string;
+    userId?: string;
+    signal?: AbortSignal;
+  }): Promise<{
+    success: boolean;
+    users: Array<{ id?: string; username: string; name?: string; avatarColor?: string; avatarImage?: string }>;
+    error?: string;
+  }> {
+    const cleanQ = String(params.q || '').trim().replace(/^@+/, '');
+    if (cleanQ.length < 2 || isOfflineNetworkFastFail()) {
+      return { success: true, users: [] };
+    }
+    try {
+      const query = new URLSearchParams({ q: cleanQ });
+      const res = await fetch(`/api/users/search?${query.toString()}`, {
+        method: 'GET',
+        headers: getAuthHeadersSnapshot(undefined, params.userId),
+        credentials: 'include',
+        signal: params.signal,
+      });
+      const data = await res.json().catch(() => null);
+      if (!res.ok || !data?.success) {
+        return { success: false, users: [], error: data?.error || 'Search failed' };
+      }
+      return {
+        success: true,
+        users: Array.isArray(data.users) ? data.users : [],
+      };
+    } catch (err: any) {
+      if (err?.name === 'AbortError') {
+        return { success: false, users: [], error: 'aborted' };
+      }
+      return { success: false, users: [], error: 'Network error' };
+    }
   },
 
   /**

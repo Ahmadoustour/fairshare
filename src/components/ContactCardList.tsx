@@ -58,6 +58,7 @@ import {
 } from '../utils/debtMatching';
 import { matchesContact } from '../utils/searchUtils';
 import { storageService } from '../services/storageService';
+import { apiService } from '../services/apiService';
 import { DEFAULT_AVATAR_COLOR, getAvatarBgClass, resolveContactAvatar } from '../utils/avatarColors';
 import { ContactCardsSkeleton } from './Skeletons';
 
@@ -83,6 +84,7 @@ interface ContactCardListProps {
   currentAccountName?: string;
   currentUserEmail?: string;
   currentUserId?: string;
+  currentAccountId?: string;
   walletCash?: number;
   walletCurrency?: CurrencyCode;
   viewCategory?: ContactsViewCategory;
@@ -114,6 +116,7 @@ export const ContactCardList: React.FC<ContactCardListProps> = ({
   currentAccountName,
   currentUserEmail,
   currentUserId,
+  currentAccountId,
   walletCash,
   walletCurrency,
   viewCategory: controlledViewCategory,
@@ -135,6 +138,10 @@ export const ContactCardList: React.FC<ContactCardListProps> = ({
   // Search state for contacts
   const [contactSearchQuery, setContactSearchQuery] = useState('');
   const deferredContactSearchQuery = useDeferredValue(contactSearchQuery);
+  const CONTACTS_PAGE_SIZE = 30;
+  const [visibleContactsCount, setVisibleContactsCount] = useState(CONTACTS_PAGE_SIZE);
+  const [serverSearchContacts, setServerSearchContacts] = useState<Contact[]>([]);
+  const [isSearchingServerContacts, setIsSearchingServerContacts] = useState(false);
 
   // Track expanded contact
   const [expandedContactId, setExpandedContactId] = useState<string | null>(initialExpandedContactId);
@@ -196,9 +203,61 @@ export const ContactCardList: React.FC<ContactCardListProps> = ({
     onViewCategoryChange?.(cat);
   };
 
+  useEffect(() => {
+    setServerSearchContacts([]);
+    setIsSearchingServerContacts(false);
+    setVisibleContactsCount(CONTACTS_PAGE_SIZE);
+  }, [currentAccountId, currentUserId]);
+
+  useEffect(() => {
+    setVisibleContactsCount(CONTACTS_PAGE_SIZE);
+  }, [viewCategory, deferredContactSearchQuery]);
+
+  useEffect(() => {
+    const q = deferredContactSearchQuery.trim();
+    if (activeSyncMode !== 'ONLINE' || q.length < 1) {
+      setServerSearchContacts([]);
+      setIsSearchingServerContacts(false);
+      return;
+    }
+    const controller = new AbortController();
+    const timer = window.setTimeout(async () => {
+      setIsSearchingServerContacts(true);
+      try {
+        const res = await apiService.searchContacts({
+          userId: currentUserId,
+          accountId: currentAccountId,
+          q,
+          limit: 30,
+          isArchived: false,
+          isFriend: viewCategory === 'FRIENDS',
+          signal: controller.signal,
+        });
+        if (!controller.signal.aborted) {
+          setServerSearchContacts(res.success && Array.isArray(res.items) ? (res.items as Contact[]) : []);
+        }
+      } catch {
+        if (!controller.signal.aborted) setServerSearchContacts([]);
+      } finally {
+        if (!controller.signal.aborted) setIsSearchingServerContacts(false);
+      }
+    }, 250);
+    return () => {
+      window.clearTimeout(timer);
+      controller.abort();
+    };
+  }, [deferredContactSearchQuery, activeSyncMode, currentUserId, currentAccountId, viewCategory]);
+
+  const mergedSourceContacts = useMemo(() => {
+    if (!deferredContactSearchQuery.trim() || serverSearchContacts.length === 0) return contacts;
+    const seen = new Set(contacts.map((c) => c.id));
+    const extras = serverSearchContacts.filter((c) => c && c.id && !c.isArchived && !seen.has(c.id));
+    return extras.length > 0 ? [...contacts, ...extras] : contacts;
+  }, [contacts, serverSearchContacts, deferredContactSearchQuery]);
+
   const activeContacts = useMemo(
-    () => deduplicateContactsForCategory(contacts, transactions, currentUsername, DEFAULT_AVATAR_COLOR, unfriendedPeers),
-    [contacts, transactions, currentUsername, unfriendedPeers]
+    () => deduplicateContactsForCategory(mergedSourceContacts, transactions, currentUsername, DEFAULT_AVATAR_COLOR, unfriendedPeers),
+    [mergedSourceContacts, transactions, currentUsername, unfriendedPeers]
   );
 
   const friendsCount = useMemo(() => {
@@ -296,6 +355,11 @@ export const ContactCardList: React.FC<ContactCardListProps> = ({
     }
     return result;
   }, [filteredContacts, allContactsWithBalancesById]);
+
+  const visibleContactsWithBalances = useMemo(
+    () => (deferredContactSearchQuery.trim() ? contactsWithBalances : contactsWithBalances.slice(0, visibleContactsCount)),
+    [contactsWithBalances, deferredContactSearchQuery, visibleContactsCount]
+  );
 
   return (
     <div className="space-y-3.5">
@@ -508,7 +572,7 @@ export const ContactCardList: React.FC<ContactCardListProps> = ({
             )}
           </div>
         ) : (
-          contactsWithBalances.map(({ contact, net, contactTxs }) => {
+          visibleContactsWithBalances.map(({ contact, net, contactTxs }) => {
             const isExpanded = expandedContactId === contact.id;
             const isYouOwe = net.status === 'YOU_OWE';
             const isOwesYou = net.status === 'OWES_YOU';
@@ -1133,6 +1197,25 @@ export const ContactCardList: React.FC<ContactCardListProps> = ({
           })
         )}
       </div>
+      {isSearchingServerContacts && deferredContactSearchQuery.trim().length >= 2 && (
+        <div className="flex items-center justify-center gap-2 py-2 text-xs text-slate-500 dark:text-zinc-400">
+          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+          <span>{isArabic ? 'جاري البحث في جهات الاتصال...' : 'Searching contacts...'}</span>
+        </div>
+      )}
+      {!deferredContactSearchQuery.trim() && contactsWithBalances.length > visibleContactsCount && (
+        <div className="pt-1 flex justify-center">
+          <button
+            type="button"
+            onClick={() => setVisibleContactsCount((prev) => prev + CONTACTS_PAGE_SIZE)}
+            className="px-4 py-2 rounded-xl text-xs font-bold bg-slate-100 hover:bg-slate-200 dark:bg-zinc-800 dark:hover:bg-zinc-700 text-slate-700 dark:text-zinc-200 border border-slate-200 dark:border-zinc-700 transition-colors cursor-pointer"
+          >
+            {isArabic
+              ? `عرض المزيد (${contactsWithBalances.length - visibleContactsCount})`
+              : `Show more (${contactsWithBalances.length - visibleContactsCount})`}
+          </button>
+        </div>
+      )}
 
       {/* Settle Confirmation Modal */}
       {!!settleTarget && (

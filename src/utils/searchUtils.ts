@@ -119,6 +119,37 @@ export function matchesContact(c: Contact, query: string): boolean {
     if (cleanQueryPhone && cleanPhone.includes(cleanQueryPhone)) return true;
   }
 
+  // 5. Match against email or customCategory (aligned with server search)
+  const rawLower = rawQ.trim().toLowerCase();
+  if (rawLower) {
+    const contactEmail = (c as any).email;
+    if (contactEmail && String(contactEmail).toLowerCase().includes(rawLower)) return true;
+    const customCat = (c as any).customCategory;
+    if (customCat && String(customCat).toLowerCase().includes(rawLower)) return true;
+  }
+
+  // 6. Cross-field multi-word match (e.g. "أحمد السفر" where name & notes live in separate fields)
+  const qWords = rawLower.split(/\s+/).filter(Boolean);
+  if (qWords.length > 1) {
+    const combinedText = [c.name, c.notes, c.phone, (c as any).email, (c as any).customCategory]
+      .filter(Boolean)
+      .join(' ')
+      .toLowerCase();
+    const combinedHandle = [c.username, (c as any).linkedUsername]
+      .filter(Boolean)
+      .join(' ')
+      .toLowerCase()
+      .replace(/@+/g, '');
+    if (
+      qWords.every((w) => {
+        const hw = w.replace(/^@+/, '');
+        return combinedText.includes(w) || (Boolean(hw) && combinedHandle.includes(hw));
+      })
+    ) {
+      return true;
+    }
+  }
+
   return false;
 }
 
@@ -178,20 +209,73 @@ export function matchesTransaction(
     }
   }
 
-  // 3. Match against transaction note
+  // 3. Match against transaction note & reasons tags
   if (tx.note && matchesQueryTokens(tx.note, query)) return true;
+  if (Array.isArray(tx.reasons) && tx.reasons.some((r) => r && matchesQueryTokens(String(r), query))) {
+    return true;
+  }
 
-  // 4. If no trailing space, allow searching by category or amount/currency
+  const rawLower = rawQ.trim().toLowerCase();
+  // Always match exact server-searchable metadata fields so valid server results aren't dropped on trailing spaces
+  if (rawLower) {
+    if (tx.originalCurrency && tx.originalCurrency.toLowerCase().includes(rawLower)) return true;
+    if ((tx as any).currency && String((tx as any).currency).toLowerCase().includes(rawLower)) return true;
+    if (tx.id && String(tx.id).toLowerCase().includes(rawLower)) return true;
+    if (tx.status && String(tx.status).toLowerCase().includes(rawLower)) return true;
+    if (tx.flowType && String(tx.flowType).toLowerCase().includes(rawLower)) return true;
+  }
+
+  // 4. If no trailing space, allow searching by category or amount
   if (!hasTrailingSpace) {
     if (tx.category && matchesQueryTokens(tx.category, query)) return true;
     const catTrans = translateCategory(tx.category, lang);
+    const catTransAlt = translateCategory(tx.category, lang === 'ar' ? 'en' : 'ar');
     if (catTrans && matchesQueryTokens(catTrans, query)) return true;
+    if (catTransAlt && matchesQueryTokens(catTransAlt, query)) return true;
 
     const amountStr = String(tx.signedAmount ?? '');
     const origAmountStr = String(tx.originalAmount ?? '');
     const cleanDigits = rawQ.trim().replace(/[\u0660-\u0669]/g, (d) => String(d.charCodeAt(0) - 0x0660));
     if (cleanDigits && (amountStr.includes(cleanDigits) || origAmountStr.includes(cleanDigits))) return true;
-    if (tx.originalCurrency && tx.originalCurrency.toLowerCase().includes(rawQ.trim().toLowerCase())) return true;
+  }
+
+  // 5. Cross-field multi-word match (e.g. "أحمد 50" where name & amount live in separate fields)
+  const qWords = rawLower.split(/\s+/).filter(Boolean);
+  if (qWords.length > 1) {
+    const catTransAr = tx.category ? translateCategory(tx.category, 'ar') : '';
+    const catTransEn = tx.category ? translateCategory(tx.category, 'en') : '';
+    const combinedText = [
+      tx.id,
+      tx.contactName,
+      tx.note,
+      tx.category,
+      catTransAr,
+      catTransEn,
+      tx.originalCurrency,
+      (tx as any).currency,
+      tx.status,
+      tx.flowType,
+      tx.signedAmount !== undefined ? String(tx.signedAmount) : '',
+      tx.originalAmount !== undefined ? String(tx.originalAmount) : '',
+      Array.isArray(tx.reasons) ? tx.reasons.join(' ') : '',
+      tx.isDeletedPeerSnapshot ? (tx.deletedPeerDisplayLabel || 'الحساب محذوف حساب محذوف Deleted Account') : '',
+    ]
+      .filter(Boolean)
+      .join(' ')
+      .toLowerCase();
+    const combinedHandle = [tx.senderUsername, tx.targetUsername, tx.deletedPeerUsername]
+      .filter(Boolean)
+      .join(' ')
+      .toLowerCase()
+      .replace(/@+/g, '');
+    if (
+      qWords.every((w) => {
+        const hw = w.replace(/^@+/, '');
+        return combinedText.includes(w) || (Boolean(hw) && combinedHandle.includes(hw));
+      })
+    ) {
+      return true;
+    }
   }
 
   return false;

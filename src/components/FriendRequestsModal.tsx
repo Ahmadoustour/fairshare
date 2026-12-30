@@ -55,6 +55,9 @@ export const FriendRequestsModal: React.FC<FriendRequestsModalProps> = ({
 
   // New Request Form State
   const [targetUsernameInput, setTargetUsernameInput] = useState('');
+  const [userSuggestions, setUserSuggestions] = useState<Array<{ id?: string; username: string; name?: string; avatarColor?: string; avatarImage?: string }>>([]);
+  const [isSearchingUsers, setIsSearchingUsers] = useState(false);
+  const [showUserSuggestions, setShowUserSuggestions] = useState(false);
   const [isSending, setIsSending] = useState(false);
   const [sendResult, setSendResult] = useState<{ success: boolean; message: string } | null>(null);
   const isModalBusy = isSending || actionLoadingId !== null;
@@ -108,6 +111,7 @@ export const FriendRequestsModal: React.FC<FriendRequestsModalProps> = ({
         apiService.getFriendRequests(currentUsername, currentUserId, {
           useDelta: silent && hasLoadedOnceRef.current,
           sinceVersion: silent && hasLoadedOnceRef.current ? lastFriendsSyncVersionRef.current : '',
+          ...(silent && hasLoadedOnceRef.current ? {} : { limit: 50 }),
         }),
         apiService.getFriendStatus(currentUsername, currentUserId),
       ]);
@@ -238,12 +242,46 @@ export const FriendRequestsModal: React.FC<FriendRequestsModalProps> = ({
       fetchRequestsAndStatus(hasLoadedOnceRef.current, true);
       setSendResult(null);
       setTargetUsernameInput('');
+      setUserSuggestions([]);
+      setShowUserSuggestions(false);
       const interval = setInterval(() => {
         fetchRequestsAndStatus(true, false);
       }, 4000);
       return () => clearInterval(interval);
     }
   }, [isOpen, currentUsername, currentUserId, isVerified]);
+
+  useEffect(() => {
+    const cleanQ = targetUsernameInput.trim().replace(/^@+/, '');
+    if (!isOpen || activeTab !== 'SEND' || !showUserSuggestions || cleanQ.length < 2) {
+      if (!showUserSuggestions || cleanQ.length < 2) setUserSuggestions([]);
+      setIsSearchingUsers(false);
+      return;
+    }
+    const controller = new AbortController();
+    const timer = window.setTimeout(async () => {
+      setIsSearchingUsers(true);
+      try {
+        const res = await apiService.searchUsers({ q: cleanQ, userId: currentUserId, signal: controller.signal });
+        if (!controller.signal.aborted) {
+          const myClean = String(currentUsername || '').replace(/^@+/, '').toLowerCase().trim();
+          const list = (res.success && Array.isArray(res.users) ? res.users : []).filter((u) => {
+            const uName = String(u?.username || '').replace(/^@+/, '').toLowerCase().trim();
+            return Boolean(uName) && uName !== myClean;
+          });
+          setUserSuggestions(list.slice(0, 8));
+        }
+      } catch {
+        if (!controller.signal.aborted) setUserSuggestions([]);
+      } finally {
+        if (!controller.signal.aborted) setIsSearchingUsers(false);
+      }
+    }, 280);
+    return () => {
+      window.clearTimeout(timer);
+      controller.abort();
+    };
+  }, [isOpen, activeTab, showUserSuggestions, targetUsernameInput, currentUserId, currentUsername]);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -697,12 +735,59 @@ export const FriendRequestsModal: React.FC<FriendRequestsModalProps> = ({
                         <input
                           type="text"
                           value={targetUsernameInput}
-                          onChange={(e) => setTargetUsernameInput(e.target.value)}
+                          onChange={(e) => {
+                            setTargetUsernameInput(e.target.value);
+                            setShowUserSuggestions(true);
+                          }}
+                          onFocus={() => setShowUserSuggestions(true)}
+                          onBlur={() => window.setTimeout(() => setShowUserSuggestions(false), 120)}
                           placeholder="username"
                           disabled={isSending || isFriendLimitReached || !hasLoadedStatus}
-                          className="w-full pl-8 pr-3 py-2.5 bg-slate-50 dark:bg-zinc-950 border border-slate-300 dark:border-zinc-800 rounded-xl text-slate-900 dark:text-zinc-100 text-xs font-mono focus:outline-none focus:border-blue-500 disabled:opacity-50"
+                          className="w-full pl-8 pr-8 py-2.5 bg-slate-50 dark:bg-zinc-950 border border-slate-300 dark:border-zinc-800 rounded-xl text-slate-900 dark:text-zinc-100 text-xs font-mono focus:outline-none focus:border-blue-500 disabled:opacity-50"
                           required
                         />
+                        {isSearchingUsers && (
+                          <Loader2 className="w-3.5 h-3.5 text-slate-400 animate-spin absolute right-3" />
+                        )}
+                        {showUserSuggestions && userSuggestions.length > 0 && (
+                          <div className="absolute top-full left-0 right-0 mt-1 bg-white dark:bg-[#13161F] border border-slate-200 dark:border-zinc-700 rounded-xl shadow-lg z-20 max-h-44 overflow-y-auto">
+                            {userSuggestions.map((u) => {
+                              const cleanU = String(u.username || '').replace(/^@+/, '');
+                              const isAlreadyFriend = (existingFriends || []).some(
+                                (f) => String(f || '').replace(/^@+/, '').toLowerCase() === cleanU.toLowerCase()
+                              );
+                              return (
+                                <button
+                                  key={u.id || cleanU}
+                                  type="button"
+                                  onMouseDown={(e) => {
+                                    e.preventDefault();
+                                    setTargetUsernameInput(cleanU);
+                                    setShowUserSuggestions(false);
+                                    setUserSuggestions([]);
+                                  }}
+                                  className="w-full px-3 py-2 flex items-center justify-between text-left hover:bg-slate-50 dark:hover:bg-zinc-800/70 transition-colors border-b border-slate-100 dark:border-zinc-800/50 last:border-0 cursor-pointer"
+                                >
+                                  <div className="min-w-0">
+                                    <span className="text-xs font-mono font-bold text-blue-600 dark:text-blue-400 block truncate">
+                                      @{cleanU}
+                                    </span>
+                                    {u.name && u.name.toLowerCase() !== cleanU.toLowerCase() && (
+                                      <span className="text-[11px] text-slate-500 dark:text-zinc-400 block truncate">
+                                        {u.name}
+                                      </span>
+                                    )}
+                                  </div>
+                                  {isAlreadyFriend && (
+                                    <span className="text-[10px] px-1.5 py-0.5 rounded bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 font-semibold flex-shrink-0">
+                                      {isArabic ? 'صديق' : 'Friend'}
+                                    </span>
+                                  )}
+                                </button>
+                              );
+                            })}
+                          </div>
+                        )}
                       </div>
                     </div>
 

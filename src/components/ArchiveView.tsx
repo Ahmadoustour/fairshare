@@ -37,6 +37,7 @@ import {
 } from '../utils/debtMatching';
 import { DEFAULT_AVATAR_COLOR, getAvatarBgClass, resolveContactAvatar } from '../utils/avatarColors';
 import { storageService } from '../services/storageService';
+import { apiService } from '../services/apiService';
 import { ArchiveViewSkeleton } from './Skeletons';
 
 interface ArchiveViewProps {
@@ -49,6 +50,7 @@ interface ArchiveViewProps {
   onRestoreFormerFriend?: (formerPeerUserId: string, peerUsername?: string) => void | boolean | { ok: boolean; error?: string } | Promise<void | boolean | { ok: boolean; error?: string }>;
   currentUsername?: string;
   currentUserId?: string;
+  currentAccountId?: string;
   initialExpandedGroupKey?: string | null;
   initialExpandedTxId?: string | null;
   isLoading?: boolean;
@@ -79,6 +81,7 @@ export const ArchiveView: React.FC<ArchiveViewProps> = ({
   onRestoreFormerFriend,
   currentUsername,
   currentUserId,
+  currentAccountId,
   initialExpandedGroupKey = null,
   initialExpandedTxId = null,
   isLoading = false,
@@ -88,6 +91,9 @@ export const ArchiveView: React.FC<ArchiveViewProps> = ({
 
   const [searchQuery, setSearchQuery] = useState('');
   const deferredSearchQuery = useDeferredValue(searchQuery);
+  const [serverArchivedContacts, setServerArchivedContacts] = useState<Contact[]>([]);
+  const [serverArchivedTxs, setServerArchivedTxs] = useState<Transaction[]>([]);
+  const [isSearchingArchiveServer, setIsSearchingArchiveServer] = useState(false);
   const [expandedContactId, setExpandedContactId] = useState<string | null>(initialExpandedGroupKey);
   const [expandedTxId, setExpandedTxId] = useState<string | null>(initialExpandedTxId);
   const [restoringKey, setRestoringKey] = useState<string | null>(null);
@@ -100,11 +106,25 @@ export const ArchiveView: React.FC<ArchiveViewProps> = ({
   });
 
   const ARCHIVE_PAGE_SIZE = 25;
+  const EXPANDED_TX_PAGE_SIZE = 20;
   const [visibleContactsCount, setVisibleContactsCount] = useState(ARCHIVE_PAGE_SIZE);
+  const [visibleDeletedCount, setVisibleDeletedCount] = useState(ARCHIVE_PAGE_SIZE);
+  const [visibleFormerCount, setVisibleFormerCount] = useState(ARCHIVE_PAGE_SIZE);
+  const [visibleExpandedTxsByCard, setVisibleExpandedTxsByCard] = useState<Record<string, number>>({});
+
+  const getCardTxLimit = (cardId: string) => visibleExpandedTxsByCard[cardId] ?? EXPANDED_TX_PAGE_SIZE;
+  const showMoreCardTxs = (cardId: string) => {
+    setVisibleExpandedTxsByCard((prev) => ({
+      ...prev,
+      [cardId]: (prev[cardId] ?? EXPANDED_TX_PAGE_SIZE) + EXPANDED_TX_PAGE_SIZE,
+    }));
+  };
 
   const handleSelectCategory = (cat: 'FRIENDS' | 'CONTACTS') => {
     setViewCategory(cat);
     setVisibleContactsCount(ARCHIVE_PAGE_SIZE);
+    setVisibleDeletedCount(ARCHIVE_PAGE_SIZE);
+    setVisibleFormerCount(ARCHIVE_PAGE_SIZE);
     try {
       localStorage.setItem('fairshare_archive_view_tab_v1', cat);
     } catch {}
@@ -120,11 +140,81 @@ export const ArchiveView: React.FC<ArchiveViewProps> = ({
     return map;
   }, [activeFriends]);
 
+  useEffect(() => {
+    setServerArchivedContacts([]);
+    setServerArchivedTxs([]);
+    setIsSearchingArchiveServer(false);
+  }, [currentAccountId, currentUserId]);
+
+  useEffect(() => {
+    const q = deferredSearchQuery.trim();
+    if (!currentUserId || q.length < 1) {
+      setServerArchivedContacts([]);
+      setServerArchivedTxs([]);
+      setIsSearchingArchiveServer(false);
+      return;
+    }
+    const controller = new AbortController();
+    const timer = window.setTimeout(async () => {
+      setIsSearchingArchiveServer(true);
+      try {
+        const [cRes, tRes] = await Promise.all([
+          apiService.searchContacts({
+            userId: currentUserId,
+            accountId: currentAccountId,
+            q,
+            limit: 30,
+            isArchived: true,
+            isFriend: viewCategory === 'FRIENDS',
+            signal: controller.signal,
+          }),
+          apiService.searchTransactions({
+            userId: currentUserId,
+            accountId: currentAccountId,
+            q,
+            limit: 40,
+            isArchived: true,
+            signal: controller.signal,
+          }),
+        ]);
+        if (!controller.signal.aborted) {
+          setServerArchivedContacts(cRes.success && Array.isArray(cRes.items) ? (cRes.items as Contact[]) : []);
+          setServerArchivedTxs(tRes.success && Array.isArray(tRes.items) ? (tRes.items as Transaction[]) : []);
+        }
+      } catch {
+        if (!controller.signal.aborted) {
+          setServerArchivedContacts([]);
+          setServerArchivedTxs([]);
+        }
+      } finally {
+        if (!controller.signal.aborted) setIsSearchingArchiveServer(false);
+      }
+    }, 250);
+    return () => {
+      window.clearTimeout(timer);
+      controller.abort();
+    };
+  }, [deferredSearchQuery, currentUserId, currentAccountId, viewCategory]);
+
+  const effectiveArchivedContacts = useMemo(() => {
+    if (!deferredSearchQuery.trim() || serverArchivedContacts.length === 0) return archivedContacts;
+    const seen = new Set((archivedContacts || []).map((c) => c.id));
+    const extras = serverArchivedContacts.filter((c) => c && c.id && c.isArchived && !seen.has(c.id));
+    return extras.length > 0 ? [...(archivedContacts || []), ...extras] : archivedContacts;
+  }, [archivedContacts, serverArchivedContacts, deferredSearchQuery]);
+
   const effectiveTransactions = useMemo(() => {
-    return (transactions || [])
+    const base = transactions || [];
+    let merged = base;
+    if (deferredSearchQuery.trim() && serverArchivedTxs.length > 0) {
+      const seen = new Set(base.map((t) => t.id));
+      const extras = serverArchivedTxs.filter((t) => t && t.id && !seen.has(t.id));
+      if (extras.length > 0) merged = [...base, ...extras];
+    }
+    return merged
       .filter(isTransactionOnline)
       .sort((a, b) => new Date(b.date || 0).getTime() - new Date(a.date || 0).getTime());
-  }, [transactions]);
+  }, [transactions, serverArchivedTxs, deferredSearchQuery]);
 
   // Group deleted-account transactions strictly per deletedPeerUserId (so distinct deleted users stay separated)
   const deletedPeerGroups = useMemo<DeletedPeerArchiveGroup[]>(() => {
@@ -174,7 +264,7 @@ export const ArchiveView: React.FC<ArchiveViewProps> = ({
     const seenFriendUids = new Map<string, Contact>();
     const idsMap = new Map<string, Set<string>>();
     const result: Contact[] = [];
-    for (const c of archivedContacts || []) {
+    for (const c of effectiveArchivedContacts || []) {
       if (!c) continue;
       if (isFriendContact(c)) {
         const uid = String(c.userId || '').trim().toLowerCase();
@@ -193,7 +283,7 @@ export const ArchiveView: React.FC<ArchiveViewProps> = ({
       result.push(c);
     }
     return { dedupedArchivedContacts: result, mergedContactIdsByPrimaryId: idsMap };
-  }, [archivedContacts]);
+  }, [effectiveArchivedContacts]);
 
   const archivedFriendUserIdsMap = useMemo(() => {
     const map = new Map<string, Contact>();
@@ -962,16 +1052,21 @@ export const ArchiveView: React.FC<ArchiveViewProps> = ({
               viewCategory === 'FRIENDS' ? 'focus:border-blue-500' : 'focus:border-emerald-500'
             } shadow-xs placeholder-slate-400 font-medium ${isArabic ? 'pr-10 pl-9 text-right' : 'pl-10 pr-9 text-left'}`}
           />
-          {searchQuery && (
-            <button
-              type="button"
-              onClick={() => setSearchQuery('')}
-              className={`absolute ${isArabic ? 'left-3' : 'right-3'} top-1/2 -translate-y-1/2 p-1 rounded-full text-slate-400 hover:text-slate-700 dark:text-zinc-400 dark:hover:text-white transition-colors cursor-pointer`}
-              title={isArabic ? 'مسح البحث' : 'Clear search'}
-            >
-              <X className="w-3.5 h-3.5" />
-            </button>
-          )}
+          <div className={`absolute ${isArabic ? 'left-3' : 'right-3'} top-1/2 -translate-y-1/2 flex items-center gap-1`}>
+            {isSearchingArchiveServer && (
+              <Loader2 className="w-3.5 h-3.5 text-slate-400 animate-spin" />
+            )}
+            {searchQuery && (
+              <button
+                type="button"
+                onClick={() => setSearchQuery('')}
+                className="p-1 rounded-full text-slate-400 hover:text-slate-700 dark:text-zinc-400 dark:hover:text-white transition-colors cursor-pointer"
+                title={isArabic ? 'مسح البحث' : 'Clear search'}
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            )}
+          </div>
         </div>
       </div>
 
@@ -1025,7 +1120,7 @@ export const ArchiveView: React.FC<ArchiveViewProps> = ({
         ) : (
           <>
             {/* 1. Permanently Deleted Account Snapshot Groups (Per deletedPeerUserId, NO Restore button) */}
-            {filteredDeletedPeerGroups.map((group) => {
+            {(deferredSearchQuery.trim() ? filteredDeletedPeerGroups : filteredDeletedPeerGroups.slice(0, visibleDeletedCount)).map((group) => {
               const cardId = `archive_deleted_peer_${group.groupKey}`;
               const isGroupExpanded = expandedContactId === cardId;
               const headingLabel = group.peerUsername
@@ -1073,16 +1168,42 @@ export const ArchiveView: React.FC<ArchiveViewProps> = ({
                         <span className="font-mono">{group.txs.length}</span>
                       </div>
                       <div className="space-y-1.5 max-h-96 overflow-y-auto pr-1">
-                        {group.txs.map((tx) => renderArchiveTransactionRow(tx))}
+                        {(deferredSearchQuery.trim() ? group.txs : group.txs.slice(0, getCardTxLimit(cardId))).map((tx) => renderArchiveTransactionRow(tx))}
                       </div>
+                      {!deferredSearchQuery.trim() && group.txs.length > getCardTxLimit(cardId) && (
+                        <div className="pt-1 flex justify-center">
+                          <button
+                            type="button"
+                            onClick={() => showMoreCardTxs(cardId)}
+                            className="px-3 py-1.5 rounded-lg text-[11px] font-bold bg-slate-200/70 hover:bg-slate-200 dark:bg-zinc-800 dark:hover:bg-zinc-700 text-slate-700 dark:text-zinc-200 transition-colors cursor-pointer"
+                          >
+                            {isArabic
+                              ? `عرض المزيد (${group.txs.length - getCardTxLimit(cardId)})`
+                              : `Show more (${group.txs.length - getCardTxLimit(cardId)})`}
+                          </button>
+                        </div>
+                      )}
                     </div>
                   )}
                 </div>
               );
             })}
+            {!deferredSearchQuery.trim() && filteredDeletedPeerGroups.length > visibleDeletedCount && (
+              <div className="pt-1 flex justify-center">
+                <button
+                  type="button"
+                  onClick={() => setVisibleDeletedCount((prev) => prev + ARCHIVE_PAGE_SIZE)}
+                  className="px-4 py-2 rounded-xl text-xs font-bold bg-slate-100 hover:bg-slate-200 dark:bg-zinc-800 dark:hover:bg-zinc-700 text-slate-700 dark:text-zinc-200 border border-slate-200 dark:border-zinc-700 transition-colors cursor-pointer"
+                >
+                  {isArabic
+                    ? `عرض المزيد (${filteredDeletedPeerGroups.length - visibleDeletedCount})`
+                    : `Show more (${filteredDeletedPeerGroups.length - visibleDeletedCount})`}
+                </button>
+              </div>
+            )}
 
             {/* 2. Former-Friend Archived Groups (Restore button ONLY enabled if exact peerUserId is active friend!) */}
-            {filteredOrphanFormerGroups.map((group) => {
+            {(deferredSearchQuery.trim() ? filteredOrphanFormerGroups : filteredOrphanFormerGroups.slice(0, visibleFormerCount)).map((group) => {
               const cardId = `archive_former_friend_${group.groupKey}`;
               const isGroupExpanded = expandedContactId === cardId;
               const matchedActiveFriend = group.peerUserId
@@ -1168,13 +1289,39 @@ export const ArchiveView: React.FC<ArchiveViewProps> = ({
                         <span className="font-mono">{group.txs.length}</span>
                       </div>
                       <div className="space-y-1.5 max-h-96 overflow-y-auto pr-1">
-                        {group.txs.map((tx) => renderArchiveTransactionRow(tx))}
+                        {(deferredSearchQuery.trim() ? group.txs : group.txs.slice(0, getCardTxLimit(cardId))).map((tx) => renderArchiveTransactionRow(tx))}
                       </div>
+                      {!deferredSearchQuery.trim() && group.txs.length > getCardTxLimit(cardId) && (
+                        <div className="pt-1 flex justify-center">
+                          <button
+                            type="button"
+                            onClick={() => showMoreCardTxs(cardId)}
+                            className="px-3 py-1.5 rounded-lg text-[11px] font-bold bg-slate-200/70 hover:bg-slate-200 dark:bg-zinc-800 dark:hover:bg-zinc-700 text-slate-700 dark:text-zinc-200 transition-colors cursor-pointer"
+                          >
+                            {isArabic
+                              ? `عرض المزيد (${group.txs.length - getCardTxLimit(cardId)})`
+                              : `Show more (${group.txs.length - getCardTxLimit(cardId)})`}
+                          </button>
+                        </div>
+                      )}
                     </div>
                   )}
                 </div>
               );
             })}
+            {!deferredSearchQuery.trim() && filteredOrphanFormerGroups.length > visibleFormerCount && (
+              <div className="pt-1 flex justify-center">
+                <button
+                  type="button"
+                  onClick={() => setVisibleFormerCount((prev) => prev + ARCHIVE_PAGE_SIZE)}
+                  className="px-4 py-2 rounded-xl text-xs font-bold bg-slate-100 hover:bg-slate-200 dark:bg-zinc-800 dark:hover:bg-zinc-700 text-slate-700 dark:text-zinc-200 border border-slate-200 dark:border-zinc-700 transition-colors cursor-pointer"
+                >
+                  {isArabic
+                    ? `عرض المزيد (${filteredOrphanFormerGroups.length - visibleFormerCount})`
+                    : `Show more (${filteredOrphanFormerGroups.length - visibleFormerCount})`}
+                </button>
+              </div>
+            )}
 
             {/* 3. Standard Archived Contacts & Archived Friends */}
             {(deferredSearchQuery.trim() ? filteredContacts : filteredContacts.slice(0, visibleContactsCount)).map((contact) => {
@@ -1350,9 +1497,24 @@ export const ArchiveView: React.FC<ArchiveViewProps> = ({
                           {isArabic ? 'لا توجد معاملات مسجلة' : 'No transactions recorded'}
                         </p>
                       ) : (
-                        <div className="space-y-1.5 max-h-96 overflow-y-auto pr-1">
-                          {contactTxs.map((tx) => renderArchiveTransactionRow(tx))}
-                        </div>
+                        <>
+                          <div className="space-y-1.5 max-h-96 overflow-y-auto pr-1">
+                            {(deferredSearchQuery.trim() ? contactTxs : contactTxs.slice(0, getCardTxLimit(contact.id))).map((tx) => renderArchiveTransactionRow(tx))}
+                          </div>
+                          {!deferredSearchQuery.trim() && contactTxs.length > getCardTxLimit(contact.id) && (
+                            <div className="pt-1 flex justify-center">
+                              <button
+                                type="button"
+                                onClick={() => showMoreCardTxs(contact.id)}
+                                className="px-3 py-1.5 rounded-lg text-[11px] font-bold bg-slate-200/70 hover:bg-slate-200 dark:bg-zinc-800 dark:hover:bg-zinc-700 text-slate-700 dark:text-zinc-200 transition-colors cursor-pointer"
+                              >
+                                {isArabic
+                                  ? `عرض المزيد (${contactTxs.length - getCardTxLimit(contact.id)})`
+                                  : `Show more (${contactTxs.length - getCardTxLimit(contact.id)})`}
+                              </button>
+                            </div>
+                          )}
+                        </>
                       )}
                     </div>
                   )}

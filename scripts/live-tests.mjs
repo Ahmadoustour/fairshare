@@ -25378,6 +25378,513 @@ async function __runSuite_deltaSyncPagination(targetUrlArg) {
   }
 }
 
+async function __runSuite_searchPaginationDeep(targetUrlArg) {
+  let BASE_URL = (targetUrlArg || process.env.TEST_TARGET_URL || process.env.TEST_BASE_URL || 'http://127.0.0.1:3000').replace(/\/+$/, '');
+  const BOT_SECRET =
+    process.env.LIVE_TEST_BOT_SECRET ||
+    process.env.TEST_BOT_SECRET ||
+    process.env.FS_TEST_BOT_SECRET ||
+    'fs_live_bot_test_secret_default';
+  const ts = Date.now().toString(36);
+  const createdUsers = [];
+  let spawnedChild = null;
+  let passed = 0;
+
+  async function ensureTestServer() {
+    if (process.env.LIVE_TEST_FORCE_SPAWN !== 'true') {
+      try {
+        const probe = await fetch(`${BASE_URL}/api/test/get-otp?email=probe%40fairshare-test.org`, {
+          headers: { 'x-live-test-secret': BOT_SECRET, 'User-Agent': 'FairShare-Live-Bot/1.0' },
+        });
+        if (probe.status !== 403 && probe.status !== 404) return;
+      } catch {}
+    }
+    const port = await new Promise((resolve, reject) => {
+      const srv = net.createServer();
+      srv.unref();
+      srv.on('error', reject);
+      srv.listen(0, '127.0.0.1', () => {
+        const addr = srv.address();
+        const p = typeof addr === 'object' && addr ? addr.port : 3098;
+        srv.close(() => resolve(p));
+      });
+    });
+    BASE_URL = `http://127.0.0.1:${port}`;
+    spawnedChild = spawn(process.execPath, ['--import', 'tsx', 'server.ts'], {
+      cwd: path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..'),
+      detached: true,
+      env: {
+        ...process.env,
+        PORT: String(port),
+        NODE_ENV: 'test',
+        ENABLE_TEST_ENDPOINTS: 'true',
+        LIVE_TEST_BOT_SECRET: BOT_SECRET,
+      },
+      stdio: 'ignore',
+    });
+    const deadline = Date.now() + 30000;
+    while (Date.now() < deadline) {
+      try {
+        const r = await fetch(`${BASE_URL}/api/health`);
+        if (r.ok) return;
+      } catch {}
+      await new Promise((r) => setTimeout(r, 150));
+    }
+    throw new Error(`Timed out waiting for spawned test server at ${BASE_URL}`);
+  }
+
+  function assert(cond, msg) {
+    if (!cond) {
+      throw new Error(`[search-pagination-deep] ASSERT FAILED: ${msg}`);
+    }
+    passed++;
+    console.log(greenText(`  ✅ ${msg}`));
+  }
+
+  async function req(urlPath, method = 'GET', body = null, opts = {}) {
+    const headers = {
+      'User-Agent': 'FairShare-Live-Bot/1.0',
+      ...(body !== null ? { 'Content-Type': 'application/json' } : {}),
+      ...(opts.botAuth ? { 'x-live-test-secret': BOT_SECRET } : {}),
+      ...(opts.token ? { Authorization: `Bearer ${opts.token}` } : {}),
+      ...(opts.bypassCooldown ? { 'x-bypass-cooldown': 'true' } : {}),
+      ...(opts.headers || {}),
+    };
+    const res = await fetch(`${BASE_URL}${urlPath}`, {
+      method,
+      headers,
+      body: body !== null ? JSON.stringify(body) : undefined,
+    });
+    const text = await res.text();
+    let parsed = null;
+    try { parsed = JSON.parse(text); } catch {}
+    return { status: res.status, body: parsed, text, headers: res.headers };
+  }
+
+  async function createVerifiedUser(tag, customName) {
+    const username = `sp_${tag}_${ts}`.toLowerCase().replace(/[^a-z0-9_]/g, '').slice(0, 22);
+    const email = `${username}@fairshare-test.org`;
+    const password = `Sp!Pass#${ts}Z9`;
+    createdUsers.push(username);
+    const reg = await req('/api/auth/register-init', 'POST', { username, email, password, name: customName || `SP ${tag}` }, { botAuth: true });
+    assert(reg.status === 201 && Boolean(reg.body?.token), `register-init ${username} (${reg.status})`);
+    const userId = reg.body?.user?.id || reg.body?.userId;
+    const otpSend = await req('/api/auth/send-verify-email-otp', 'POST', { userId, email, username }, { botAuth: true, token: reg.body.token, bypassCooldown: true });
+    assert(otpSend.status === 200, `send-verify-email-otp ${username}`);
+    const otpGet = await req(`/api/test/get-otp?email=${encodeURIComponent(email)}`, 'GET', null, { botAuth: true });
+    assert(otpGet.status === 200 && Boolean(otpGet.body?.otp), `get-otp ${username}`);
+    const otpVer = await req('/api/auth/confirm-verify-email-otp', 'POST', { userId, email, username, otp: otpGet.body.otp }, { botAuth: true, token: reg.body.token });
+    assert(otpVer.status === 200 && otpVer.body?.user?.emailVerified === true, `verify email ${username}`);
+    const login = await req('/api/auth/login', 'POST', { identifier: username, password, deviceId: `sp_dev_${tag}_${ts}` }, { botAuth: true, bypassCooldown: true });
+    assert(login.status === 200 && Boolean(login.body?.token), `login ${username}`);
+    await req('/api/sync/backup', 'POST', {
+      userId, username, contacts: [], transactions: [], walletCurrency: 'USD',
+    }, { botAuth: true, token: login.body.token, bypassCooldown: true });
+    return { username, email, password, userId, token: login.body.token };
+  }
+
+  async function befriend(u1, u2) {
+    const sr = await req('/api/friends/send-request', 'POST', {
+      senderUserId: u1.userId, senderUsername: u1.username, targetUsername: u2.username,
+    }, { botAuth: true, token: u1.token, bypassCooldown: true });
+    assert(sr.status === 200 || sr.status === 201, `send-request ${u1.username}->${u2.username}`);
+    const ar = await req('/api/friends/respond', 'POST', {
+      requestId: sr.body?.request?.id, action: 'ACCEPT', userId: u2.userId, username: u2.username,
+    }, { botAuth: true, token: u2.token, bypassCooldown: true });
+    assert(ar.status === 200, `accept ${u2.username}<-${u1.username}`);
+  }
+
+  try {
+    await ensureTestServer();
+
+    // 1. Auth guard (401 without token)
+    console.log('\n▶ [search-deep 1] Auth Guards (401) on Search & Pagination Routes');
+    for (const p of [
+      '/api/transactions/page?userId=probe',
+      '/api/transactions/search?userId=probe&q=test',
+      '/api/contacts/page?userId=probe',
+      '/api/contacts/search?userId=probe&q=test',
+      '/api/users/search?q=test',
+    ]) {
+      const r = await req(p, 'GET');
+      assert(r.status === 401, `unauthenticated GET ${p.split('?')[0]} returns 401 (got ${r.status})`);
+    }
+
+    const owner = await createVerifiedUser('own', 'Search Owner');
+    const peer = await createVerifiedUser('peer', `SearchPeer_${ts}`);
+    const friendUser = await createVerifiedUser('fr', 'Friend Target');
+    const thirdUser = await createVerifiedUser('trd', 'Third Friend');
+
+    // Cross-user IDOR guard (403)
+    const idorTx = await req(`/api/transactions/search?userId=${encodeURIComponent(owner.userId)}&q=a`, 'GET', null, { botAuth: true, token: peer.token });
+    assert(idorTx.status === 403, `IDOR guard on /api/transactions/search returns 403 (got ${idorTx.status})`);
+    const idorCt = await req(`/api/contacts/search?userId=${encodeURIComponent(owner.userId)}&q=a`, 'GET', null, { botAuth: true, token: peer.token });
+    assert(idorCt.status === 403, `IDOR guard on /api/contacts/search returns 403 (got ${idorCt.status})`);
+
+    // Seed real notifications via friend workflow
+    await befriend(friendUser, owner);
+    await befriend(thirdUser, owner);
+    const pendingReq = await req('/api/friends/send-request', 'POST', {
+      senderUserId: peer.userId, senderUsername: peer.username, targetUsername: owner.username,
+    }, { botAuth: true, token: peer.token, bypassCooldown: true });
+    assert(pendingReq.status === 200 || pendingReq.status === 201, 'pending friend request sent to owner');
+
+    // 2. Seed rich contacts + transactions (active, archived, old 2020, legacy friend, LIKE chars)
+    console.log('\n▶ [search-deep 2] Seed Rich Active/Archived/Old Contacts & Transactions');
+    const nowMs = Date.now();
+    const contacts = [
+      {
+        id: `c_local_ahmed_${ts}`,
+        name: 'أحمد علي',
+        phone: '+966500001111',
+        email: 'ahmed.travel@example.com',
+        customCategory: 'VIP',
+        notes: 'رحلة السفر',
+        isFriend: false,
+        isOnlineLocal: true,
+        isArchived: false,
+        netBalanceUSD: -50,
+        updatedAt: new Date(nowMs - 1000).toISOString(),
+      },
+      {
+        id: `c_friend_flag_${ts}`,
+        name: 'صديق موثق',
+        username: friendUser.username,
+        linkedUsername: friendUser.username,
+        isFriend: true,
+        isOnlineLocal: false,
+        isOnlineVerified: true,
+        isArchived: false,
+        netBalanceUSD: 0,
+        updatedAt: new Date(nowMs - 2000).toISOString(),
+      },
+      {
+        id: `c_friend_legacy_${ts}`,
+        name: 'رفيق قديم',
+        username: `legacy_pal_${ts}`,
+        isOnlineLocal: false,
+        isArchived: false,
+        netBalanceUSD: 10,
+        updatedAt: new Date(nowMs - 3000).toISOString(),
+      },
+      {
+        id: `c_arch_khalid_${ts}`,
+        name: 'خالد مؤرشف',
+        notes: 'سجل قديم',
+        isFriend: false,
+        isOnlineLocal: true,
+        isArchived: true,
+        netBalanceUSD: -75,
+        updatedAt: new Date(nowMs - 4000).toISOString(),
+      },
+      {
+        id: `c_like_spec_${ts}`,
+        name: 'عرض 100%_ خاص',
+        isFriend: false,
+        isOnlineLocal: true,
+        isArchived: false,
+        netBalanceUSD: -12,
+        updatedAt: new Date(nowMs - 5000).toISOString(),
+      },
+      {
+        id: `c-online-local-prefix-${ts}`,
+        name: 'محلي ببادئة',
+        username: `fake_prefix_${ts}`,
+        isOnlineLocal: false,
+        isArchived: false,
+        netBalanceUSD: -5,
+        updatedAt: new Date(nowMs - 6000).toISOString(),
+      },
+    ];
+
+    const fillerTxs = Array.from({ length: 8 }, (_, i) => ({
+      id: `tx_filler_${i}_${ts}`,
+      contactId: `c_local_ahmed_${ts}`,
+      contactName: 'عميل عادي',
+      signedAmount: -(100 + i),
+      originalAmount: 100 + i,
+      remainingAmount: 100 + i,
+      currency: 'EUR',
+      originalCurrency: 'EUR',
+      status: 'CONFIRMED',
+      note: `حركة يومية ${i}`,
+      category: 'General',
+      isArchived: false,
+      updatedAt: new Date(nowMs - i * 1000).toISOString(),
+    }));
+
+    const oldTargetTx = {
+      id: `tx_old_2020_${ts}`,
+      contactId: `c_local_ahmed_${ts}`,
+      contactName: 'أحمد علي',
+      signedAmount: -50,
+      originalAmount: 50,
+      remainingAmount: 50,
+      currency: 'USD',
+      originalCurrency: 'USD',
+      status: 'CONFIRMED',
+      note: 'عشاء فاخر',
+      category: 'Food & Dining',
+      reasons: ['مطعم النيل', 'عزومة'],
+      senderUsername: owner.username,
+      targetUsername: friendUser.username,
+      isArchived: false,
+      updatedAt: '2020-01-01T12:00:00.000Z',
+    };
+
+    const likeTx = {
+      id: `tx_like_spec_${ts}`,
+      contactId: `c_like_spec_${ts}`,
+      contactName: 'متجر خاص',
+      signedAmount: -12,
+      originalAmount: 12,
+      remainingAmount: 12,
+      currency: 'SAR',
+      originalCurrency: 'SAR',
+      status: 'CONFIRMED',
+      note: 'خصم 100%_ خاص',
+      category: 'Shopping',
+      isArchived: false,
+      updatedAt: new Date(nowMs - 20000).toISOString(),
+    };
+
+    const archivedTx = {
+      id: `tx_arch_${ts}`,
+      contactId: `c_arch_khalid_${ts}`,
+      contactName: 'خالد مؤرشف',
+      signedAmount: -75,
+      originalAmount: 75,
+      remainingAmount: 0,
+      settled: true,
+      currency: 'USD',
+      originalCurrency: 'USD',
+      status: 'SETTLED',
+      note: 'فاتورة مؤرشفة قديمة',
+      category: 'Travel',
+      isArchived: true,
+      updatedAt: new Date(nowMs - 30000).toISOString(),
+    };
+
+    const deletedPeerTx = {
+      id: `tx_delpeer_${ts}`,
+      contactId: `c_arch_khalid_${ts}`,
+      contactName: 'حساب محذوف',
+      deletedPeerUsername: `ghost_peer_${ts}`,
+      isDeletedPeerSnapshot: true,
+      signedAmount: -20,
+      originalAmount: 20,
+      remainingAmount: 20,
+      currency: 'GBP',
+      originalCurrency: 'GBP',
+      status: 'CONFIRMED',
+      notes: 'ملاحظة قديمة بصيغة الجمع',
+      category: 'Other',
+      isArchived: true,
+      updatedAt: new Date(nowMs - 40000).toISOString(),
+    };
+
+    const seedRes = await req('/api/sync/backup', 'POST', {
+      userId: owner.userId,
+      username: owner.username,
+      contacts,
+      transactions: [...fillerTxs, oldTargetTx, likeTx, archivedTx, deletedPeerTx],
+      walletCurrency: 'USD',
+    }, { botAuth: true, token: owner.token, bypassCooldown: true });
+    assert(seedRes.status === 200 && seedRes.body?.success === true, `seed backup succeeded (${seedRes.status})`);
+
+    // 3. Contacts search & pagination assertions
+    console.log('\n▶ [search-deep 3] /api/contacts/search & /api/contacts/page');
+    const cSingle = await req(`/api/contacts/search?userId=${encodeURIComponent(owner.userId)}&q=${encodeURIComponent('أ')}`, 'GET', null, { botAuth: true, token: owner.token });
+    assert(cSingle.status === 200 && (cSingle.body?.items || []).some((c) => c.id === `c_local_ahmed_${ts}`), 'single-char contact search finds أحمد علي');
+
+    const cNotes = await req(`/api/contacts/search?userId=${encodeURIComponent(owner.userId)}&q=${encodeURIComponent('السفر')}`, 'GET', null, { botAuth: true, token: owner.token });
+    assert(cNotes.status === 200 && (cNotes.body?.items || []).some((c) => c.id === `c_local_ahmed_${ts}`), 'contact notes search finds أحمد علي');
+
+    const cHandle = await req(`/api/contacts/search?userId=${encodeURIComponent(owner.userId)}&q=${encodeURIComponent(`@${friendUser.username}`)}`, 'GET', null, { botAuth: true, token: owner.token });
+    assert(cHandle.status === 200 && (cHandle.body?.items || []).some((c) => c.username === friendUser.username), 'contact @username search strips @ and finds friend');
+
+    const cMulti = await req(`/api/contacts/search?userId=${encodeURIComponent(owner.userId)}&q=${encodeURIComponent('أحمد السفر')}`, 'GET', null, { botAuth: true, token: owner.token });
+    assert(cMulti.status === 200 && (cMulti.body?.items || []).length === 1 && cMulti.body.items[0].id === `c_local_ahmed_${ts}`, 'multi-word cross-field contact search ("أحمد السفر") works');
+
+    const cEmail = await req(`/api/contacts/search?userId=${encodeURIComponent(owner.userId)}&q=${encodeURIComponent('ahmed.travel')}`, 'GET', null, { botAuth: true, token: owner.token });
+    assert(cEmail.status === 200 && (cEmail.body?.items || []).some((c) => c.id === `c_local_ahmed_${ts}`), 'contact email search works');
+
+    const cCat = await req(`/api/contacts/search?userId=${encodeURIComponent(owner.userId)}&q=${encodeURIComponent('VIP')}`, 'GET', null, { botAuth: true, token: owner.token });
+    assert(cCat.status === 200 && (cCat.body?.items || []).some((c) => c.id === `c_local_ahmed_${ts}`), 'contact customCategory search works');
+
+    const cFriendsOnly = await req(`/api/contacts/page?userId=${encodeURIComponent(owner.userId)}&isFriend=true&isArchived=false&limit=50`, 'GET', null, { botAuth: true, token: owner.token });
+    const frItems = cFriendsOnly.body?.items || [];
+    const frIds = frItems.map((c) => c.id);
+    const frUsernames = frItems.map((c) => String(c.username || '').toLowerCase());
+    assert(
+      cFriendsOnly.status === 200 &&
+      frUsernames.includes(friendUser.username) &&
+      frIds.includes(`c_friend_legacy_${ts}`) &&
+      !frIds.includes(`c_local_ahmed_${ts}`) &&
+      !frIds.includes(`c-online-local-prefix-${ts}`) &&
+      !frIds.includes(`c_arch_khalid_${ts}`),
+      'isFriend=true includes flagged + legacy unflagged friend and excludes local/prefix/archived contacts'
+    );
+
+    const cLocalOnly = await req(`/api/contacts/page?userId=${encodeURIComponent(owner.userId)}&isFriend=false&isArchived=false&limit=50`, 'GET', null, { botAuth: true, token: owner.token });
+    const locItems = cLocalOnly.body?.items || [];
+    const locIds = locItems.map((c) => c.id);
+    const locUsernames = locItems.map((c) => String(c.username || '').toLowerCase());
+    assert(
+      cLocalOnly.status === 200 &&
+      locIds.includes(`c_local_ahmed_${ts}`) &&
+      locIds.includes(`c-online-local-prefix-${ts}`) &&
+      !locUsernames.includes(friendUser.username) &&
+      !locIds.includes(`c_friend_legacy_${ts}`),
+      'isFriend=false includes local + local-prefix contacts and excludes flagged + legacy friend'
+    );
+
+    const cArchTrue = await req(`/api/contacts/search?userId=${encodeURIComponent(owner.userId)}&q=${encodeURIComponent('خالد')}&isArchived=true`, 'GET', null, { botAuth: true, token: owner.token });
+    assert(cArchTrue.status === 200 && (cArchTrue.body?.items || []).length === 1 && cArchTrue.body.items[0].id === `c_arch_khalid_${ts}`, 'isArchived=true contact search finds archived خالد');
+
+    const cArchFalse = await req(`/api/contacts/search?userId=${encodeURIComponent(owner.userId)}&q=${encodeURIComponent('خالد')}&isArchived=false`, 'GET', null, { botAuth: true, token: owner.token });
+    assert(cArchFalse.status === 200 && (cArchFalse.body?.items || []).length === 0, 'isArchived=false contact search excludes archived خالد');
+
+    const cNoNorm = await req(`/api/contacts/search?userId=${encodeURIComponent(owner.userId)}&q=${encodeURIComponent('احمد')}`, 'GET', null, { botAuth: true, token: owner.token });
+    assert(cNoNorm.status === 200 && !(cNoNorm.body?.items || []).some((c) => c.id === `c_local_ahmed_${ts}`), 'NO Arabic normalization on contacts ("احمد" != "أحمد")');
+
+    const cLike = await req(`/api/contacts/search?userId=${encodeURIComponent(owner.userId)}&q=${encodeURIComponent('100%_')}`, 'GET', null, { botAuth: true, token: owner.token });
+    assert(cLike.status === 200 && (cLike.body?.items || []).length === 1 && cLike.body.items[0].id === `c_like_spec_${ts}`, 'LIKE special chars (100%_) escaped accurately on contacts');
+
+    // Contact pagination zero-duplicate check
+    const cp1 = await req(`/api/contacts/page?userId=${encodeURIComponent(owner.userId)}&limit=2&cursor=0`, 'GET', null, { botAuth: true, token: owner.token });
+    const cp2 = await req(`/api/contacts/page?userId=${encodeURIComponent(owner.userId)}&limit=2&cursor=${encodeURIComponent(cp1.body?.nextCursor || '2')}`, 'GET', null, { botAuth: true, token: owner.token });
+    const cpIds = [...(cp1.body?.items || []), ...(cp2.body?.items || [])].map((c) => c.id);
+    assert(cp1.status === 200 && cp2.status === 200 && cp1.body?.hasMore === true && new Set(cpIds).size === cpIds.length, 'contacts pagination returns unique non-overlapping pages');
+
+    // 4. Transactions search & pagination assertions
+    console.log('\n▶ [search-deep 4] /api/transactions/search & /api/transactions/page');
+    const txPage1 = await req(`/api/transactions/page?userId=${encodeURIComponent(owner.userId)}&isArchived=false&limit=5&cursor=0`, 'GET', null, { botAuth: true, token: owner.token });
+    assert(
+      txPage1.status === 200 &&
+      txPage1.body?.hasMore === true &&
+      !(txPage1.body?.items || []).some((t) => t.id === `tx_old_2020_${ts}`),
+      'old 2020 tx is NOT on page 1 (limit=5)'
+    );
+
+    const txOldFound = await req(`/api/transactions/search?userId=${encodeURIComponent(owner.userId)}&q=${encodeURIComponent('عشاء')}&isArchived=false`, 'GET', null, { botAuth: true, token: owner.token });
+    assert(txOldFound.status === 200 && (txOldFound.body?.items || []).some((t) => t.id === `tx_old_2020_${ts}`), 'server search immediately finds old 2020 tx without scrolling');
+
+    const txSingle = await req(`/api/transactions/search?userId=${encodeURIComponent(owner.userId)}&q=${encodeURIComponent('ع')}`, 'GET', null, { botAuth: true, token: owner.token });
+    assert(txSingle.status === 200 && (txSingle.body?.items || []).some((t) => t.id === `tx_old_2020_${ts}`), 'single-char tx search works');
+
+    const txCross = await req(`/api/transactions/search?userId=${encodeURIComponent(owner.userId)}&q=${encodeURIComponent('أحمد 50')}`, 'GET', null, { botAuth: true, token: owner.token });
+    assert(txCross.status === 200 && (txCross.body?.items || []).length === 1 && txCross.body.items[0].id === `tx_old_2020_${ts}`, 'multi-word cross-field tx search ("أحمد 50") works');
+
+    const tx6Tok = await req(`/api/transactions/search?userId=${encodeURIComponent(owner.userId)}&q=${encodeURIComponent('أحمد عشاء 50 USD مطعم النيل')}`, 'GET', null, { botAuth: true, token: owner.token });
+    assert(tx6Tok.status === 200 && (tx6Tok.body?.items || []).some((t) => t.id === `tx_old_2020_${ts}`), '6-token stress query returns 200 (no param overflow)');
+
+    const txReasons = await req(`/api/transactions/search?userId=${encodeURIComponent(owner.userId)}&q=${encodeURIComponent('مطعم النيل')}`, 'GET', null, { botAuth: true, token: owner.token });
+    assert(txReasons.status === 200 && (txReasons.body?.items || []).some((t) => t.id === `tx_old_2020_${ts}`), 'tx reasons[] search finds old 2020 tx');
+
+    const txHandle = await req(`/api/transactions/search?userId=${encodeURIComponent(owner.userId)}&q=${encodeURIComponent(`@${friendUser.username}`)}`, 'GET', null, { botAuth: true, token: owner.token });
+    assert(txHandle.status === 200 && (txHandle.body?.items || []).some((t) => t.id === `tx_old_2020_${ts}`), 'tx @targetUsername search strips @ and finds old 2020 tx');
+
+    const txCatAr = await req(`/api/transactions/search?userId=${encodeURIComponent(owner.userId)}&q=${encodeURIComponent('طعام')}`, 'GET', null, { botAuth: true, token: owner.token });
+    assert(txCatAr.status === 200 && (txCatAr.body?.items || []).some((t) => t.id === `tx_old_2020_${ts}`), 'tx bilingual Arabic category label ("طعام") matches Food & Dining');
+
+    const txArchTrue = await req(`/api/transactions/search?userId=${encodeURIComponent(owner.userId)}&q=${encodeURIComponent('مؤرشفة')}&isArchived=true`, 'GET', null, { botAuth: true, token: owner.token });
+    assert(txArchTrue.status === 200 && (txArchTrue.body?.items || []).length === 1 && txArchTrue.body.items[0].id === `tx_arch_${ts}`, 'isArchived=true tx search finds archived tx');
+
+    const txArchFalse = await req(`/api/transactions/search?userId=${encodeURIComponent(owner.userId)}&q=${encodeURIComponent('مؤرشفة')}&isArchived=false`, 'GET', null, { botAuth: true, token: owner.token });
+    assert(txArchFalse.status === 200 && (txArchFalse.body?.items || []).length === 0, 'isArchived=false tx search excludes archived tx');
+
+    const txNoNorm = await req(`/api/transactions/search?userId=${encodeURIComponent(owner.userId)}&q=${encodeURIComponent('احمد')}`, 'GET', null, { botAuth: true, token: owner.token });
+    assert(txNoNorm.status === 200 && !(txNoNorm.body?.items || []).some((t) => t.id === `tx_old_2020_${ts}`), 'NO Arabic normalization on transactions ("احمد" != "أحمد")');
+
+    const txLike = await req(`/api/transactions/search?userId=${encodeURIComponent(owner.userId)}&q=${encodeURIComponent('100%_')}`, 'GET', null, { botAuth: true, token: owner.token });
+    assert(txLike.status === 200 && (txLike.body?.items || []).length === 1 && txLike.body.items[0].id === `tx_like_spec_${ts}`, 'LIKE special chars (100%_) escaped accurately on transactions');
+
+    const txSender = await req(`/api/transactions/search?userId=${encodeURIComponent(owner.userId)}&q=${encodeURIComponent(`@${owner.username}`)}`, 'GET', null, { botAuth: true, token: owner.token });
+    assert(txSender.status === 200 && (txSender.body?.items || []).some((t) => t.id === `tx_old_2020_${ts}`), 'tx @senderUsername search strips @ and finds old 2020 tx');
+
+    const txId = await req(`/api/transactions/search?userId=${encodeURIComponent(owner.userId)}&q=${encodeURIComponent(`tx_old_2020_${ts}`)}`, 'GET', null, { botAuth: true, token: owner.token });
+    assert(txId.status === 200 && (txId.body?.items || []).length === 1, 'tx.id exact search works');
+
+    const txDelPeer = await req(`/api/transactions/search?userId=${encodeURIComponent(owner.userId)}&q=${encodeURIComponent(`@ghost_peer_${ts}`)}&isArchived=true`, 'GET', null, { botAuth: true, token: owner.token });
+    assert(txDelPeer.status === 200 && (txDelPeer.body?.items || []).some((t) => t.id === `tx_delpeer_${ts}`), 'tx @deletedPeerUsername search works');
+
+    const txPluralNotes = await req(`/api/transactions/search?userId=${encodeURIComponent(owner.userId)}&q=${encodeURIComponent('بصيغة الجمع')}&isArchived=true`, 'GET', null, { botAuth: true, token: owner.token });
+    assert(txPluralNotes.status === 200 && (txPluralNotes.body?.items || []).some((t) => t.id === `tx_delpeer_${ts}`), 'tx.notes plural fallback search works');
+
+    const txPost = await req('/api/transactions/search', 'POST', { userId: owner.userId, q: 'عشاء', isArchived: false }, { botAuth: true, token: owner.token });
+    assert(txPost.status === 200 && (txPost.body?.items || []).some((t) => t.id === `tx_old_2020_${ts}`), 'POST /api/transactions/search works identically');
+
+    const ctPost = await req('/api/contacts/search', 'POST', { userId: owner.userId, q: 'السفر' }, { botAuth: true, token: owner.token });
+    assert(ctPost.status === 200 && (ctPost.body?.items || []).some((c) => c.id === `c_local_ahmed_${ts}`), 'POST /api/contacts/search works identically');
+
+    // 5. /api/users/search assertions
+    console.log('\n▶ [search-deep 5] /api/users/search');
+    const uShort = await req('/api/users/search?q=a', 'GET', null, { botAuth: true, token: owner.token });
+    assert(uShort.status === 200 && Array.isArray(uShort.body?.users) && uShort.body.users.length === 0, '/api/users/search q.length<2 returns empty array');
+
+    const uHandle = await req(`/api/users/search?q=${encodeURIComponent(`@${peer.username}`)}`, 'GET', null, { botAuth: true, token: owner.token });
+    assert(uHandle.status === 200 && (uHandle.body?.users || []).some((u) => u.username === peer.username), '/api/users/search strips @ and finds peer');
+
+    const uName = await req(`/api/users/search?q=${encodeURIComponent(`SearchPeer_${ts}`)}`, 'GET', null, { botAuth: true, token: owner.token });
+    assert(uName.status === 200 && (uName.body?.users || []).some((u) => u.username === peer.username), '/api/users/search finds peer by display name');
+
+    // 6. Exact server unreadCount on /api/notifications
+    console.log('\n▶ [search-deep 6] Exact Server unreadCount on /api/notifications');
+    const nFull = await req(`/api/notifications?username=${encodeURIComponent(owner.username)}&userId=${encodeURIComponent(owner.userId)}`, 'GET', null, { botAuth: true, token: owner.token });
+    const fullTotal = nFull.body?.totalCount || 0;
+    const fullUnread = nFull.body?.unreadCount;
+    assert(nFull.status === 200 && fullTotal >= 3 && typeof fullUnread === 'number' && fullUnread >= 3, `full notifications returns exact unreadCount=${fullUnread} (total=${fullTotal})`);
+
+    const nPaged = await req(`/api/notifications?username=${encodeURIComponent(owner.username)}&userId=${encodeURIComponent(owner.userId)}&limit=1`, 'GET', null, { botAuth: true, token: owner.token });
+    assert(
+      nPaged.status === 200 &&
+      (nPaged.body?.notifications || []).length === 1 &&
+      nPaged.body?.hasMore === true &&
+      nPaged.body?.unreadCount === fullUnread,
+      `paged notifications (limit=1) returns full unreadCount=${nPaged.body?.unreadCount} beyond page 1`
+    );
+
+    const nUnchanged = await req(
+      `/api/notifications?username=${encodeURIComponent(owner.username)}&userId=${encodeURIComponent(owner.userId)}&sinceVersion=${encodeURIComponent(nFull.body.syncVersion)}`,
+      'GET', null, { botAuth: true, token: owner.token }
+    );
+    assert(
+      nUnchanged.status === 200 &&
+      nUnchanged.body?.unchanged === true &&
+      nUnchanged.body?.unreadCount === fullUnread,
+      `unchanged poll still returns exact unreadCount=${nUnchanged.body?.unreadCount}`
+    );
+
+    const unreadList = (nFull.body?.notifications || []).filter((n) => !n.read);
+    const firstUnread = unreadList[0];
+    const secondUnread = unreadList[1];
+    const readOne = await req('/api/notifications/read', 'POST', { username: owner.username, userId: owner.userId, notificationId: firstUnread.id }, { botAuth: true, token: owner.token });
+    assert(readOne.status === 200, 'mark single notification read ok');
+    const nAfterOne = await req(`/api/notifications?username=${encodeURIComponent(owner.username)}&userId=${encodeURIComponent(owner.userId)}&limit=1`, 'GET', null, { botAuth: true, token: owner.token });
+    assert(nAfterOne.body?.unreadCount === fullUnread - 1, `unreadCount decremented by 1 after read (${nAfterOne.body?.unreadCount})`);
+
+    const delUnread = await req('/api/notifications/delete', 'POST', { username: owner.username, userId: owner.userId, notificationId: secondUnread.id }, { botAuth: true, token: owner.token });
+    assert(delUnread.status === 200, 'delete unread notification ok');
+    const nAfterDelUnread = await req(`/api/notifications?username=${encodeURIComponent(owner.username)}&userId=${encodeURIComponent(owner.userId)}&limit=1`, 'GET', null, { botAuth: true, token: owner.token });
+    assert(nAfterDelUnread.body?.unreadCount === fullUnread - 2, `unreadCount decremented by 1 after deleting unread notification (${nAfterDelUnread.body?.unreadCount})`);
+
+    const readAll = await req('/api/notifications/read', 'POST', { username: owner.username, userId: owner.userId, markAll: true }, { botAuth: true, token: owner.token });
+    assert(readAll.status === 200, 'markAll notifications read ok');
+    const nAfterAll = await req(`/api/notifications?username=${encodeURIComponent(owner.username)}&userId=${encodeURIComponent(owner.userId)}&limit=1`, 'GET', null, { botAuth: true, token: owner.token });
+    assert(nAfterAll.body?.unreadCount === 0, `unreadCount is 0 after markAll (${nAfterAll.body?.unreadCount})`);
+
+    console.log(boldGreenText(`\n🎉 [search-pagination-deep] PASSED ${passed} live assertions!`));
+  } finally {
+    if (createdUsers.length > 0) {
+      await req('/api/test/reset', 'POST', { usernames: createdUsers }, { botAuth: true }).catch(() => {});
+    }
+    if (spawnedChild?.pid) {
+      try { process.kill(-spawnedChild.pid); } catch {}
+    }
+  }
+}
+
 const LIVE_SUITES = [
   { id: 'bot', label: 'Live Bot Comprehensive Suite', run: __runSuite_bot },
   { id: 'invariants', label: 'Live Financial Invariants', run: __runSuite_invariants },
@@ -25394,6 +25901,7 @@ const LIVE_SUITES = [
   { id: 'deep-audit-delta', label: 'Live Deep Audit Delta (24 Items: Immutability, Refunds, Netting/Waiver, Bounds, Races, Mass-Assignment, CORS null, ReDoS, opId, Tri-Currency)', run: __runSuite_deepAuditDelta },
   { id: 'audit-hardening-delta', label: 'Live Audit Hardening Delta (Guard Matrix, otpExhausted, activeLimitReached, debtorDirectSettleForbidden, backupCode, SVG Entropy, publicBypassPaths, 2020-01-01, Dup10s)', run: __runSuite_auditHardeningDelta },
   { id: 'delta-sync-pagination', label: 'Live Delta Sync, Avatar Hashes, Caps & Pagination', run: __runSuite_deltaSyncPagination },
+  { id: 'search-pagination-deep', label: 'Live Search, Pagination, isFriend Parity, Archive Filter & Unread Count', run: __runSuite_searchPaginationDeep },
 ];
 
 export async function runAllLiveSuites() {

@@ -198,6 +198,7 @@ export const D1_SCHEMA_STATEMENTS = [
     archived_at TEXT,
     linked_user_id TEXT,
     linked_username TEXT,
+    notes TEXT,
     raw_data TEXT,
     created_at TEXT,
     updated_at INTEGER,
@@ -240,6 +241,9 @@ export const D1_SCHEMA_STATEMENTS = [
     is_request_cashflow INTEGER DEFAULT 0 CHECK(is_request_cashflow IN (0, 1)),
     sender_user_id TEXT,
     target_user_id TEXT,
+    sender_username TEXT,
+    target_username TEXT,
+    deleted_peer_username TEXT,
     tx_version INTEGER DEFAULT 0,
     is_immutable INTEGER DEFAULT 0 CHECK(is_immutable IN (0, 1)),
     rejection_reason TEXT,
@@ -720,6 +724,7 @@ export async function ensureD1Table(): Promise<boolean> {
         'ALTER TABLE contacts ADD COLUMN archived_at TEXT;',
         'ALTER TABLE contacts ADD COLUMN linked_user_id TEXT;',
         'ALTER TABLE contacts ADD COLUMN linked_username TEXT;',
+        'ALTER TABLE contacts ADD COLUMN notes TEXT;',
         'ALTER TABLE transactions ADD COLUMN ledger_key TEXT;',
         'ALTER TABLE transactions ADD COLUMN tx_id TEXT;',
         'ALTER TABLE transactions ADD COLUMN parent_debt_id TEXT;',
@@ -732,6 +737,9 @@ export async function ensureD1Table(): Promise<boolean> {
         'ALTER TABLE transactions ADD COLUMN is_request_cashflow INTEGER DEFAULT 0 CHECK(is_request_cashflow IN (0, 1));',
         'ALTER TABLE transactions ADD COLUMN sender_user_id TEXT;',
         'ALTER TABLE transactions ADD COLUMN target_user_id TEXT;',
+        'ALTER TABLE transactions ADD COLUMN sender_username TEXT;',
+        'ALTER TABLE transactions ADD COLUMN target_username TEXT;',
+        'ALTER TABLE transactions ADD COLUMN deleted_peer_username TEXT;',
         'ALTER TABLE transactions ADD COLUMN tx_version INTEGER DEFAULT 0;',
         'ALTER TABLE transactions ADD COLUMN is_immutable INTEGER DEFAULT 0 CHECK(is_immutable IN (0, 1));',
         'ALTER TABLE transactions ADD COLUMN rejection_reason TEXT;',
@@ -786,9 +794,30 @@ export async function ensureD1Table(): Promise<boolean> {
           }
         }
       } else {
-        // Ensure legacy users.avatar_image column exists even when new ledger indexes already pass
+        // Ensure legacy columns added after initial deployment exist even when CREATE TABLE IF NOT EXISTS succeeds
+        const postBatchAlterStatements = [
+          'ALTER TABLE users ADD COLUMN avatar_image TEXT;',
+          'ALTER TABLE contacts ADD COLUMN notes TEXT;',
+          'ALTER TABLE transactions ADD COLUMN sender_username TEXT;',
+          'ALTER TABLE transactions ADD COLUMN target_username TEXT;',
+          'ALTER TABLE transactions ADD COLUMN deleted_peer_username TEXT;',
+        ];
+        for (const alterSql of postBatchAlterStatements) {
+          try {
+            await queryCloudflareD1(alterSql);
+          } catch {}
+        }
+      }
+      // One-time safe idempotent backfill for pre-existing rows whose new columns are NULL
+      const searchColumnBackfills = [
+        "UPDATE contacts SET notes = json_extract(raw_data, '$.notes') WHERE notes IS NULL AND raw_data IS NOT NULL AND json_valid(raw_data) = 1 AND json_extract(raw_data, '$.notes') IS NOT NULL;",
+        "UPDATE transactions SET sender_username = json_extract(raw_data, '$.senderUsername') WHERE sender_username IS NULL AND raw_data IS NOT NULL AND json_valid(raw_data) = 1 AND json_extract(raw_data, '$.senderUsername') IS NOT NULL;",
+        "UPDATE transactions SET target_username = json_extract(raw_data, '$.targetUsername') WHERE target_username IS NULL AND raw_data IS NOT NULL AND json_valid(raw_data) = 1 AND json_extract(raw_data, '$.targetUsername') IS NOT NULL;",
+        "UPDATE transactions SET deleted_peer_username = json_extract(raw_data, '$.deletedPeerUsername') WHERE deleted_peer_username IS NULL AND raw_data IS NOT NULL AND json_valid(raw_data) = 1 AND json_extract(raw_data, '$.deletedPeerUsername') IS NOT NULL;",
+      ];
+      for (const bfSql of searchColumnBackfills) {
         try {
-          await queryCloudflareD1('ALTER TABLE users ADD COLUMN avatar_image TEXT;');
+          await queryCloudflareD1(bfSql);
         } catch {}
       }
       for (const normSql of updatedAtNormalizationMigrations) {
@@ -1288,6 +1317,7 @@ export const D1_CONTACT_COLUMNS = [
   'archived_at',
   'linked_user_id',
   'linked_username',
+  'notes',
   'raw_data',
   'created_at',
   'updated_at',
@@ -1327,6 +1357,9 @@ export const D1_TX_COLUMNS = [
   'is_request_cashflow',
   'sender_user_id',
   'target_user_id',
+  'sender_username',
+  'target_username',
+  'deleted_peer_username',
   'tx_version',
   'is_immutable',
   'rejection_reason',
@@ -1336,8 +1369,8 @@ export const D1_TX_COLUMNS = [
 ] as const;
 
 // Stay safely under Cloudflare D1's 100 bound-parameter limit per SQL query
-const D1_CONTACT_BATCH_ROWS = Math.max(1, Math.floor(90 / D1_CONTACT_COLUMNS.length)); // 3 (69 params <= 90)
-const D1_TX_BATCH_ROWS = Math.max(1, Math.floor(90 / D1_TX_COLUMNS.length)); // 2 (78 params <= 90)
+const D1_CONTACT_BATCH_ROWS = Math.max(1, Math.floor(90 / D1_CONTACT_COLUMNS.length)); // 3 (72 params <= 90)
+const D1_TX_BATCH_ROWS = Math.max(1, Math.floor(90 / D1_TX_COLUMNS.length)); // 2 (84 params <= 90)
 const D1_IN_CHUNK_SIZE = 45;
 
 export function makeD1ScopedRowId(ledgerKey: string, entityId: string): string {
@@ -1402,6 +1435,7 @@ export function buildD1ContactRowParams(ledgerKey: string, userId: string, c: an
     c?.archivedAt ? String(c.archivedAt) : null,
     linkedUserId ? String(linkedUserId) : null,
     linkedUsername ? String(linkedUsername) : null,
+    c?.notes !== undefined && c?.notes !== null ? String(c.notes) : (c?.note !== undefined && c?.note !== null ? String(c.note) : null),
     JSON.stringify(c),
     String(c?.createdAt || new Date(now).toISOString()),
     toUnixMs(c?.updatedAt ?? c?.createdAt, now),
@@ -1457,6 +1491,9 @@ export function buildD1TransactionRowParams(ledgerKey: string, userId: string, t
     tx?.isRequestCashflow ? 1 : 0,
     tx?.senderUserId ? String(tx.senderUserId) : null,
     tx?.targetUserId ? String(tx.targetUserId) : null,
+    tx?.senderUsername ? String(tx.senderUsername) : null,
+    tx?.targetUsername ? String(tx.targetUsername) : null,
+    tx?.deletedPeerUsername ? String(tx.deletedPeerUsername) : null,
     Number.isFinite(Number(tx?.txVersion)) ? Math.max(0, Math.floor(Number(tx.txVersion))) : 0,
     tx?.isImmutable ? 1 : 0,
     tx?.rejectionReason !== undefined && tx?.rejectionReason !== null ? String(tx.rejectionReason) : null,
@@ -1579,6 +1616,7 @@ export function applyD1ContactSqlColumns(row: Record<string, any>): Record<strin
     out.linkedUsername = linkedUname;
     if (!out.username) out.username = linkedUname;
   }
+  if (hasCol('notes') && row.notes !== null && out.notes === undefined) out.notes = String(row.notes);
   if (hasCol('created_at') && row.created_at !== null && !out.createdAt) out.createdAt = String(row.created_at);
   if (hasCol('updated_at') && row.updated_at !== null && !out.updatedAt) {
     out.updatedAt = new Date(normalizeD1UpdatedAtMs(row.updated_at)).toISOString();
@@ -1632,6 +1670,9 @@ export function applyD1TransactionSqlColumns(row: Record<string, any>): Record<s
   if (hasCol('is_request_cashflow') && row.is_request_cashflow !== null) out.isRequestCashflow = Number(row.is_request_cashflow) === 1;
   if (hasCol('sender_user_id') && row.sender_user_id !== null) out.senderUserId = String(row.sender_user_id);
   if (hasCol('target_user_id') && row.target_user_id !== null) out.targetUserId = String(row.target_user_id);
+  if (hasCol('sender_username') && row.sender_username !== null && !out.senderUsername) out.senderUsername = String(row.sender_username);
+  if (hasCol('target_username') && row.target_username !== null && !out.targetUsername) out.targetUsername = String(row.target_username);
+  if (hasCol('deleted_peer_username') && row.deleted_peer_username !== null && !out.deletedPeerUsername) out.deletedPeerUsername = String(row.deleted_peer_username);
   if (hasCol('tx_version') && row.tx_version !== null) out.txVersion = Number(row.tx_version) || 0;
   if (hasCol('is_immutable') && row.is_immutable !== null) out.isImmutable = Number(row.is_immutable) === 1;
   if (hasCol('rejection_reason') && row.rejection_reason !== null) out.rejectionReason = String(row.rejection_reason);
@@ -2221,21 +2262,141 @@ export async function queryD1LedgerKeysByTxIds(txIds: string[]): Promise<string[
   return Array.from(results);
 }
 
+function escapeD1LikePattern(value: string): string {
+  return String(value || '').replace(/[\\%_]/g, '\\$&');
+}
+
+export interface D1ContactsQueryOptions {
+  limit?: number;
+  offset?: number;
+  isArchived?: boolean;
+  isFriend?: boolean;
+  search?: string;
+}
+
+export interface D1TransactionsQueryOptions {
+  limit?: number;
+  offset?: number;
+  contactId?: string;
+  status?: string;
+  flowType?: string;
+  isArchived?: boolean;
+  settled?: boolean;
+  search?: string;
+  hydrateChildren?: boolean;
+}
+
+const D1_SEARCH_CATEGORY_LABELS: ReadonlyArray<{ key: string; labels: readonly string[] }> = [
+  { key: 'general', labels: ['عام', 'general'] },
+  { key: 'food & dining', labels: ['طعام ومطاعم', 'food & dining'] },
+  { key: 'rent & utilities', labels: ['إيجار وفواتير', 'rent & utilities'] },
+  { key: 'groceries', labels: ['بقالة وسوبرماركت', 'groceries', 'groceries & supermarket'] },
+  { key: 'transport & uber', labels: ['مواصلات وتوصيل', 'مواصلات ونقل', 'transport & uber', 'transport & transit'] },
+  { key: 'entertainment', labels: ['ترفيه وطلعات', 'ترفيه', 'entertainment'] },
+  { key: 'shopping', labels: ['تسوق ومشتريات', 'shopping', 'shopping & purchases'] },
+  { key: 'travel', labels: ['سفر ورحلات', 'سفر', 'travel'] },
+  { key: 'loan & repayment', labels: ['تسليف وتسديد', 'قرض وسداد', 'loan & repayment'] },
+  { key: 'other', labels: ['أخرى (مخصص)', 'أخرى', 'other'] },
+];
+
+function getMatchingD1CategoryKeys(tokenLower: string): string[] {
+  // Require >= 2 chars and cap at 4 keys so bound parameters always stay safely under Cloudflare D1's 100-param limit
+  if (!tokenLower || tokenLower.length < 2) return [];
+  const keys: string[] = [];
+  for (const entry of D1_SEARCH_CATEGORY_LABELS) {
+    if (entry.labels.some((lbl) => lbl.includes(tokenLower))) {
+      keys.push(entry.key);
+      if (keys.length >= 4) break;
+    }
+  }
+  return keys;
+}
+
+function tokenizeD1SearchQuery(rawQuery?: string, maxTokens: number = 6): string[] {
+  const cleaned = String(rawQuery || '').trim().toLowerCase();
+  if (!cleaned) return [];
+  return cleaned.split(/\s+/).filter(Boolean).slice(0, maxTokens);
+}
+
+function buildD1ContactsWhere(ledgerKey: string, options: D1ContactsQueryOptions = {}): { whereSql: string; params: any[] } {
+  const clauses: string[] = ['ledger_key = ?'];
+  const params: any[] = [ledgerKey];
+  if (options.isArchived !== undefined) {
+    clauses.push('is_archived = ?');
+    params.push(options.isArchived ? 1 : 0);
+  }
+  if (options.isFriend !== undefined) {
+    // Align with UI isFriendContact(): verified/username-linked non-local contacts count as friends even if legacy is_friend=0
+    const friendExpr = "(id NOT LIKE '%::c-online-local-%' AND id NOT LIKE '%::c-local-%' AND (is_friend = 1 OR (COALESCE(is_online_local, 0) = 0 AND (is_online_verified = 1 OR TRIM(COALESCE(linked_username, '')) != ''))))";
+    clauses.push(options.isFriend ? friendExpr : `NOT ${friendExpr}`);
+  }
+  const tokens = tokenizeD1SearchQuery(options.search, 6);
+  for (const tok of tokens) {
+    const like = `%${escapeD1LikePattern(tok)}%`;
+    const handleTok = tok.replace(/^@+/, '');
+    const handleLike = handleTok ? `%${escapeD1LikePattern(handleTok)}%` : like;
+    clauses.push(
+      "(LOWER(name) LIKE ? ESCAPE '\\' OR LOWER(COALESCE(linked_username, '')) LIKE ? ESCAPE '\\' OR LOWER(COALESCE(phone, '')) LIKE ? ESCAPE '\\' OR LOWER(COALESCE(email, '')) LIKE ? ESCAPE '\\' OR LOWER(COALESCE(custom_category, '')) LIKE ? ESCAPE '\\' OR LOWER(COALESCE(notes, '')) LIKE ? ESCAPE '\\')"
+    );
+    params.push(like, handleLike, like, like, like, like);
+  }
+  return { whereSql: clauses.join(' AND '), params };
+}
+
+function buildD1TransactionsWhere(ledgerKey: string, options: D1TransactionsQueryOptions = {}): { whereSql: string; params: any[] } {
+  const clauses: string[] = ['ledger_key = ?'];
+  const params: any[] = [ledgerKey];
+  if (options.contactId) {
+    clauses.push('contact_id = ?');
+    params.push(options.contactId);
+  }
+  if (options.status) {
+    clauses.push('UPPER(status) = ?');
+    params.push(String(options.status).trim().toUpperCase());
+  }
+  if (options.flowType) {
+    clauses.push('UPPER(COALESCE(flow_type, \'\')) = ?');
+    params.push(String(options.flowType).trim().toUpperCase());
+  }
+  if (options.isArchived !== undefined) {
+    clauses.push('is_archived = ?');
+    params.push(options.isArchived ? 1 : 0);
+  }
+  if (options.settled !== undefined) {
+    clauses.push('settled = ?');
+    params.push(options.settled ? 1 : 0);
+  }
+  // Max 4 tokens * (14 + max 4 catKeys) = 72 params + max 8 base/limit/offset = 80 <= 90 D1 safety ceiling
+  const tokens = tokenizeD1SearchQuery(options.search, 4);
+  for (const tok of tokens) {
+    const like = `%${escapeD1LikePattern(tok)}%`;
+    const handleTok = tok.replace(/^@+/, '');
+    const handleLike = handleTok ? `%${escapeD1LikePattern(handleTok)}%` : like;
+    const catKeys = getMatchingD1CategoryKeys(tok);
+    const catExtraSql = catKeys.length > 0 ? ` OR LOWER(COALESCE(category, '')) IN (${catKeys.map(() => '?').join(', ')})` : '';
+    clauses.push(
+      `(LOWER(COALESCE(tx_id, id)) LIKE ? ESCAPE '\\' OR LOWER(contact_name) LIKE ? ESCAPE '\\' OR LOWER(COALESCE(note, '')) LIKE ? ESCAPE '\\' OR LOWER(COALESCE(category, '')) LIKE ? ESCAPE '\\'${catExtraSql} OR LOWER(COALESCE(currency, '')) LIKE ? ESCAPE '\\' OR LOWER(COALESCE(original_currency, '')) LIKE ? ESCAPE '\\' OR LOWER(COALESCE(status, '')) LIKE ? ESCAPE '\\' OR LOWER(COALESCE(flow_type, '')) LIKE ? ESCAPE '\\' OR CAST(signed_amount AS TEXT) LIKE ? ESCAPE '\\' OR CAST(COALESCE(original_amount, 0) AS TEXT) LIKE ? ESCAPE '\\' OR LOWER(COALESCE(sender_username, '')) LIKE ? ESCAPE '\\' OR LOWER(COALESCE(target_username, '')) LIKE ? ESCAPE '\\' OR LOWER(COALESCE(deleted_peer_username, '')) LIKE ? ESCAPE '\\' OR EXISTS (SELECT 1 FROM transaction_reasons tr WHERE tr.tx_row_id = transactions.id AND LOWER(tr.reason_text) LIKE ? ESCAPE '\\'))`
+    );
+    params.push(like, like, like, like);
+    if (catKeys.length > 0) params.push(...catKeys);
+    params.push(like, like, like, like, like, like, handleLike, handleLike, handleLike, like);
+  }
+  return { whereSql: clauses.join(' AND '), params };
+}
+
 /**
- * True SQL pagination helpers for normalized D1 contacts and transactions tables.
+ * True SQL pagination & search helpers for normalized D1 contacts and transactions tables.
  */
 export async function queryD1ContactsPage(
   ledgerKey: string,
-  options: { limit?: number; offset?: number; isArchived?: boolean } = {}
+  options: D1ContactsQueryOptions = {}
 ): Promise<any[] | null> {
   const limit = Math.max(1, Math.min(200, Math.floor(options.limit ?? 50)));
   const offset = Math.max(0, Math.floor(options.offset ?? 0));
-  const archiveClause = options.isArchived === undefined ? '' : ' AND is_archived = ?';
-  const params: any[] = [ledgerKey];
-  if (options.isArchived !== undefined) params.push(options.isArchived ? 1 : 0);
+  const { whereSql, params } = buildD1ContactsWhere(ledgerKey, options);
   params.push(limit, offset);
   const rows = await queryCloudflareD1(
-    `SELECT ${D1_CONTACT_COLUMNS.join(', ')} FROM contacts WHERE ledger_key = ?${archiveClause} ORDER BY updated_at DESC LIMIT ? OFFSET ?;`,
+    `SELECT ${D1_CONTACT_COLUMNS.join(', ')} FROM contacts WHERE ${whereSql} ORDER BY updated_at DESC, id DESC LIMIT ? OFFSET ?;`,
     params
   );
   if (!Array.isArray(rows)) return null;
@@ -2244,24 +2405,105 @@ export async function queryD1ContactsPage(
     .filter(Boolean);
 }
 
-export async function queryD1TransactionsPage(
+export async function countD1Contacts(
   ledgerKey: string,
-  options: { limit?: number; offset?: number; contactId?: string } = {}
-): Promise<any[] | null> {
-  const limit = Math.max(1, Math.min(200, Math.floor(options.limit ?? 50)));
-  const offset = Math.max(0, Math.floor(options.offset ?? 0));
-  const contactClause = options.contactId ? ' AND contact_id = ?' : '';
-  const params: any[] = [ledgerKey];
-  if (options.contactId) params.push(options.contactId);
-  params.push(limit, offset);
+  options: Omit<D1ContactsQueryOptions, 'limit' | 'offset'> = {}
+): Promise<number | null> {
+  const { whereSql, params } = buildD1ContactsWhere(ledgerKey, options);
   const rows = await queryCloudflareD1(
-    `SELECT ${D1_TX_COLUMNS.join(', ')} FROM transactions WHERE ledger_key = ?${contactClause} ORDER BY updated_at DESC LIMIT ? OFFSET ?;`,
+    `SELECT COUNT(*) AS cnt FROM contacts WHERE ${whereSql};`,
     params
   );
   if (!Array.isArray(rows)) return null;
-  return rows
+  return Math.max(0, Number(rows[0]?.cnt ?? 0) || 0);
+}
+
+export async function searchD1Contacts(
+  ledgerKey: string,
+  query: string,
+  options: Omit<D1ContactsQueryOptions, 'search'> = {}
+): Promise<any[] | null> {
+  return queryD1ContactsPage(ledgerKey, { ...options, search: query });
+}
+
+export async function queryD1TransactionsPage(
+  ledgerKey: string,
+  options: D1TransactionsQueryOptions = {}
+): Promise<any[] | null> {
+  const limit = Math.max(1, Math.min(200, Math.floor(options.limit ?? 50)));
+  const offset = Math.max(0, Math.floor(options.offset ?? 0));
+  const { whereSql, params } = buildD1TransactionsWhere(ledgerKey, options);
+  params.push(limit, offset);
+  const rows = await queryCloudflareD1(
+    `SELECT ${D1_TX_COLUMNS.join(', ')} FROM transactions WHERE ${whereSql} ORDER BY updated_at DESC, id DESC LIMIT ? OFFSET ?;`,
+    params
+  );
+  if (!Array.isArray(rows)) return null;
+  const hydratedTxs = rows
     .map((r: any) => applyD1TransactionSqlColumns(r))
-    .filter(Boolean);
+    .filter(Boolean) as any[];
+  if (options.hydrateChildren && hydratedTxs.length > 0) {
+    const txRowIds = hydratedTxs
+      .map((tx) => String(tx?.id || '').trim())
+      .filter(Boolean)
+      .map((tid) => makeD1ScopedRowId(ledgerKey, tid));
+    if (txRowIds.length > 0) {
+      const childrenMap = await hydrateD1TransactionChildren(txRowIds);
+      return hydratedTxs.map((tx) => {
+        const tid = String(tx?.id || '').trim();
+        const bundle = tid ? childrenMap.get(makeD1ScopedRowId(ledgerKey, tid)) : undefined;
+        return bundle ? applyD1TxChildrenToTransaction(tx, bundle) : tx;
+      });
+    }
+  }
+  return hydratedTxs;
+}
+
+export async function countD1Transactions(
+  ledgerKey: string,
+  options: Omit<D1TransactionsQueryOptions, 'limit' | 'offset' | 'hydrateChildren'> = {}
+): Promise<number | null> {
+  const { whereSql, params } = buildD1TransactionsWhere(ledgerKey, options);
+  const rows = await queryCloudflareD1(
+    `SELECT COUNT(*) AS cnt FROM transactions WHERE ${whereSql};`,
+    params
+  );
+  if (!Array.isArray(rows)) return null;
+  return Math.max(0, Number(rows[0]?.cnt ?? 0) || 0);
+}
+
+export async function searchD1Transactions(
+  ledgerKey: string,
+  query: string,
+  options: Omit<D1TransactionsQueryOptions, 'search'> = {}
+): Promise<any[] | null> {
+  return queryD1TransactionsPage(ledgerKey, {
+    ...options,
+    search: query,
+    hydrateChildren: options.hydrateChildren ?? true,
+  });
+}
+
+export async function summarizeD1Transactions(
+  ledgerKey: string
+): Promise<{ totalCount: number; settledCount: number; pendingCount: number; netBalanceUSD: number } | null> {
+  const rows = await queryCloudflareD1(
+    `SELECT
+      COUNT(*) AS total_count,
+      SUM(CASE WHEN settled = 1 OR UPPER(status) = 'SETTLED' THEN 1 ELSE 0 END) AS settled_count,
+      SUM(CASE WHEN UPPER(status) IN ('PENDING', 'PENDING_APPROVAL') THEN 1 ELSE 0 END) AS pending_count,
+      COALESCE(SUM(signed_amount), 0) AS net_balance_usd
+    FROM transactions WHERE ledger_key = ?;`,
+    [ledgerKey]
+  );
+  if (!Array.isArray(rows)) return null;
+  const r = rows[0] || {};
+  return {
+    totalCount: Math.max(0, Number(r.total_count ?? 0) || 0),
+    settledCount: Math.max(0, Number(r.settled_count ?? 0) || 0),
+    pendingCount: Math.max(0, Number(r.pending_count ?? 0) || 0),
+    netBalanceUSD: Number(r.net_balance_usd ?? 0) || 0,
+  };
 }
 
 // ============================================================================
@@ -2476,12 +2718,12 @@ export async function saveD1NotificationsBucket(
       queryCloudflareD1('SELECT id FROM notification_items WHERE LOWER(user_key) = ?;', [cleanKey]),
       queryCloudflareD1('SELECT id FROM deleted_notifications WHERE LOWER(user_key) = ?;', [cleanKey]),
     ]);
-    if (Array.isArray(existingItemIds)) {
+    if (Array.isArray(existingItemIds) && existingItemIds.length < 500) {
       itemRowIdsToDelete = existingItemIds
         .map((r: any) => String(r?.id || ''))
         .filter((id: string) => id && !keepItemRowIds.has(id));
     }
-    if (Array.isArray(existingDelIds)) {
+    if (Array.isArray(existingDelIds) && existingDelIds.length < 1000) {
       deletedRowIdsToDelete = existingDelIds
         .map((r: any) => String(r?.id || ''))
         .filter((id: string) => id && !keepDelRowIds.has(id));
@@ -2563,7 +2805,7 @@ export async function loadD1NotificationsBuckets(
     chunks.push(cleanKeys.slice(i, i + D1_IN_CHUNK_SIZE));
   }
 
-  const fetchChunk = async (sql: string, chunk: string[], label: string): Promise<any[]> => {
+  const fetchChunk = async (sql: string, chunk: any[], label: string): Promise<any[]> => {
     for (let attempt = 0; attempt < 2; attempt++) {
       if (attempt > 0) await new Promise((r) => setTimeout(r, 80));
       const res = await queryCloudflareD1(sql, chunk).catch(() => null);
@@ -2581,8 +2823,8 @@ export async function loadD1NotificationsBuckets(
       chunks.map((chunk) => {
         const ph = chunk.map(() => '?').join(', ');
         return fetchChunk(
-          `SELECT user_key, raw_data FROM notification_items WHERE LOWER(user_key) IN (${ph});`,
-          chunk,
+          `SELECT user_key, raw_data FROM notification_items WHERE LOWER(user_key) IN (${ph}) ORDER BY created_at DESC LIMIT ?;`,
+          [...chunk, 500],
           'notification_items'
         );
       })
@@ -2591,8 +2833,8 @@ export async function loadD1NotificationsBuckets(
       chunks.map((chunk) => {
         const ph = chunk.map(() => '?').join(', ');
         return fetchChunk(
-          `SELECT user_key, notif_id, deleted_at FROM deleted_notifications WHERE LOWER(user_key) IN (${ph});`,
-          chunk,
+          `SELECT user_key, notif_id, deleted_at FROM deleted_notifications WHERE LOWER(user_key) IN (${ph}) ORDER BY deleted_at DESC LIMIT ?;`,
+          [...chunk, 1000],
           'deleted_notifications'
         );
       })
@@ -3803,23 +4045,26 @@ export async function deleteD1UserSecurityEvents(userId: string): Promise<boolea
   return res !== null;
 }
 
-export async function loadD1UserSecurityEvents(userId: string): Promise<any[] | null> {
+export async function loadD1UserSecurityEvents(userId: string, maxLimit = 200): Promise<any[] | null> {
   const cleanUid = String(userId || '').trim().toLowerCase();
   if (!cleanUid) return [];
+  const limit = Math.max(1, Math.min(500, Math.floor(maxLimit || 200)));
   const rows = await queryCloudflareD1(
-    'SELECT timestamp, device_signature, browser_key, ip, device_id, method, is_new_device_or_ip FROM user_security_events WHERE LOWER(user_id) = ? ORDER BY timestamp ASC;',
-    [cleanUid]
+    'SELECT timestamp, device_signature, browser_key, ip, device_id, method, is_new_device_or_ip FROM user_security_events WHERE LOWER(user_id) = ? ORDER BY timestamp DESC LIMIT ?;',
+    [cleanUid, limit]
   ).catch(() => null);
   if (!Array.isArray(rows)) return null;
-  return rows.map((r: any) => ({
-    timestamp: Number(r.timestamp || 0),
-    deviceSignature: String(r.device_signature || ''),
-    ...(r.browser_key ? { browserKey: String(r.browser_key) } : {}),
-    ip: String(r.ip || ''),
-    deviceId: String(r.device_id || ''),
-    method: r.method === 'OTP' ? 'OTP' : 'DIRECT',
-    isNewDeviceOrIp: Number(r.is_new_device_or_ip || 0) !== 0,
-  }));
+  return rows
+    .map((r: any) => ({
+      timestamp: Number(r.timestamp || 0),
+      deviceSignature: String(r.device_signature || ''),
+      ...(r.browser_key ? { browserKey: String(r.browser_key) } : {}),
+      ip: String(r.ip || ''),
+      deviceId: String(r.device_id || ''),
+      method: r.method === 'OTP' ? 'OTP' : 'DIRECT',
+      isNewDeviceOrIp: Number(r.is_new_device_or_ip || 0) !== 0,
+    }))
+    .reverse();
 }
 
 // --- user_password_history ---

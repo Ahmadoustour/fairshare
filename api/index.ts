@@ -103,6 +103,13 @@ import {
   applyD1UserSqlColumns,
   D1_TX_COLUMNS,
   applyD1TransactionSqlColumns,
+  queryD1ContactsPage,
+  countD1Contacts,
+  searchD1Contacts,
+  queryD1TransactionsPage,
+  countD1Transactions,
+  searchD1Transactions,
+  summarizeD1Transactions,
 } from './cloudflare.js';
 import {
   BloomFilter,
@@ -4099,8 +4106,8 @@ async function getUserFriendRequests(userKeys: string[]): Promise<FriendRequestR
         await ensureD1Table();
         const ph = cleanKeys.map(() => '?').join(', ');
         const rows = await queryCloudflareD1(
-          `SELECT id, data FROM friend_requests WHERE LOWER(sender_id) IN (${ph}) OR LOWER(sender_username) IN (${ph}) OR LOWER(target_user_id) IN (${ph}) OR LOWER(target_username) IN (${ph});`,
-          [...cleanKeys, ...cleanKeys, ...cleanKeys, ...cleanKeys]
+          `SELECT id, data FROM friend_requests WHERE LOWER(sender_id) IN (${ph}) OR LOWER(sender_username) IN (${ph}) OR LOWER(target_user_id) IN (${ph}) OR LOWER(target_username) IN (${ph}) ORDER BY CASE WHEN status IN ('ACCEPTED', 'PENDING') THEN 0 ELSE 1 END, updated_at DESC LIMIT ?;`,
+          [...cleanKeys, ...cleanKeys, ...cleanKeys, ...cleanKeys, 500]
         );
         if (Array.isArray(rows)) {
           remoteQuerySucceeded = true;
@@ -24595,6 +24602,308 @@ const handleSyncRestore = async (req: express.Request, res: express.Response) =>
 app.get(['/api/sync/restore', '/sync/restore', '/api/sync/pull', '/sync/pull', '/api/pull-ledgers', '/pull-ledgers', '/api/ledgers/get', '/ledgers/get', '/api/sync-ledgers', '/sync-ledgers', '/api/ledger/restore', '/ledger/restore'], handleSyncRestore);
 app.post(['/api/sync/restore', '/sync/restore', '/api/sync/pull', '/sync/pull', '/api/pull-ledgers', '/pull-ledgers', '/api/ledgers/get', '/ledgers/get', '/api/sync-ledgers', '/sync-ledgers', '/api/ledger/restore', '/ledger/restore'], handleSyncRestore);
 
+// 4b. PAGINATED & SERVER-SEARCHED TRANSACTIONS / CONTACTS (Points 1 & 2)
+const resolvePagedLedgerContext = async (req: express.Request, res: express.Response) => {
+  const auth = await requireAuth(req, res);
+  if (!auth) return null;
+  const rawUserId = String(req.query?.userId || req.body?.userId || auth.authUser?.id || '').trim();
+  const rawAccountId = String(req.query?.accountId || req.body?.accountId || '').trim();
+  if (!rawUserId) {
+    res.status(400).json({ success: false, error: 'معرف المستخدم مطلوب' });
+    return null;
+  }
+  if (!(await canActForUser(auth.authUser, rawUserId))) {
+    res.status(403).json({ success: false, error: 'غير مصرح لك بالوصول إلى دفتر مستخدم آخر' });
+    return null;
+  }
+  if (rawAccountId && rawAccountId !== 'acc_current' && rawAccountId !== 'acc_main' && !(await canActForUser(auth.authUser, rawAccountId))) {
+    res.status(403).json({ success: false, error: 'غير مصرح لك بالوصول إلى هذا الحساب الفرعي' });
+    return null;
+  }
+  const matchedUser = await getUserRecord(rawUserId);
+  const userId = matchedUser ? matchedUser.id : rawUserId;
+  const userUsername = matchedUser ? matchedUser.username.toLowerCase().replace(/^@+/, '') : rawUserId.toLowerCase().replace(/^@+/, '');
+  const accountId = rawAccountId || userId;
+  const ledgerKey = `${userId}_${accountId}_ONLINE`;
+  const userCandidatePrefixes = Array.from(new Set([userId, rawUserId, userUsername].filter(Boolean)));
+  const limitRaw = Number(req.query?.limit ?? req.body?.limit ?? 40);
+  const limit = Number.isFinite(limitRaw) ? Math.max(1, Math.min(200, Math.floor(limitRaw))) : 40;
+  const rawCursor = String(req.query?.cursor ?? req.body?.cursor ?? '').trim();
+  const parsedCursor = /^\d+$/.test(rawCursor) ? Number(rawCursor) : NaN;
+  const parsedOffset = Number(req.query?.offset ?? req.body?.offset ?? 0);
+  const rawOffset = Number.isFinite(parsedCursor) ? parsedCursor : (Number.isFinite(parsedOffset) ? Math.floor(parsedOffset) : 0);
+  const offset = Number.isSafeInteger(rawOffset) ? Math.max(0, Math.min(1_000_000, rawOffset)) : 0;
+  const query = String(req.query?.q ?? req.body?.q ?? req.query?.search ?? req.body?.search ?? '').trim();
+  const d1Enabled = isCloudflareConfigured() && Boolean(getCloudflareConfig().d1DatabaseId);
+  return { userId, userUsername, accountId, ledgerKey, userCandidatePrefixes, limit, offset, query, d1Enabled };
+};
+
+const findScopedLedgerEntry = (
+  ledgers: Record<string, any>,
+  ctx: { userId: string; accountId: string; ledgerKey: string }
+): any => {
+  if (ledgers[ctx.ledgerKey] && !ctx.ledgerKey.endsWith('_accounts_list')) {
+    return ledgers[ctx.ledgerKey];
+  }
+  const isMainAccount = ctx.accountId === ctx.userId || ctx.accountId === 'acc_current' || ctx.accountId === 'acc_main';
+  if (isMainAccount) {
+    for (const k of [`${ctx.userId}_${ctx.userId}_ONLINE`, `${ctx.userId}_acc_current_ONLINE`, `${ctx.userId}_acc_main_ONLINE`, `${ctx.userId}_acc_default_ONLINE`]) {
+      if (ledgers[k]) return ledgers[k];
+    }
+  }
+  for (const [k, val] of Object.entries(ledgers)) {
+    if (!k.endsWith('_ONLINE') || k.endsWith('_accounts_list') || !val || typeof val !== 'object') continue;
+    if (String((val as any).accountId || '') === ctx.accountId) return val;
+  }
+  return null;
+};
+
+const LOCAL_SEARCH_CATEGORY_LABELS: ReadonlyArray<{ key: string; labels: readonly string[] }> = [
+  { key: 'general', labels: ['عام', 'general'] },
+  { key: 'food & dining', labels: ['طعام ومطاعم', 'food & dining'] },
+  { key: 'rent & utilities', labels: ['إيجار وفواتير', 'rent & utilities'] },
+  { key: 'groceries', labels: ['بقالة وسوبرماركت', 'groceries', 'groceries & supermarket'] },
+  { key: 'transport & uber', labels: ['مواصلات وتوصيل', 'مواصلات ونقل', 'transport & uber', 'transport & transit'] },
+  { key: 'entertainment', labels: ['ترفيه وطلعات', 'ترفيه', 'entertainment'] },
+  { key: 'shopping', labels: ['تسوق ومشتريات', 'shopping', 'shopping & purchases'] },
+  { key: 'travel', labels: ['سفر ورحلات', 'سفر', 'travel'] },
+  { key: 'loan & repayment', labels: ['تسليف وتسديد', 'قرض وسداد', 'loan & repayment'] },
+  { key: 'other', labels: ['أخرى (مخصص)', 'أخرى', 'other'] },
+];
+
+const matchesLocalTxSearch = (tx: any, qLower: string): boolean => {
+  const tokens = String(qLower || '').trim().toLowerCase().split(/\s+/).filter(Boolean).slice(0, 6);
+  if (tokens.length === 0) return true;
+  const catLower = String(tx?.category || '').trim().toLowerCase();
+  const catLabels = LOCAL_SEARCH_CATEGORY_LABELS.filter((e) => e.key === catLower).flatMap((e) => e.labels);
+  const textHaystack = [
+    tx?.id,
+    tx?.contactName,
+    tx?.note,
+    tx?.notes,
+    tx?.category,
+    ...catLabels,
+    tx?.currency,
+    tx?.originalCurrency,
+    tx?.status,
+    tx?.flowType,
+    tx?.signedAmount !== undefined ? String(tx.signedAmount) : '',
+    tx?.originalAmount !== undefined ? String(tx.originalAmount) : '',
+    Array.isArray(tx?.reasons) ? tx.reasons.join(' ') : '',
+  ]
+    .filter(Boolean)
+    .join(' ')
+    .toLowerCase();
+  const handleHaystack = [tx?.senderUsername, tx?.targetUsername, tx?.deletedPeerUsername]
+    .filter(Boolean)
+    .join(' ')
+    .toLowerCase()
+    .replace(/@+/g, '');
+  return tokens.every((tok) => {
+    const handleTok = tok.replace(/^@+/, '');
+    return textHaystack.includes(tok) || (Boolean(handleTok) && handleHaystack.includes(handleTok));
+  });
+};
+
+const matchesLocalContactSearch = (c: any, qLower: string): boolean => {
+  const tokens = String(qLower || '').trim().toLowerCase().split(/\s+/).filter(Boolean).slice(0, 6);
+  if (tokens.length === 0) return true;
+  const textHaystack = [c?.name, c?.phone, c?.email, c?.customCategory, c?.notes, c?.note]
+    .filter(Boolean)
+    .join(' ')
+    .toLowerCase();
+  const handleHaystack = [c?.username, c?.linkedUsername]
+    .filter(Boolean)
+    .join(' ')
+    .toLowerCase()
+    .replace(/@+/g, '');
+  return tokens.every((tok) => {
+    const handleTok = tok.replace(/^@+/, '');
+    return textHaystack.includes(tok) || (Boolean(handleTok) && handleHaystack.includes(handleTok));
+  });
+};
+
+const handleTransactionsPageOrSearch = (isSearchRoute: boolean) => async (req: express.Request, res: express.Response) => {
+  try {
+    const ctx = await resolvePagedLedgerContext(req, res);
+    if (!ctx) return;
+    const contactId = String(req.query?.contactId ?? req.body?.contactId ?? '').trim() || undefined;
+    const status = String(req.query?.status ?? req.body?.status ?? '').trim() || undefined;
+    const flowType = String(req.query?.flowType ?? req.body?.flowType ?? '').trim() || undefined;
+    const isArchivedRaw = req.query?.isArchived ?? req.body?.isArchived;
+    const isArchived = isArchivedRaw === undefined || isArchivedRaw === '' ? undefined : String(isArchivedRaw) === 'true' || isArchivedRaw === true || String(isArchivedRaw) === '1';
+    const settledRaw = req.query?.settled ?? req.body?.settled;
+    const settled = settledRaw === undefined || settledRaw === '' ? undefined : String(settledRaw) === 'true' || settledRaw === true || String(settledRaw) === '1';
+    const searchTerm = isSearchRoute ? ctx.query : (ctx.query || undefined);
+
+    if (ctx.d1Enabled && d1MigratedLedgerKeys.has(ctx.ledgerKey)) {
+      await ensureD1Table();
+      const opts = { limit: ctx.limit + 1, offset: ctx.offset, contactId, status, flowType, isArchived, settled, search: searchTerm, hydrateChildren: true };
+      const [pageWithLookahead, totalCount, summary] = await Promise.all([
+        searchTerm ? searchD1Transactions(ctx.ledgerKey, searchTerm, opts) : queryD1TransactionsPage(ctx.ledgerKey, opts),
+        countD1Transactions(ctx.ledgerKey, { contactId, status, flowType, isArchived, settled, search: searchTerm }),
+        summarizeD1Transactions(ctx.ledgerKey),
+      ]);
+      if (pageWithLookahead === null || totalCount === null || summary === null) {
+        return res.status(503).json({
+          success: false,
+          retryable: true,
+          error: 'تعذر تحميل المعاملات من قاعدة البيانات حالياً، يرجى المحاولة مرة أخرى',
+        });
+      }
+      const hasMore = pageWithLookahead.length > ctx.limit;
+      const items = pageWithLookahead.slice(0, ctx.limit);
+      return res.json({
+        success: true,
+        source: 'd1',
+        items,
+        totalCount,
+        hasMore,
+        nextCursor: hasMore ? String(ctx.offset + items.length) : null,
+        summary,
+      });
+    }
+
+    const ledgers = await getUserLedgers(ctx.userCandidatePrefixes);
+    const entry = findScopedLedgerEntry(ledgers, ctx);
+    const allTxs: any[] = Array.isArray(entry?.transactions) ? entry.transactions : [];
+    const summary = {
+      totalCount: allTxs.length,
+      settledCount: allTxs.filter((t) => Boolean(t?.settled) || String(t?.status || '').toUpperCase() === 'SETTLED').length,
+      pendingCount: allTxs.filter((t) => ['PENDING', 'PENDING_APPROVAL'].includes(String(t?.status || '').toUpperCase())).length,
+      netBalanceUSD: allTxs.reduce((acc, t) => acc + (Number(t?.signedAmount) || 0), 0),
+    };
+    const qLower = (searchTerm || '').toLowerCase();
+    const filtered = allTxs
+      .filter((t) => {
+        if (contactId && String(t?.contactId || '') !== contactId) return false;
+        if (status && String(t?.status || '').toUpperCase() !== status.toUpperCase()) return false;
+        if (flowType && String(t?.flowType || '').toUpperCase() !== flowType.toUpperCase()) return false;
+        if (isArchived !== undefined && Boolean(t?.isArchived) !== isArchived) return false;
+        if (settled !== undefined && Boolean(t?.settled) !== settled) return false;
+        if (qLower && !matchesLocalTxSearch(t, qLower)) return false;
+        return true;
+      })
+      .sort((a, b) => {
+        const ta = new Date(a?.updatedAt || a?.date || a?.createdAt || 0).getTime() || 0;
+        const tb = new Date(b?.updatedAt || b?.date || b?.createdAt || 0).getTime() || 0;
+        if (tb !== ta) return tb - ta;
+        return String(b?.id || '').localeCompare(String(a?.id || ''));
+      });
+    const items = filtered.slice(ctx.offset, ctx.offset + ctx.limit);
+    const hasMore = ctx.offset + items.length < filtered.length;
+    return res.json({
+      success: true,
+      source: 'ledger',
+      items,
+      totalCount: filtered.length,
+      hasMore,
+      nextCursor: hasMore ? String(ctx.offset + items.length) : null,
+      summary,
+    });
+  } catch (err: any) {
+    const code = err?.statusCode === 503 ? 503 : 500;
+    return res.status(code).json({
+      success: false,
+      retryable: Boolean(err?.retryable || code === 503),
+      error: getSafeServerErrorMessage(err, 'تعذر تحميل المعاملات حالياً', code),
+    });
+  }
+};
+
+app.get('/api/transactions/page', handleTransactionsPageOrSearch(false));
+app.post('/api/transactions/page', handleTransactionsPageOrSearch(false));
+app.get('/api/transactions/search', handleTransactionsPageOrSearch(true));
+app.post('/api/transactions/search', handleTransactionsPageOrSearch(true));
+
+const handleContactsPageOrSearch = (isSearchRoute: boolean) => async (req: express.Request, res: express.Response) => {
+  try {
+    const ctx = await resolvePagedLedgerContext(req, res);
+    if (!ctx) return;
+    const isArchivedRaw = req.query?.isArchived ?? req.body?.isArchived;
+    const isArchived = isArchivedRaw === undefined || isArchivedRaw === '' ? undefined : String(isArchivedRaw) === 'true' || isArchivedRaw === true || String(isArchivedRaw) === '1';
+    const isFriendRaw = req.query?.isFriend ?? req.body?.isFriend;
+    const isFriend = isFriendRaw === undefined || isFriendRaw === '' ? undefined : String(isFriendRaw) === 'true' || isFriendRaw === true || String(isFriendRaw) === '1';
+    const searchTerm = isSearchRoute ? ctx.query : (ctx.query || undefined);
+
+    if (ctx.d1Enabled && d1MigratedLedgerKeys.has(ctx.ledgerKey)) {
+      await ensureD1Table();
+      const opts = { limit: ctx.limit + 1, offset: ctx.offset, isArchived, isFriend, search: searchTerm };
+      const [pageWithLookahead, totalCount] = await Promise.all([
+        searchTerm ? searchD1Contacts(ctx.ledgerKey, searchTerm, opts) : queryD1ContactsPage(ctx.ledgerKey, opts),
+        countD1Contacts(ctx.ledgerKey, { isArchived, isFriend, search: searchTerm }),
+      ]);
+      if (pageWithLookahead === null || totalCount === null) {
+        return res.status(503).json({
+          success: false,
+          retryable: true,
+          error: 'تعذر تحميل جهات الاتصال من قاعدة البيانات حالياً، يرجى المحاولة مرة أخرى',
+        });
+      }
+      const hasMore = pageWithLookahead.length > ctx.limit;
+      const items = pageWithLookahead.slice(0, ctx.limit);
+      return res.json({
+        success: true,
+        source: 'd1',
+        items,
+        totalCount,
+        hasMore,
+        nextCursor: hasMore ? String(ctx.offset + items.length) : null,
+      });
+    }
+
+    const ledgers = await getUserLedgers(ctx.userCandidatePrefixes);
+    const entry = findScopedLedgerEntry(ledgers, ctx);
+    const allContacts: any[] = Array.isArray(entry?.contacts) ? entry.contacts : [];
+    const qLower = (searchTerm || '').toLowerCase();
+    const filtered = allContacts
+      .filter((c) => {
+        if (isArchived !== undefined && Boolean(c?.isArchived) !== isArchived) return false;
+        if (isFriend !== undefined) {
+          const cid = String(c?.id || '');
+          const isLocalPrefix = cid.startsWith('c-online-local-') || cid.startsWith('c-local-');
+          const isContactFriend =
+            !isLocalPrefix &&
+            (c?.isFriend === true ||
+              (!c?.isOnlineLocal &&
+                c?.isFriend !== false &&
+                (c?.isOnlineVerified === true || Boolean(String(c?.linkedUsername || c?.username || '').trim()))));
+          if (isContactFriend !== isFriend) return false;
+        }
+        if (qLower && !matchesLocalContactSearch(c, qLower)) return false;
+        return true;
+      })
+      .sort((a, b) => {
+        const ta = new Date(a?.updatedAt || a?.createdAt || 0).getTime() || 0;
+        const tb = new Date(b?.updatedAt || b?.createdAt || 0).getTime() || 0;
+        if (tb !== ta) return tb - ta;
+        return String(b?.id || '').localeCompare(String(a?.id || ''));
+      });
+    const items = filtered.slice(ctx.offset, ctx.offset + ctx.limit);
+    const hasMore = ctx.offset + items.length < filtered.length;
+    return res.json({
+      success: true,
+      source: 'ledger',
+      items,
+      totalCount: filtered.length,
+      hasMore,
+      nextCursor: hasMore ? String(ctx.offset + items.length) : null,
+    });
+  } catch (err: any) {
+    const code = err?.statusCode === 503 ? 503 : 500;
+    return res.status(code).json({
+      success: false,
+      retryable: Boolean(err?.retryable || code === 503),
+      error: getSafeServerErrorMessage(err, 'تعذر تحميل جهات الاتصال حالياً', code),
+    });
+  }
+};
+
+app.get('/api/contacts/page', handleContactsPageOrSearch(false));
+app.post('/api/contacts/page', handleContactsPageOrSearch(false));
+app.get('/api/contacts/search', handleContactsPageOrSearch(true));
+app.post('/api/contacts/search', handleContactsPageOrSearch(true));
+
 // 5. USER ACCOUNTS SYNC (Sync sub-accounts list to server database & central users ledger)
 app.post(['/api/sync/accounts', '/sync/accounts'], async (req, res) => {
   try {
@@ -26883,18 +27192,18 @@ const handleFetchNotifications = async (req: express.Request, res: express.Respo
       d1MigratedNotificationKeys.has(primaryNotifKey) &&
       limit !== null &&
       !rawSince &&
-      !sinceVersion &&
       (!rawCursor || /^\d+$/.test(rawCursor));
 
     if (canUseSqlNotifPagination) {
       await ensureD1Table();
       const startOffset = rawCursor ? Number(rawCursor) : 0;
       const effLimit = limit!;
-      const [pageWithLookahead, sqlTotal] = await Promise.all([
+      const [pageWithLookahead, sqlTotal, sqlUnread] = await Promise.all([
         queryD1NotificationItemsPage(primaryNotifKey, { limit: effLimit + 1, offset: startOffset }),
         countD1NotificationItems(primaryNotifKey),
+        countD1NotificationItems(primaryNotifKey, { unreadOnly: true }),
       ]);
-      if (pageWithLookahead === null || sqlTotal === null) {
+      if (pageWithLookahead === null || sqlTotal === null || sqlUnread === null) {
         const err: any = new Error('Cloudflare D1 failed to paginate notification_items');
         err.statusCode = 503;
         err.retryable = true;
@@ -26903,28 +27212,43 @@ const handleFetchNotifications = async (req: express.Request, res: express.Respo
       }
       const hasMore = pageWithLookahead.length > effLimit;
       const page = pageWithLookahead.slice(0, effLimit);
+      const nextCursor = hasMore ? String(startOffset + page.length) : null;
       const deletedIds = getUserServerDeletedNotificationIds(username, userId);
       const syncVersion = computeShortSyncHash({
         n: page.map((n: any) => [n?.id, n?.read, n?.createdAt, n?.updatedAt, n?.title, n?.message]),
         d: deletedIds,
         t: sqlTotal,
+        u: sqlUnread,
         o: startOffset,
       });
       res.setHeader('ETag', `W/"${syncVersion}"`);
+      if (sinceVersion && sinceVersion === syncVersion) {
+        return res.json({
+          success: true,
+          unchanged: true,
+          syncVersion,
+          totalCount: sqlTotal,
+          unreadCount: sqlUnread,
+          hasMore,
+          nextCursor,
+        });
+      }
       return res.json({
         success: true,
         notifications: page,
         deletedIds,
         syncVersion,
         totalCount: sqlTotal,
+        unreadCount: sqlUnread,
         hasMore,
-        nextCursor: hasMore ? String(startOffset + page.length) : null,
+        nextCursor,
       });
     }
 
     const notifications = await getUserServerNotificationsAsync(username, userId);
     const deletedIds = getUserServerDeletedNotificationIds(username, userId);
     const totalCount = notifications.length;
+    const unreadCount = notifications.filter((n: any) => !n?.read).length;
     const syncVersion = computeShortSyncHash({
       n: notifications.map((n: any) => [n?.id, n?.read, n?.createdAt, n?.updatedAt, n?.title, n?.message]),
       d: deletedIds,
@@ -26937,6 +27261,7 @@ const handleFetchNotifications = async (req: express.Request, res: express.Respo
         unchanged: true,
         syncVersion,
         totalCount,
+        unreadCount,
       });
     }
 
@@ -26978,6 +27303,7 @@ const handleFetchNotifications = async (req: express.Request, res: express.Respo
         deletedIds,
         syncVersion,
         totalCount,
+        unreadCount,
         hasMore,
         nextCursor,
       });
@@ -26999,6 +27325,7 @@ const handleFetchNotifications = async (req: express.Request, res: express.Respo
           deletedIds,
           syncVersion,
           totalCount,
+          unreadCount,
           hasMore: false,
           nextCursor: null,
         });
@@ -27011,6 +27338,7 @@ const handleFetchNotifications = async (req: express.Request, res: express.Respo
       deletedIds,
       syncVersion,
       totalCount,
+      unreadCount,
       hasMore: false,
       nextCursor: null,
     });

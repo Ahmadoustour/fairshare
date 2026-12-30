@@ -106425,14 +106425,14 @@ if (__shouldRunExperimentalSuite(67, 'd1-normalized-ledger-storage.test.ts')) {
         updatedAt: '2026-01-02T00:00:00.000Z',
       };
       const cParams = buildD1ContactRowParams('u1_acc1_ONLINE', 'u1', contact);
-      expect(cParams).toHaveLength(23);
+      expect(cParams).toHaveLength(24);
       expect(cParams[0]).toBe('u1_acc1_ONLINE::c1');
       expect(cParams[1]).toBe('u1');
       expect(cParams[2]).toBe('u1_acc1_ONLINE');
       expect(cParams[3]).toBe('Sara');
       expect(cParams[6]).toBe(-42.5);
       expect(cParams[7]).toBe(1);
-      expect(JSON.parse(cParams[20])).toEqual(contact);
+      expect(JSON.parse(cParams[21])).toEqual(contact);
 
       const tx = {
         id: 'tx_100',
@@ -106457,7 +106457,7 @@ if (__shouldRunExperimentalSuite(67, 'd1-normalized-ledger-storage.test.ts')) {
         pendingExtension: { newDueDate: '2026-03-03' },
       };
       const tParams = buildD1TransactionRowParams('u1_acc1_ONLINE', 'u1', tx);
-      expect(tParams).toHaveLength(39);
+      expect(tParams).toHaveLength(42);
       expect(tParams[0]).toBe('u1_acc1_ONLINE::tx_100');
       expect(tParams[1]).toBe('u1');
       expect(tParams[2]).toBe('u1_acc1_ONLINE');
@@ -106465,7 +106465,7 @@ if (__shouldRunExperimentalSuite(67, 'd1-normalized-ledger-storage.test.ts')) {
       expect(tParams[4]).toBe('c1');
       expect(tParams[13]).toBe(1);
       expect(tParams[17]).toBe(0);
-      expect(JSON.parse(tParams[36])).toEqual(tx);
+      expect(JSON.parse(tParams[39])).toEqual(tx);
     });
 
     test('computeLedgerDiffForD1 emits minimal upserts and deletes', () => {
@@ -109234,8 +109234,8 @@ if (__shouldRunExperimentalSuite(73, 'd1-normalized-promoted-columns.test.ts')) 
       expect(schemaSql).toContain('idx_transactions_parent_debt');
       expect(schemaSql).toContain('idx_transactions_original_tx');
       expect(schemaSql).toContain('idx_transactions_sender_target');
-      expect(D1_CONTACT_COLUMNS).toHaveLength(23);
-      expect(D1_TX_COLUMNS).toHaveLength(39);
+      expect(D1_CONTACT_COLUMNS).toHaveLength(24);
+      expect(D1_TX_COLUMNS).toHaveLength(42);
     });
 
     test('buildD1ContactRowParams and buildD1TransactionRowParams populate promoted columns, canonicalize synonyms, and clamp tx_version >= 0', () => {
@@ -109253,7 +109253,7 @@ if (__shouldRunExperimentalSuite(73, 'd1-normalized-promoted-columns.test.ts')) 
         onlineUserId: 'u_ali',
       };
       const cp = buildD1ContactRowParams('lk_p9', 'u1', contact);
-      expect(cp).toHaveLength(23);
+      expect(cp).toHaveLength(24);
       expect(cp[3]).toBe('ali_user'); // username -> name canonicalization
       expect(cp[10]).toBe(1); // is_friend
       expect(cp[11]).toBe(1); // is_online
@@ -109289,7 +109289,7 @@ if (__shouldRunExperimentalSuite(73, 'd1-normalized-promoted-columns.test.ts')) 
         rejectionReason: 'Mismatch',
       };
       const tp = buildD1TransactionRowParams('lk_p9', 'u1', tx);
-      expect(tp).toHaveLength(39);
+      expect(tp).toHaveLength(42);
       expect(tp[7]).toBe('EUR'); // currency from originalCurrency
       expect(tp[8]).toBe('BORROWED'); // flow_type from type
       expect(tp[12]).toBe('Rent split'); // note from notes
@@ -109305,9 +109305,12 @@ if (__shouldRunExperimentalSuite(73, 'd1-normalized-promoted-columns.test.ts')) 
       expect(tp[30]).toBe(0);
       expect(tp[31]).toBe('u1');
       expect(tp[32]).toBe('u_ali');
-      expect(tp[33]).toBe(0); // clamped >= 0
-      expect(tp[34]).toBe(1);
-      expect(tp[35]).toBe('Mismatch');
+      expect(tp[33]).toBeNull(); // sender_username
+      expect(tp[34]).toBeNull(); // target_username
+      expect(tp[35]).toBeNull(); // deleted_peer_username
+      expect(tp[36]).toBe(0); // clamped >= 0
+      expect(tp[37]).toBe(1);
+      expect(tp[38]).toBe('Mismatch');
 
       // Contact.userId must populate linked_user_id even when linkedUserId is absent
       const realOnlineContact = { id: 'c_real', name: 'Mona', userId: 'u_mona', username: 'mona_99', isFriend: true, isOnline: true };
@@ -109647,5 +109650,309 @@ if (__shouldRunExperimentalSuite(74, 'd1-normalized-no-manual-kv-indexes.test.ts
     });
   });
 }
+
+if (__shouldRunExperimentalSuite(75, 'd1-normalized-progressive-loading.test.ts')) {
+  describe('Suite 75: Progressive Loading, True SQL Pagination, Server-Side Search & Explicit LIMIT Caps', () => {
+    let savedGlobals: Record<string, any>;
+    let prevCfEnv: Record<string, string | undefined>;
+
+    beforeEach(() => {
+      savedGlobals = __captureSuiteGlobals();
+      prevCfEnv = {
+        CLOUDFLARE_ACCOUNT_ID: process.env.CLOUDFLARE_ACCOUNT_ID,
+        CLOUDFLARE_API_TOKEN: process.env.CLOUDFLARE_API_TOKEN,
+        CLOUDFLARE_D1_DATABASE_ID: process.env.CLOUDFLARE_D1_DATABASE_ID,
+      };
+      process.env.CLOUDFLARE_ACCOUNT_ID = 'acct_prog_test';
+      process.env.CLOUDFLARE_API_TOKEN = 'tok_prog_test';
+      process.env.CLOUDFLARE_D1_DATABASE_ID = 'd1_prog_test';
+    });
+
+    afterEach(() => {
+      for (const [k, v] of Object.entries(prevCfEnv)) {
+        if (v === undefined) delete process.env[k];
+        else process.env[k] = v;
+      }
+      __restoreSuiteGlobals(savedGlobals);
+    });
+
+    test('queryD1TransactionsPage, searchD1Transactions, countD1Transactions, and summarizeD1Transactions use safe parameterized SQL, LIKE escaping, and child hydration', async () => {
+      const cf = await import('../api/cloudflare.js');
+      const captured: Array<{ sql: string; params: any[] }> = [];
+      (globalThis as any).fetch = jest.fn(async (_url: string, init?: any) => {
+        const body = JSON.parse(String(init?.body || '{}'));
+        const sql = String(body.sql || '');
+        const params = Array.isArray(body.params) ? body.params : [];
+        captured.push({ sql, params });
+        if (sql.includes('SELECT COUNT(*) AS cnt FROM transactions')) {
+          return { ok: true, json: async () => ({ success: true, result: [{ results: [{ cnt: 123 }] }] }) };
+        }
+        if (sql.includes('SUM(CASE WHEN settled = 1')) {
+          return {
+            ok: true,
+            json: async () => ({
+              success: true,
+              result: [{ results: [{ total_count: 10, settled_count: 4, pending_count: 2, net_balance_usd: -55.25 }] }],
+            }),
+          };
+        }
+        if (sql.includes('FROM transaction_repayments')) {
+          return {
+            ok: true,
+            json: async () => ({
+              success: true,
+              result: [{
+                results: [{
+                  id: 'rep_1',
+                  tx_row_id: 'lk_user_a::tx_old_1',
+                  repayment_id: 'r1',
+                  amount: 20,
+                  currency: 'USD',
+                  paid_at: '2025-01-01T00:00:00.000Z',
+                  raw_data: null,
+                  created_at: 1735689600000,
+                }],
+              }],
+            }),
+          };
+        }
+        if (!sql.includes('FROM transactions WHERE') && (sql.includes('FROM transaction_modifications') || sql.includes('FROM transaction_extensions') || sql.includes('FROM transaction_reasons'))) {
+          return { ok: true, json: async () => ({ success: true, result: [{ results: [] }] }) };
+        }
+        return {
+          ok: true,
+          json: async () => ({
+            success: true,
+            result: [{
+              results: [{
+                id: 'lk_user_a::tx_old_1',
+                tx_id: 'tx_old_1',
+                ledger_key: 'lk_user_a',
+                contact_id: 'c1',
+                contact_name: 'Old Contact',
+                signed_amount: -100,
+                currency: 'USD',
+                original_amount: 100,
+                original_currency: 'USD',
+                remaining_amount: 80,
+                status: 'CONFIRMED',
+                flow_type: 'EXPENSE',
+                settled: 0,
+                is_archived: 0,
+                tx_date: '2025-01-01T00:00:00.000Z',
+                raw_data: null,
+                updated_at: 1735689600000,
+              }],
+            }],
+          }),
+        };
+      });
+
+      const page = await cf.searchD1Transactions('lk_user_a', '100%_\\deal', { limit: 25, offset: 50, isArchived: false });
+      expect(Array.isArray(page)).toBe(true);
+      expect(page).toHaveLength(1);
+      expect(page![0].id).toBe('tx_old_1');
+      expect(page![0].repaymentHistory).toHaveLength(1);
+      expect(page![0].repaymentHistory[0].amount).toBe(20);
+
+      const mainQuery = captured.find((c) => c.sql.includes('FROM transactions WHERE'));
+      expect(mainQuery).toBeDefined();
+      expect(mainQuery!.sql).toContain("ESCAPE '\\'");
+      expect(mainQuery!.sql).toContain('ORDER BY updated_at DESC, id DESC LIMIT ? OFFSET ?');
+      expect(mainQuery!.params[0]).toBe('lk_user_a');
+      expect(mainQuery!.params).toContain('%100\\%\\_\\\\deal%');
+      expect(mainQuery!.params.slice(-2)).toEqual([25, 50]);
+
+      const count = await cf.countD1Transactions('lk_user_a', { search: 'deal', isArchived: false });
+      expect(count).toBe(123);
+
+      const summary = await cf.summarizeD1Transactions('lk_user_a');
+      expect(summary).toEqual({ totalCount: 10, settledCount: 4, pendingCount: 2, netBalanceUSD: -55.25 });
+    });
+
+    test('queryD1ContactsPage, countD1Contacts, and searchD1Contacts enforce ledger_key isolation, isArchived filter, and LIKE escaping', async () => {
+      const cf = await import('../api/cloudflare.js');
+      const captured: Array<{ sql: string; params: any[] }> = [];
+      (globalThis as any).fetch = jest.fn(async (_url: string, init?: any) => {
+        const body = JSON.parse(String(init?.body || '{}'));
+        const sql = String(body.sql || '');
+        const params = Array.isArray(body.params) ? body.params : [];
+        captured.push({ sql, params });
+        if (sql.includes('SELECT COUNT(*) AS cnt FROM contacts')) {
+          return { ok: true, json: async () => ({ success: true, result: [{ results: [{ cnt: 42 }] }] }) };
+        }
+        return {
+          ok: true,
+          json: async () => ({
+            success: true,
+            result: [{
+              results: [{
+                id: 'lk_user_a::c_99',
+                contact_id: 'c_99',
+                ledger_key: 'lk_user_a',
+                name: 'Tariq_VIP',
+                linked_username: 'tariq_vip',
+                is_archived: 0,
+                raw_data: null,
+                updated_at: 1735689600000,
+              }],
+            }],
+          }),
+        };
+      });
+
+      const found = await cf.searchD1Contacts('lk_user_a', 'tariq_vip%', { limit: 30, offset: 0, isArchived: false });
+      expect(found).toHaveLength(1);
+      expect(found![0].id).toBe('c_99');
+      expect(found![0].username).toBe('tariq_vip');
+
+      const contactQuery = captured[0];
+      expect(contactQuery.sql).toContain('ledger_key = ?');
+      expect(contactQuery.sql).toContain('is_archived = ?');
+      expect(contactQuery.sql).toContain("ESCAPE '\\'");
+      expect(contactQuery.sql).toContain('ORDER BY updated_at DESC, id DESC LIMIT ? OFFSET ?');
+      expect(contactQuery.params[0]).toBe('lk_user_a');
+      expect(contactQuery.params[1]).toBe(0);
+      expect(contactQuery.params).toContain('%tariq\\_vip\\%%');
+      expect(contactQuery.params.slice(-2)).toEqual([30, 0]);
+
+      const count = await cf.countD1Contacts('lk_user_a', { isArchived: false });
+      expect(count).toBe(42);
+    });
+
+    test('loadD1NotificationsBuckets emits explicit LIMIT caps and loadD1UserSecurityEvents queries DESC LIMIT then reverses chronologically', async () => {
+      const cf = await import('../api/cloudflare.js');
+      const captured: Array<{ sql: string; params: any[] }> = [];
+      (globalThis as any).fetch = jest.fn(async (_url: string, init?: any) => {
+        const body = JSON.parse(String(init?.body || '{}'));
+        const sql = String(body.sql || '');
+        const params = Array.isArray(body.params) ? body.params : [];
+        captured.push({ sql, params });
+        if (sql.includes('FROM user_security_events')) {
+          return {
+            ok: true,
+            json: async () => ({
+              success: true,
+              result: [{
+                results: [
+                  { id: 'e3', event_type: 'login', timestamp: 3000, metadata_json: '{}' },
+                  { id: 'e2', event_type: 'login', timestamp: 2000, metadata_json: '{}' },
+                ],
+              }],
+            }),
+          };
+        }
+        return { ok: true, json: async () => ({ success: true, result: [{ results: [] }] }) };
+      });
+
+      await cf.loadD1NotificationsBuckets(['user_a']);
+      const notifItemsQ = captured.find((c) => c.sql.includes('FROM notification_items'));
+      const deletedNotifsQ = captured.find((c) => c.sql.includes('FROM deleted_notifications'));
+      expect(notifItemsQ?.sql).toMatch(/ORDER BY created_at DESC LIMIT \?/i);
+      expect(notifItemsQ?.params.slice(-1)[0]).toBe(500);
+      expect(deletedNotifsQ?.sql).toMatch(/ORDER BY deleted_at DESC LIMIT \?/i);
+      expect(deletedNotifsQ?.params.slice(-1)[0]).toBe(1000);
+
+      const events = await cf.loadD1UserSecurityEvents('user_a', 999);
+      const secQ = captured.find((c) => c.sql.includes('FROM user_security_events'));
+      expect(secQ?.sql).toMatch(/ORDER BY timestamp DESC LIMIT \?/i);
+      expect(secQ?.params).toEqual(['user_a', 500]); // clamped to 500
+      expect(events?.map((e: any) => e.timestamp)).toEqual([2000, 3000]); // reversed back to ASC
+    });
+
+    test('friend_requests D1 query, new pagination/search routes, apiService, and UI progressive loading wiring are all present', () => {
+      const apiSrc = fs.readFileSync(path.join(process.cwd(), 'api/index.ts'), 'utf8');
+      const apiSvcSrc = fs.readFileSync(path.join(process.cwd(), 'src/services/apiService.ts'), 'utf8');
+      const appSrc = fs.readFileSync(path.join(process.cwd(), 'src/App.tsx'), 'utf8');
+      const txUiSrc = fs.readFileSync(path.join(process.cwd(), 'src/components/UnifiedExpensesAndGroups.tsx'), 'utf8');
+      const contactUiSrc = fs.readFileSync(path.join(process.cwd(), 'src/components/ContactCardList.tsx'), 'utf8');
+      const notifUiSrc = fs.readFileSync(path.join(process.cwd(), 'src/components/NotificationCenterModal.tsx'), 'utf8');
+      const archiveUiSrc = fs.readFileSync(path.join(process.cwd(), 'src/components/ArchiveView.tsx'), 'utf8');
+      const quickInputSrc = fs.readFileSync(path.join(process.cwd(), 'src/components/QuickInputModal.tsx'), 'utf8');
+      const friendModalSrc = fs.readFileSync(path.join(process.cwd(), 'src/components/FriendRequestsModal.tsx'), 'utf8');
+
+      // Backend: friend_requests prioritized LIMIT + 4 routes with fail-closed 503 + SQL-paged notif sinceVersion
+      expect(apiSrc).toMatch(/FROM friend_requests[\s\S]{0,280}ORDER BY CASE WHEN status IN \('ACCEPTED', 'PENDING'\) THEN 0 ELSE 1 END, updated_at DESC LIMIT \?/i);
+      expect(apiSrc).toContain("app.get('/api/transactions/page'");
+      expect(apiSrc).toContain("app.get('/api/transactions/search'");
+      expect(apiSrc).toContain("app.get('/api/contacts/page'");
+      expect(apiSrc).toContain("app.get('/api/contacts/search'");
+      expect(apiSrc).toContain('summarizeD1Transactions');
+      expect(apiSrc).toContain('findScopedLedgerEntry');
+      expect(apiSrc).not.toContain('Object.values(ledgers)[0]');
+      expect(apiSrc).toContain('Number.isSafeInteger(rawOffset)');
+      expect(apiSrc).toMatch(/if \(sinceVersion && sinceVersion === syncVersion\) \{[\s\S]{0,120}unchanged: true[\s\S]{0,120}nextCursor/);
+
+      // Cold-start notification deletion guard (>500 / >1000 rows never wiped on !prevBucket)
+      const cfSrc = fs.readFileSync(path.join(process.cwd(), 'api/cloudflare.ts'), 'utf8');
+      expect(cfSrc).toContain('existingItemIds.length < 500');
+      expect(cfSrc).toContain('existingDelIds.length < 1000');
+
+      // API Service: credentials included for cookie+Bearer auth + paged sinceVersion forwarding
+      expect(apiSvcSrc).toContain('async getTransactionsPage(');
+      expect(apiSvcSrc).toContain('async searchTransactions(');
+      expect(apiSvcSrc).toContain('async getContactsPage(');
+      expect(apiSvcSrc).toContain('async searchContacts(');
+      expect(apiSvcSrc).toContain("credentials: 'include'");
+
+      // UI wiring across all 6 points + sub-account isolation + cursor stability
+      expect(appSrc).toContain('notifHasMoreServer');
+      expect(appSrc).toContain('notifHasLoadedOlderRef');
+      expect(appSrc).toContain('onLoadMoreServer=');
+      expect(appSrc).toContain('limit: 30');
+      expect(appSrc).toContain('limit: 50');
+      expect(appSrc).toContain('res.hasMoreFriends');
+      expect(appSrc).toContain('currentAccountId={activeAccount.id}');
+
+      expect(notifUiSrc).toContain('onLoadMoreServer');
+      expect(notifUiSrc).toContain('hasMoreServer');
+
+      expect(quickInputSrc).toContain('limit: 50');
+      expect(friendModalSrc).toContain('limit: 50');
+
+      expect(txUiSrc).toContain('TX_PAGE_SIZE = 40');
+      expect(txUiSrc).toContain('apiService.searchTransactions(');
+      expect(txUiSrc).toContain('isArchived: false');
+      expect(txUiSrc).toContain('AbortController');
+
+      expect(contactUiSrc).toContain('CONTACTS_PAGE_SIZE = 30');
+      expect(contactUiSrc).toContain('apiService.searchContacts(');
+      expect(contactUiSrc).toContain('accountId: currentAccountId');
+      expect(contactUiSrc).toContain('AbortController');
+
+      expect(archiveUiSrc).toContain('visibleContactsCount');
+      expect(archiveUiSrc).toContain('visibleDeletedCount');
+      expect(archiveUiSrc).toContain('visibleFormerCount');
+      expect(archiveUiSrc).toContain('EXPANDED_TX_PAGE_SIZE = 20');
+      expect(archiveUiSrc).toContain('apiService.searchContacts(');
+      expect(archiveUiSrc).toContain('apiService.searchTransactions(');
+      expect(archiveUiSrc).toContain('isArchived: true');
+
+      // New search upgrades (no Arabic normalization on server): notes, usernames, reasons, categories, isFriend, unreadCount, QuickInput & FriendRequests
+      expect(cfSrc).toContain('ALTER TABLE contacts ADD COLUMN notes TEXT;');
+      expect(cfSrc).toContain('ALTER TABLE transactions ADD COLUMN sender_username TEXT;');
+      expect(cfSrc).toContain('ALTER TABLE transactions ADD COLUMN target_username TEXT;');
+      expect(cfSrc).toContain('ALTER TABLE transactions ADD COLUMN deleted_peer_username TEXT;');
+      expect(cfSrc).toContain('FROM transaction_reasons tr');
+      expect(cfSrc).toContain('tokenizeD1SearchQuery');
+      expect(cfSrc).toContain('tokenizeD1SearchQuery(options.search, 4)');
+      expect(cfSrc).toContain('postBatchAlterStatements');
+      expect(cfSrc).toContain('json_valid(raw_data) = 1');
+      expect(cfSrc).toContain('is_friend = 1');
+      expect(cfSrc).not.toContain('[\u064B-\u065F');
+
+      expect(apiSrc).toContain('unreadCount: sqlUnread');
+      expect(apiSrc).toContain("req.query?.isFriend");
+      expect(apiSvcSrc).toContain('async searchUsers(');
+      expect(notifUiSrc).toContain('serverUnreadCount');
+      expect(notifUiSrc).toContain('onServerUnreadDelta');
+      expect(appSrc).toContain('notifServerUnreadCount');
+      expect(contactUiSrc).toContain('isFriend: viewCategory === \'FRIENDS\'');
+      expect(quickInputSrc).toContain('apiService.searchContacts(');
+      expect(friendModalSrc).toContain('apiService.searchUsers(');
+    });
+  });
+}
+
 
 

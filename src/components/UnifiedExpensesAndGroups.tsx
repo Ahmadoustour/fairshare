@@ -33,6 +33,7 @@ import {
 import { Contact, Transaction, CurrencyCode, AppSyncMode } from '../types';
 import { getRemainingTimeText } from '../services/notificationService';
 import { storageService } from '../services/storageService';
+import { apiService } from '../services/apiService';
 import { interpretTransaction, generateTransactionWhatsAppUrl } from '../utils/smartParser';
 import {
   formatCurrencyValue,
@@ -115,6 +116,8 @@ interface UnifiedExpensesAndGroupsProps {
   hideBalances?: boolean;
   onSettleSingleTransaction?: (tx: Transaction) => void;
   currentUsername?: string;
+  currentUserId?: string;
+  currentAccountId?: string;
   onOpenExtendModal?: (tx: Transaction) => void;
   onOpenReminderModal?: (tx: Transaction) => void;
   onDirectSendReminder?: (tx: Transaction) => void;
@@ -162,6 +165,8 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
   hideBalances = false,
   onSettleSingleTransaction,
   currentUsername,
+  currentUserId,
+  currentAccountId,
   onOpenExtendModal,
   onOpenReminderModal,
   onDirectSendReminder,
@@ -251,6 +256,10 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
   const [selectedCurrencyFilter, setSelectedCurrencyFilter] = useState<string>('ALL');
   const [searchQuery, setSearchQuery] = useState('');
   const deferredSearchQuery = useDeferredValue(searchQuery);
+  const TX_PAGE_SIZE = 40;
+  const [visibleTxCount, setVisibleTxCount] = useState(TX_PAGE_SIZE);
+  const [serverSearchTxs, setServerSearchTxs] = useState<Transaction[]>([]);
+  const [isSearchingServer, setIsSearchingServer] = useState(false);
   const [copiedTxId, setCopiedTxId] = useState<string | null>(null);
 
   const handleSelectFilter = (mode: FilterMode) => {
@@ -401,14 +410,55 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
   const isSettledOverdueTx = isSettledOverdueTransaction;
   const isTxPending = isPendingTransactionRecord;
 
+  useEffect(() => {
+    const q = deferredSearchQuery.trim();
+    if (activeSyncMode !== 'ONLINE' || q.length < 1) {
+      setServerSearchTxs([]);
+      setIsSearchingServer(false);
+      return;
+    }
+    const controller = new AbortController();
+    const timer = window.setTimeout(async () => {
+      setIsSearchingServer(true);
+      try {
+        const res = await apiService.searchTransactions({
+          userId: currentUserId,
+          accountId: currentAccountId,
+          q,
+          limit: 40,
+          isArchived: false,
+          signal: controller.signal,
+        });
+        if (!controller.signal.aborted) {
+          setServerSearchTxs(res.success && Array.isArray(res.items) ? (res.items as Transaction[]) : []);
+        }
+      } catch {
+        if (!controller.signal.aborted) setServerSearchTxs([]);
+      } finally {
+        if (!controller.signal.aborted) setIsSearchingServer(false);
+      }
+    }, 250);
+    return () => {
+      window.clearTimeout(timer);
+      controller.abort();
+    };
+  }, [deferredSearchQuery, activeSyncMode, currentUserId, currentAccountId]);
+
+  const effectiveSourceTransactions = useMemo(() => {
+    if (!deferredSearchQuery.trim() || serverSearchTxs.length === 0) return transactions;
+    const seen = new Set(transactions.map((t) => t.id));
+    const extras = serverSearchTxs.filter((t) => t && t.id && !seen.has(t.id));
+    return extras.length > 0 ? [...transactions, ...extras] : transactions;
+  }, [transactions, serverSearchTxs, deferredSearchQuery]);
+
   const baseOnlineTransactions = useMemo(
     () =>
-      (transactions || []).filter((t) => {
+      (effectiveSourceTransactions || []).filter((t) => {
         if (!t || !t.id || t.isArchived) return false;
         if (!isTransactionOnline(t)) return false;
         return true;
       }),
-    [transactions]
+    [effectiveSourceTransactions]
   );
 
   const statusCounts = useMemo(() => {
@@ -568,9 +618,19 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
     }
   }, [availableCurrencies, selectedCurrencyFilter]);
 
+  useEffect(() => {
+    setServerSearchTxs([]);
+    setIsSearchingServer(false);
+    setVisibleTxCount(TX_PAGE_SIZE);
+  }, [currentAccountId, currentUserId]);
+
+  useEffect(() => {
+    setVisibleTxCount(TX_PAGE_SIZE);
+  }, [filterType, sourceFilter, timingFilter, txStatusFilter, debtSettlementFilter, isOverdueOnly, selectedCurrencyFilter, deferredSearchQuery]);
+
   const ledgerFilterResult = useMemo(
     () =>
-      filterLedgerTransactions(transactions, {
+      filterLedgerTransactions(effectiveSourceTransactions, {
         filterType,
         sourceFilter,
         timingFilter,
@@ -584,10 +644,23 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
         activeSyncMode,
         matchesFn: matchesTransaction,
       }),
-    [transactions, filterType, sourceFilter, timingFilter, txStatusFilter, debtSettlementFilter, isOverdueOnly, selectedCurrencyFilter, deferredSearchQuery, lang, currencyCode, activeSyncMode, ratesRevision]
+    [effectiveSourceTransactions, filterType, sourceFilter, timingFilter, txStatusFilter, debtSettlementFilter, isOverdueOnly, selectedCurrencyFilter, deferredSearchQuery, lang, currencyCode, activeSyncMode, ratesRevision]
   );
   const filteredTransactions = ledgerFilterResult.filteredTransactions;
   const filteredNetBalance = ledgerFilterResult.filteredNetBalance;
+
+  useEffect(() => {
+    if (!highlightedTxId) return;
+    const idx = filteredTransactions.findIndex((tx) => tx.id === highlightedTxId);
+    if (idx >= visibleTxCount) {
+      setVisibleTxCount(idx + TX_PAGE_SIZE);
+    }
+  }, [highlightedTxId, filteredTransactions, visibleTxCount]);
+
+  const visibleTransactions = useMemo(
+    () => (deferredSearchQuery.trim() ? filteredTransactions : filteredTransactions.slice(0, visibleTxCount)),
+    [filteredTransactions, deferredSearchQuery, visibleTxCount]
+  );
 
   const handleStartEditPending = (tx: Transaction) => {
     if (tx.settled && !isEditableDirectUndatedCashflow(tx)) return;
@@ -770,7 +843,7 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
 
     const dateLocale = isArabic ? 'ar-SA' : 'en-US';
 
-    filteredTransactions.forEach((tx) => {
+    visibleTransactions.forEach((tx) => {
       const d = new Date(tx.date);
       const dStr = d.toDateString();
       let label = d.toLocaleDateString(dateLocale, {
@@ -792,7 +865,7 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
     });
 
     return groupsMap;
-  }, [filteredTransactions, isArabic, t]);
+  }, [visibleTransactions, isArabic, t]);
 
   const handleShareReceipt = (tx: Transaction, e: React.MouseEvent) => {
     e.stopPropagation();
@@ -3333,6 +3406,25 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
               </div>
             </div>
           ))
+        )}
+        {isSearchingServer && deferredSearchQuery.trim().length >= 2 && (
+          <div className="flex items-center justify-center gap-2 py-2 text-xs text-slate-500 dark:text-zinc-400">
+            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+            <span>{isArabic ? 'جاري البحث في السجلات الأقدم...' : 'Searching older records...'}</span>
+          </div>
+        )}
+        {!deferredSearchQuery.trim() && filteredTransactions.length > visibleTxCount && (
+          <div className="pt-2 flex justify-center">
+            <button
+              type="button"
+              onClick={() => setVisibleTxCount((prev) => prev + TX_PAGE_SIZE)}
+              className="px-4 py-2 rounded-xl text-xs font-bold bg-slate-100 hover:bg-slate-200 dark:bg-zinc-800 dark:hover:bg-zinc-700 text-slate-700 dark:text-zinc-200 border border-slate-200 dark:border-zinc-700 transition-colors cursor-pointer"
+            >
+              {isArabic
+                ? `عرض المزيد (${filteredTransactions.length - visibleTxCount})`
+                : `Show more (${filteredTransactions.length - visibleTxCount})`}
+            </button>
+          </div>
         )}
       </div>
 

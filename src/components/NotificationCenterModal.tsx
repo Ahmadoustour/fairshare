@@ -42,6 +42,10 @@ interface NotificationCenterModalProps {
   onOpenTransactionDetails?: (txId: string) => void;
   onOpenFriendRequests?: () => void;
   isLoading?: boolean;
+  hasMoreServer?: boolean;
+  serverUnreadCount?: number | null;
+  onServerUnreadDelta?: (delta: number | 'ZERO') => void;
+  onLoadMoreServer?: () => Promise<void> | void;
 }
 
 export const NotificationCenterModal: React.FC<NotificationCenterModalProps> = ({
@@ -55,6 +59,10 @@ export const NotificationCenterModal: React.FC<NotificationCenterModalProps> = (
   onOpenTransactionDetails,
   onOpenFriendRequests,
   isLoading = false,
+  hasMoreServer = false,
+  serverUnreadCount = null,
+  onServerUnreadDelta,
+  onLoadMoreServer,
 }) => {
   const isArabic = lang === 'ar';
   type FilterCategory = 'ALL' | 'DEBT' | 'SECURITY' | 'TRANSACTIONS';
@@ -67,6 +75,7 @@ export const NotificationCenterModal: React.FC<NotificationCenterModalProps> = (
   const [actionError, setActionError] = useState<string | null>(null);
   const NOTIF_PAGE_SIZE = 30;
   const [visibleCount, setVisibleCount] = useState(NOTIF_PAGE_SIZE);
+  const [isLoadingMoreServer, setIsLoadingMoreServer] = useState(false);
 
   React.useEffect(() => {
     setVisibleCount(NOTIF_PAGE_SIZE);
@@ -108,6 +117,7 @@ export const NotificationCenterModal: React.FC<NotificationCenterModalProps> = (
         );
         return;
       }
+      onServerUnreadDelta?.('ZERO');
       onRefreshNotifications();
     } finally {
       setIsMarkingAll(false);
@@ -128,6 +138,7 @@ export const NotificationCenterModal: React.FC<NotificationCenterModalProps> = (
         return;
       }
       setShowConfirmClear(false);
+      onServerUnreadDelta?.('ZERO');
       onRefreshNotifications();
     } finally {
       setIsClearingAll(false);
@@ -148,6 +159,7 @@ export const NotificationCenterModal: React.FC<NotificationCenterModalProps> = (
           );
           return;
         }
+        onServerUnreadDelta?.(-1);
         onRefreshNotifications();
       } finally {
         setBusyNotifIds((prev) => prev.filter((item) => item !== n.id));
@@ -170,6 +182,7 @@ export const NotificationCenterModal: React.FC<NotificationCenterModalProps> = (
     setActionError(null);
     setBusyNotifIds((prev) => (prev.includes(id) ? prev : [...prev, id]));
     try {
+      const target = notifications.find((item) => item.id === id);
       const res = await notificationService.deleteNotificationAsync(id, accountId);
       if (!res.ok) {
         setActionError(
@@ -178,6 +191,7 @@ export const NotificationCenterModal: React.FC<NotificationCenterModalProps> = (
         );
         return;
       }
+      if (target && !target.read) onServerUnreadDelta?.(-1);
       onRefreshNotifications();
     } finally {
       setBusyNotifIds((prev) => prev.filter((item) => item !== id));
@@ -230,7 +244,11 @@ export const NotificationCenterModal: React.FC<NotificationCenterModalProps> = (
     return (isNaN(tB) ? 0 : tB) - (isNaN(tA) ? 0 : tA);
   });
 
-  const unreadCount = notifications.filter((n) => !n.read).length;
+  const localUnreadCount = notifications.filter((n) => !n.read).length;
+  const unreadCount =
+    typeof serverUnreadCount === 'number' && Number.isFinite(serverUnreadCount) && serverUnreadCount >= 0
+      ? Math.max(serverUnreadCount, localUnreadCount)
+      : localUnreadCount;
 
   const getNotificationIcon = (type: NotificationType) => {
     switch (type) {
@@ -1014,16 +1032,35 @@ export const NotificationCenterModal: React.FC<NotificationCenterModalProps> = (
             );
           })
           )}
-          {sortedFiltered.length > visibleCount && (
+          {(sortedFiltered.length > visibleCount || (hasMoreServer && Boolean(onLoadMoreServer))) && (
             <div className="pt-2 pb-1 flex justify-center">
               <button
                 type="button"
-                onClick={() => setVisibleCount((prev) => prev + NOTIF_PAGE_SIZE)}
-                className="px-4 py-2 rounded-xl text-xs font-bold bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 transition-colors cursor-pointer"
+                disabled={isLoadingMoreServer}
+                onClick={async () => {
+                  const hasMoreLocal = sortedFiltered.length > visibleCount;
+                  setVisibleCount((prev) => prev + NOTIF_PAGE_SIZE);
+                  if (!hasMoreLocal && hasMoreServer && onLoadMoreServer) {
+                    setIsLoadingMoreServer(true);
+                    try {
+                      await onLoadMoreServer();
+                    } finally {
+                      setIsLoadingMoreServer(false);
+                    }
+                  }
+                }}
+                className="px-4 py-2 rounded-xl text-xs font-bold bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 transition-colors cursor-pointer disabled:opacity-60 inline-flex items-center gap-1.5"
               >
-                {isArabic
-                  ? `عرض المزيد (${sortedFiltered.length - visibleCount})`
-                  : `Show more (${sortedFiltered.length - visibleCount})`}
+                {isLoadingMoreServer && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                <span>
+                  {isArabic
+                    ? sortedFiltered.length > visibleCount
+                      ? `عرض المزيد (${sortedFiltered.length - visibleCount})`
+                      : 'تحميل إشعارات أقدم'
+                    : sortedFiltered.length > visibleCount
+                    ? `Show more (${sortedFiltered.length - visibleCount})`
+                    : 'Load older notifications'}
+                </span>
               </button>
             </div>
           )}

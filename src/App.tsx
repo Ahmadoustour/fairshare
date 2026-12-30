@@ -391,6 +391,10 @@ export default function App() {
   const [notifications, setNotifications] = useState<AppNotification[]>(() =>
     notificationService.getNotifications(activeAccount?.id)
   );
+  const [notifHasMoreServer, setNotifHasMoreServer] = useState(false);
+  const [notifServerUnreadCount, setNotifServerUnreadCount] = useState<number | null>(null);
+  const notifNextCursorRef = useRef<string | null>(null);
+  const notifHasLoadedOlderRef = useRef<boolean>(false);
   const [deepLinkedTxId, setDeepLinkedTxId] = useState<string | null>(null);
 
   useEffect(() => {
@@ -1209,6 +1213,14 @@ export default function App() {
     return filteredResult;
   };
 
+  // Reset notification server pagination cursor strictly when switching user/account/mode
+  useEffect(() => {
+    setNotifHasMoreServer(false);
+    setNotifServerUnreadCount(null);
+    notifNextCursorRef.current = null;
+    notifHasLoadedOlderRef.current = false;
+  }, [activeAccount.mode, authUser?.id, activeAccount.id]);
+
   // Sync Friend Requests Count & Persistent Server Notifications for Online User
   useEffect(() => {
     if (activeAccount.mode !== 'ONLINE' || !authUser?.username) {
@@ -1243,10 +1255,47 @@ export default function App() {
       }
       isSyncingFriends = true;
       try {
+        const isInitialFriendsSync = !lastFriendsSyncVersion;
+        const isInitialNotifsSync = !lastNotifsSyncVersion;
         const [res, notifRes] = await Promise.all([
-          apiService.getFriendRequests(authUser.username, syncUid, { useDelta: true, sinceVersion: lastFriendsSyncVersion }),
-          apiService.getServerNotifications(authUser.username, syncUid, { useDelta: true, sinceVersion: lastNotifsSyncVersion }),
+          apiService.getFriendRequests(
+            authUser.username,
+            syncUid,
+            isInitialFriendsSync
+              ? { useDelta: false, limit: 50 }
+              : { useDelta: true, sinceVersion: lastFriendsSyncVersion }
+          ),
+          apiService.getServerNotifications(
+            authUser.username,
+            syncUid,
+            { useDelta: !isInitialNotifsSync, sinceVersion: lastNotifsSyncVersion, limit: 30 }
+          ),
         ]);
+
+        // Progressively fetch remaining friendsProfiles chunks (>50 friends) so no friend profile is starved
+        if (
+          res &&
+          res.success &&
+          !res.unchanged &&
+          res.hasMoreFriends &&
+          res.nextFriendsCursor
+        ) {
+          const allProfiles: any[] = Array.isArray(res.friendsProfiles) ? [...res.friendsProfiles] : [];
+          let nextCur: string | null | undefined = res.nextFriendsCursor;
+          for (let page = 1; page < 10 && nextCur; page++) {
+            const extraRes = await apiService.getFriendRequests(authUser.username, syncUid, {
+              useDelta: false,
+              limit: 50,
+              cursor: String(nextCur),
+            });
+            if (!extraRes || !extraRes.success) break;
+            if (Array.isArray(extraRes.friendsProfiles)) {
+              allProfiles.push(...extraRes.friendsProfiles);
+            }
+            nextCur = extraRes.hasMoreFriends ? extraRes.nextFriendsCursor : null;
+          }
+          res.friendsProfiles = allProfiles;
+        }
 
         if (
           syncEpoch !== activeAccountEpochRef.current ||
@@ -1268,8 +1317,15 @@ export default function App() {
           return;
         }
 
+        if (notifRes && notifRes.success && typeof notifRes.unreadCount === 'number') {
+          setNotifServerUnreadCount(notifRes.unreadCount);
+        }
         if (notifRes && notifRes.success && !notifRes.unchanged) {
           if (notifRes.syncVersion) lastNotifsSyncVersion = notifRes.syncVersion;
+          if (!notifHasLoadedOlderRef.current) {
+            setNotifHasMoreServer(Boolean(notifRes.hasMore));
+            notifNextCursorRef.current = notifRes.nextCursor ?? null;
+          }
           notificationService.mergeServerNotifications(
             Array.isArray(notifRes.notifications) ? notifRes.notifications : [],
             syncAccId,
@@ -16095,7 +16151,11 @@ export default function App() {
             onToggleHideBalances={handleToggleHideBalances}
             showBalanceCards={activeTab === 'CONTACTS'}
             isLoadingBalance={isBalanceSliceLoading}
-            unreadNotificationsCount={notifications.filter((n) => !n.read).length}
+            unreadNotificationsCount={
+              activeAccount.mode === 'ONLINE' && typeof notifServerUnreadCount === 'number'
+                ? Math.max(notifServerUnreadCount, notifications.filter((n) => !n.read).length)
+                : notifications.filter((n) => !n.read).length
+            }
             onOpenNotifications={() => setIsNotificationCenterOpen(true)}
             activeAccount={activeAccount}
             currentUsername={authUser?.username || activeAccount?.username || (activeAccount?.name !== 'حسابي' && activeAccount?.name !== 'my account' ? activeAccount?.name : undefined)}
@@ -16255,6 +16315,7 @@ export default function App() {
               currentAccountName={activeAccount.name}
               currentUserEmail={authUser?.email || activeAccount.email}
               currentUserId={authUser?.id || activeAccount.id}
+              currentAccountId={activeAccount.id}
               walletCash={typeof currentWalletCashRef.current === 'number' ? currentWalletCashRef.current : (settings.currentWalletCash ?? 0)}
               walletCurrency={settings.walletCurrency || 'USD'}
               viewCategory={contactsViewCategory}
@@ -16277,6 +16338,8 @@ export default function App() {
                 hideBalances={!!settings.security?.hideBalances}
                 onSettleSingleTransaction={handlePromptSettleSingleTransaction}
                 currentUsername={authUser?.username}
+                currentUserId={authUser?.id || activeAccount.id}
+                currentAccountId={activeAccount.id}
                 onOpenExtendModal={(tx) => setDebtExtensionModalTx(tx)}
                 onOpenReminderModal={(tx) => handleDirectSendReminder(tx)}
                 onDirectSendReminder={handleDirectSendReminder}
@@ -16314,6 +16377,7 @@ export default function App() {
                 onRestoreFormerFriend={handleRestoreFormerFriend}
                 currentUsername={authUser?.username}
                 currentUserId={authUser?.id || activeAccount?.id}
+                currentAccountId={activeAccount?.id}
                 isLoading={isContactsSliceLoading || isTxsSliceLoading}
               />
             </Suspense>
@@ -16443,6 +16507,8 @@ export default function App() {
             unfriendedPeers={unfriendedPeers}
             currentUsername={authUser?.username || activeAccount.username}
             currentAccountName={activeAccount.name}
+            currentUserId={authUser?.id || activeAccount.id}
+            currentAccountId={activeAccount.id}
             onOpenFriendRequests={
               activeAccount.mode === 'ONLINE' && authUser?.username
                 ? () => {
@@ -16746,6 +16812,39 @@ export default function App() {
                   }
                 : undefined
             }
+            hasMoreServer={activeAccount.mode === 'ONLINE' && notifHasMoreServer}
+            serverUnreadCount={activeAccount.mode === 'ONLINE' ? notifServerUnreadCount : null}
+            onServerUnreadDelta={(delta) => {
+              setNotifServerUnreadCount((prev) => {
+                if (delta === 'ZERO') return 0;
+                const base = typeof prev === 'number' ? prev : notifications.filter((n) => !n.read).length;
+                return Math.max(0, base + delta);
+              });
+            }}
+            onLoadMoreServer={async () => {
+              if (activeAccount.mode !== 'ONLINE' || !authUser?.username || !notifNextCursorRef.current) return;
+              const syncUid = authUser.id;
+              const syncAccId = activeAccount.id;
+              const syncEpoch = activeAccountEpochRef.current;
+              const res = await apiService.getServerNotifications(authUser.username, syncUid, {
+                limit: 30,
+                cursor: notifNextCursorRef.current,
+              });
+              if (syncEpoch !== activeAccountEpochRef.current) return;
+              if (res && res.success) {
+                notifHasLoadedOlderRef.current = true;
+                setNotifHasMoreServer(Boolean(res.hasMore));
+                if (typeof res.unreadCount === 'number') setNotifServerUnreadCount(res.unreadCount);
+                notifNextCursorRef.current = res.nextCursor ?? null;
+                notificationService.mergeServerNotifications(
+                  Array.isArray(res.notifications) ? res.notifications : [],
+                  syncAccId,
+                  res.deletedIds,
+                  { ownerUserId: syncUid, minCreatedAt: authUser.createdAt }
+                );
+                setNotifications(notificationService.getNotifications(syncAccId));
+              }
+            }}
           />
         </Suspense>
       )}
