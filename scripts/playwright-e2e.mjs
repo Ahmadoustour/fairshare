@@ -18033,7 +18033,8 @@ async function main() {
               await aliceObj.page.waitForTimeout(80);
             }
 
-            // Wait for Bob's open browser pollLedger tick to receive Alice's acceptance (5000 + 350 + 20 + 21 - 15 - 20 = 5356) before Baseline
+            // Switch Bob to Contacts tab (Header renders balance cards only when activeTab === 'CONTACTS') before waiting for pollLedger to deliver 5356
+            await clickDesktopTab(bobObj.page, /الأشخاص والأرصدة/);
             await bobObj.page.waitForFunction(
               () => {
                 const card = Array.from(document.querySelectorAll('header div.rounded-2xl')).find((el) => /محفظتك|الرصيد المتاح|المحفظة/.test(el.textContent || ''));
