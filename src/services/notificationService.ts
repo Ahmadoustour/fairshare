@@ -13,6 +13,10 @@ const DELETED_NOTIFICATIONS_PREFIX = 'fairshare_deleted_notifications_v1';
 const NOTIFIED_CACHE_KEY = 'fairshare_notified_debt_deadlines_v1';
 const SEVEN_DAYS_MS = 7 * 24 * 60 * 60 * 1000;
 
+function canonicalNotifTxId(txId?: string | null): string {
+  return String(txId || '').trim().replace(/^tx_mirror_/, '');
+}
+
 export function getRemainingTimeText(
   dueDateStr: string,
   isArabic: boolean
@@ -474,21 +478,23 @@ class NotificationService {
 
     // Avoid duplicate by ID, identical content, or transactionId + type for pending request notifications
     const isDeadlineNotif = newNotif.type === 'DEBT_DUE_SOON' || newNotif.type === 'DEBT_EXPIRED';
+    const newCanonTxId = canonicalNotifTxId(newNotif.transactionId);
     const existingIdx = list.findIndex((n) => {
       if (n.id === newNotif.id) return true;
+      const itemCanonTxId = canonicalNotifTxId(n.transactionId);
       if (isDeadlineNotif) {
         return Boolean(
-          newNotif.transactionId &&
-          n.transactionId === newNotif.transactionId &&
+          newCanonTxId &&
+          itemCanonTxId === newCanonTxId &&
           n.type === newNotif.type &&
           n.meta?.deadlineStage === newNotif.meta?.deadlineStage &&
           n.meta?.dueDate === newNotif.meta?.dueDate
         );
       }
-      if (newNotif.transactionId && n.transactionId === newNotif.transactionId && n.type === newNotif.type) {
+      if (newCanonTxId && itemCanonTxId === newCanonTxId && n.type === newNotif.type) {
         return true;
       }
-      if (newNotif.id.startsWith('mod_req_') && n.id.startsWith('mod_req_') && newNotif.transactionId && n.transactionId === newNotif.transactionId) {
+      if (newNotif.id.startsWith('mod_req_') && n.id.startsWith('mod_req_') && newCanonTxId && itemCanonTxId === newCanonTxId) {
         return true;
       }
       return (
@@ -511,19 +517,36 @@ class NotificationService {
         newNotif.read === false &&
         (contentChanged || newNotif.type === 'TRANSACTION_PENDING' || newNotif.type === 'DEBT_MODIFICATION_REQUESTED');
 
+      // Never clobber an existing server/deterministic notification ID with a random local notif_ UUID
+      // or a tx_mirror_-prefixed client ID.
+      const prevIsServerOrDet = Boolean(prevItem.id && !prevItem.id.startsWith('notif_'));
+      const newIsLocalRandom = !notification.id || newNotif.id.startsWith('notif_');
+      const newIsMirrorForCanonical =
+        newNotif.id.includes('tx_mirror_') && !prevItem.id.includes('tx_mirror_');
+      const effectiveId =
+        prevIsServerOrDet && (newIsLocalRandom || newIsMirrorForCanonical)
+          ? prevItem.id
+          : newNotif.id;
+      const effectiveCreatedAt =
+        effectiveId === prevItem.id && !contentChanged && prevItem.createdAt
+          ? prevItem.createdAt
+          : newNotif.createdAt;
+
       list[existingIdx] = {
         ...prevItem,
-        id: newNotif.id,
+        id: effectiveId,
         title: newNotif.title,
         message: newNotif.message,
-        createdAt: newNotif.createdAt,
+        createdAt: effectiveCreatedAt,
         meta: newNotif.meta,
         read: shouldResetUnread ? false : prevItem.read,
       };
       const cleaned = isDeadlineNotif
-        ? list.filter((n, idx) => idx === existingIdx || n.id !== newNotif.id)
+        ? list.filter((n, idx) => idx === existingIdx || n.id !== effectiveId)
         : list.filter(
-            (n, idx) => idx === existingIdx || !(newNotif.transactionId && n.transactionId === newNotif.transactionId && n.type === newNotif.type)
+            (n, idx) =>
+              idx === existingIdx ||
+              !(newCanonTxId && canonicalNotifTxId(n.transactionId) === newCanonTxId && n.type === newNotif.type)
           );
       try {
         const storage = this.getStorage();
@@ -612,10 +635,11 @@ class NotificationService {
         sItem.type === 'DEBT_EXTENDED' ||
         sItem.type === 'DEBT_REDUCED';
 
-      if (sItem.transactionId && isServerDeadline) {
+      const serverCanonTxId = canonicalNotifTxId(sItem.transactionId);
+      if (serverCanonTxId && isServerDeadline) {
         for (const [k, existingItem] of byId.entries()) {
           if (
-            existingItem.transactionId === sItem.transactionId &&
+            canonicalNotifTxId(existingItem.transactionId) === serverCanonTxId &&
             existingItem.type === sItem.type &&
             existingItem.meta?.deadlineStage === sItem.meta?.deadlineStage &&
             existingItem.meta?.dueDate === sItem.meta?.dueDate
@@ -624,10 +648,10 @@ class NotificationService {
             break;
           }
         }
-      } else if (sItem.transactionId && isServerRequestNotif) {
+      } else if (serverCanonTxId && isServerRequestNotif) {
         for (const [k, existingItem] of byId.entries()) {
           if (
-            existingItem.transactionId === sItem.transactionId &&
+            canonicalNotifTxId(existingItem.transactionId) === serverCanonTxId &&
             existingItem.type === sItem.type
           ) {
             matchedKey = k;
