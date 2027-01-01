@@ -22920,6 +22920,7 @@ app.post(['/api/sync/backup', '/sync/backup', '/api/sync-ledgers', '/sync-ledger
       if (belongsToTargetScope) {
         lEntry.walletCash = finalWalletCash;
         if (finalWalletCashUpdatedAt > 0) lEntry.walletCashUpdatedAt = finalWalletCashUpdatedAt;
+        if (finalWalletCashVersion > 0) lEntry.walletCashVersion = finalWalletCashVersion;
         lEntry.hasManualBaseCash = finalHasManualBaseCash;
         lEntry.currency = finalCurrency;
         lEntry.walletCurrency = finalWalletCurrency;

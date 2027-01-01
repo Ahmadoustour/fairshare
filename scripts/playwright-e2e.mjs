@@ -18035,15 +18035,71 @@ async function main() {
 
             // Switch Bob to Contacts tab (Header renders balance cards only when activeTab === 'CONTACTS') before waiting for pollLedger to deliver 5356
             await clickDesktopTab(bobObj.page, /الأشخاص والأرصدة/);
-            await bobObj.page.waitForFunction(
-              () => {
+            const bobRestoreTrace = [];
+            const onBobRestoreResp = async (resp) => {
+              const url = resp.url();
+              if (!url.includes('/api/sync/restore') && !url.includes('/api/sync/backup')) return;
+              const entry = { ep: url.includes('/api/sync/backup') ? 'backup' : 'restore', status: resp.status(), at: Date.now() };
+              try {
+                const j = await resp.json();
+                entry.ok = Boolean(j?.success);
+                entry.unchanged = Boolean(j?.unchanged);
+                entry.wc = j?.walletCash;
+                entry.wcv = j?.walletCashVersion;
+                entry.wca = j?.walletCashUpdatedAt;
+                entry.sv = j?.syncVersion;
+                if (j?.error) entry.err = String(j.error).slice(0, 80);
+              } catch {}
+              bobRestoreTrace.push(entry);
+              if (bobRestoreTrace.length > 8) bobRestoreTrace.shift();
+            };
+            bobObj.page.on('response', onBobRestoreResp);
+            try {
+              await bobObj.page.waitForFunction(
+                () => {
+                  const card = Array.from(document.querySelectorAll('header div.rounded-2xl')).find((el) => /محفظتك|الرصيد المتاح|المحفظة/.test(el.textContent || ''));
+                  const txt = (card?.querySelector('span.text-2xl')?.textContent || '').replace(/[٠-٩]/g, (d) => String('٠١٢٣٤٥٦٧٨٩'.indexOf(d))).replace(/[٬,\s]/g, '');
+                  return txt.includes('5356');
+                },
+                null,
+                { timeout: 25000 }
+              );
+            } catch (waitErr) {
+              const diagDom = await bobObj.page.evaluate(() => {
                 const card = Array.from(document.querySelectorAll('header div.rounded-2xl')).find((el) => /محفظتك|الرصيد المتاح|المحفظة/.test(el.textContent || ''));
-                const txt = (card?.querySelector('span.text-2xl')?.textContent || '').replace(/[٠-٩]/g, (d) => String('٠١٢٣٤٥٦٧٨٩'.indexOf(d))).replace(/[٬,\s]/g, '');
-                return txt.includes('5356');
-              },
-              null,
-              { timeout: 25000 }
-            );
+                const rawCardVal = card?.querySelector('span.text-2xl')?.textContent || '';
+                const lsKeys = Object.keys(localStorage);
+                const unloadVal = localStorage.getItem('fairshare_pending_unload_backup_v1');
+                const outboxKeys = lsKeys.filter((k) => k.includes('outbox'));
+                return {
+                  rawCardVal,
+                  hasCard: Boolean(card),
+                  hidden: document.hidden,
+                  vis: document.visibilityState,
+                  online: navigator.onLine,
+                  hasPendingUnload: Boolean(unloadVal),
+                  unloadLen: unloadVal ? unloadVal.length : 0,
+                  outboxSummary: outboxKeys.map((k) => `${k}:${(localStorage.getItem(k) || '').length}`),
+                };
+              }).catch((e) => ({ evalErr: String(e?.message || e) }));
+              const srvBobDiag = await restoreLedger(bob).then((r) => ({
+                status: r.status,
+                wc: r.body?.walletCash,
+                wcv: r.body?.walletCashVersion,
+                wca: r.body?.walletCashUpdatedAt,
+                sv: r.body?.syncVersion,
+              })).catch((e) => ({ srvErr: String(e?.message || e) }));
+              const srvAliceDiag = await restoreLedger(alice).then((r) => ({
+                status: r.status,
+                wc: r.body?.walletCash,
+                wcv: r.body?.walletCashVersion,
+              })).catch((e) => ({ srvErr: String(e?.message || e) }));
+              throw new Error(
+                `U9 Bob walletCash waitForFunction(5356) timed out: ${waitErr?.message || waitErr} | dom=${JSON.stringify(diagDom)} | srvBob=${JSON.stringify(srvBobDiag)} | srvAlice=${JSON.stringify(srvAliceDiag)} | bobNet=${JSON.stringify(bobRestoreTrace)}`
+              );
+            } finally {
+              bobObj.page.off('response', onBobRestoreResp);
+            }
             await bobObj.page.waitForTimeout(300);
 
             // Expected owed: 70 + 71 + 50 + 50 + 50 + 35 + 30 = 356; Alice cash = 5000 - 350 - 20 - 21 + 15 + 20 = 4644; Bob cash = 5356
