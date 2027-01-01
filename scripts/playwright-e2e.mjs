@@ -6852,20 +6852,34 @@ async function deleteDirectTxUI(page, noteText, isOnline) {
   await page.waitForTimeout(180);
 }
 
+async function loadAllPaginatedItems(page, maxClicks = 20) {
+  const loadMoreBtn = page.getByRole('button', { name: /عرض المزيد \(\d+\)/ });
+  for (let pageStep = 0; pageStep < maxClicks; pageStep++) {
+    if (pageStep === 0) {
+      await loadMoreBtn.first().waitFor({ state: 'visible', timeout: 500 }).catch(() => {});
+    }
+    if ((await loadMoreBtn.count()) === 0) break;
+    const prevLabel = await loadMoreBtn.first().textContent().catch(() => '');
+    await loadMoreBtn.first().click();
+    await page.waitForFunction(
+      (oldText) => {
+        const btns = Array.from(document.querySelectorAll('button'));
+        const cur = btns.find((b) => /عرض المزيد \(\d+\)/.test(b.textContent || ''));
+        return !cur || (cur.textContent || '') !== oldText;
+      },
+      prevLabel || '',
+      { timeout: 4000 }
+    ).catch(() => {});
+  }
+}
+
 async function deleteBatchDirectTxsOfflineUI(page, notes) {
   await clickDesktopTab(page, /سجل المعاملات/);
-  const loadMoreBtn = page.getByRole('button', { name: /عرض المزيد \(\d+\)/ });
-  for (let pageStep = 0; pageStep < 20; pageStep++) {
-    if ((await loadMoreBtn.count()) === 0) break;
-    await loadMoreBtn.first().click();
-    await page.waitForTimeout(100);
-  }
+  await loadAllPaginatedItems(page);
   for (const noteText of notes) {
     const card = page.locator('div.rounded-2xl', { hasText: noteText }).first();
-    for (let pageStep = 0; pageStep < 20 && (await card.count()) === 0; pageStep++) {
-      if ((await loadMoreBtn.count()) === 0) break;
-      await loadMoreBtn.first().click();
-      await page.waitForTimeout(100);
+    if ((await card.count()) === 0) {
+      await loadAllPaginatedItems(page);
     }
     await card.waitFor({ state: 'visible', timeout: 8000 });
     await ensureTxCardExpanded(card);
@@ -7404,6 +7418,7 @@ async function runPlaywright70ContactsScenario(browser, cfg) {
         assert(Math.abs(bal.owedToYou - expectedOwed) <= 0.05, `${name} Offline #${round}: owed=${bal.owedToYou}`);
         await clickDesktopTab(page, /الأشخاص والأرصدة/);
         await page.getByRole('button', { name: /جهات الاتصال/ }).first().click();
+        await loadAllPaginatedItems(page);
         await page.getByText(c1Name).first().waitFor({ state: 'visible', timeout: 6000 });
         await page.getByText(`${tag}_Contact_70`).first().waitFor({ state: 'visible', timeout: 6000 });
       },
@@ -7432,6 +7447,7 @@ async function runPlaywright70ContactsScenario(browser, cfg) {
       // Verify active-debt offline contacts cannot be archived or deleted before clearing debts
       await clickDesktopTab(page, /الأشخاص والأرصدة/);
       await page.getByRole('button', { name: /جهات الاتصال/ }).first().click();
+      await loadAllPaginatedItems(page);
       const c2Card = page.locator('div.rounded-2xl', { hasText: `${tag}_Contact_2` }).first();
       await c2Card.waitFor({ state: 'visible', timeout: 6000 });
       await c2Card.locator('h4').first().click();
@@ -7447,6 +7463,7 @@ async function runPlaywright70ContactsScenario(browser, cfg) {
       // Now delete the emptied unsynced offline-only local contact c1Name via real UI WHILE STILL OFFLINE
       await clickDesktopTab(page, /الأشخاص والأرصدة/);
       await page.getByRole('button', { name: /جهات الاتصال/ }).first().click();
+      await loadAllPaginatedItems(page);
       const c1DelCard = page.locator('div.rounded-2xl', { hasText: c1Name }).first();
       await c1DelCard.waitFor({ state: 'visible', timeout: 6000 });
       if ((await c1DelCard.getByRole('button', { name: 'حذف' }).count()) === 0) {
@@ -7589,6 +7606,7 @@ async function runPlaywright70ContactsScenario(browser, cfg) {
 
       await clickDesktopTab(page, /الأشخاص والأرصدة/);
       await page.getByRole('button', { name: /جهات الاتصال/ }).first().click();
+      await loadAllPaginatedItems(page);
       const c1Card = page.locator('div.rounded-2xl', { hasText: c1Name }).first();
       await c1Card.waitFor({ state: 'visible', timeout: 8000 });
       await c1Card.locator('h4').first().click();
@@ -7726,6 +7744,7 @@ async function runPlaywright70ContactsScenario(browser, cfg) {
       for (let archRound = 1; archRound <= 2; archRound++) {
         await clickDesktopTab(page, /الأشخاص والأرصدة/);
         await page.getByRole('button', { name: /جهات الاتصال/ }).first().click();
+        await loadAllPaginatedItems(page);
         const activeCard = page.locator('div.rounded-2xl', { hasText: c1Name }).first();
         await activeCard.waitFor({ state: 'visible', timeout: 6000 });
         if ((await activeCard.getByRole('button', { name: /أرشفة/ }).count()) === 0) {
@@ -7773,6 +7792,7 @@ async function runPlaywright70ContactsScenario(browser, cfg) {
               assert((await page.locator('h4', { hasText: `${tag}_Contact_70` }).count()) === 0, `${name} Arch #${r}: Contact_70 stays out of active list`);
               await clickDesktopTab(page, /الأرشيف/);
               await page.getByRole('button', { name: /جهات الاتصال/ }).first().click();
+              await loadAllPaginatedItems(page);
               await page.locator('div.rounded-3xl', { hasText: c1Name }).first().waitFor({ state: 'visible', timeout: 6000 });
               await page.locator('div.rounded-3xl', { hasText: `${tag}_Contact_70` }).first().waitFor({ state: 'visible', timeout: 6000 });
             },
@@ -7795,6 +7815,7 @@ async function runPlaywright70ContactsScenario(browser, cfg) {
         // Restore c1Name via UI, then unarchive contacts 2..70
         await clickDesktopTab(page, /الأرشيف/);
         await page.getByRole('button', { name: /جهات الاتصال/ }).first().click();
+        await loadAllPaginatedItems(page);
         const archCard = page.locator('div.rounded-3xl', { hasText: c1Name }).first();
         await archCard.waitFor({ state: 'visible', timeout: 6000 });
         await triggerAndWaitApi(page, '/api/sync/backup', () =>
@@ -7845,6 +7866,7 @@ async function runPlaywright70ContactsScenario(browser, cfg) {
               assert((await page.locator('div.rounded-3xl', { hasText: `${tag}_Contact_70` }).count()) === 0, `${name} Restore #${r}: Contact_70 stays out of archive`);
               await clickDesktopTab(page, /الأشخاص والأرصدة/);
               await page.getByRole('button', { name: /جهات الاتصال/ }).first().click();
+              await loadAllPaginatedItems(page);
               await page.locator('div.rounded-2xl', { hasText: c1Name }).first().waitFor({ state: 'visible', timeout: 6000 });
               await page.locator('div.rounded-2xl', { hasText: `${tag}_Contact_70` }).first().waitFor({ state: 'visible', timeout: 6000 });
             },
@@ -7884,6 +7906,7 @@ async function runPlaywright70ContactsScenario(browser, cfg) {
       if (variant === 'DELETE_CONTACT' || variant === 'DELETE_TX_THEN_CONTACT' || variant === 'DELETE_TX_BEFORE_ARCHIVE') {
         await clickDesktopTab(page, /الأشخاص والأرصدة/);
         await page.getByRole('button', { name: /جهات الاتصال/ }).first().click();
+        await loadAllPaginatedItems(page);
         const delCard = page.locator('div.rounded-2xl', { hasText: c1Name }).first();
         await delCard.waitFor({ state: 'visible', timeout: 6000 });
         if ((await delCard.getByRole('button', { name: 'حذف' }).count()) === 0) {
@@ -7939,6 +7962,7 @@ async function runPlaywright70ContactsScenario(browser, cfg) {
             assert((await page.locator('h4', { hasText: c1Name }).count()) === 0, `${name} S5 #${round}: Deleted contact 1 stayed absent`);
             assert((await page.locator('h4', { hasText: `${tag}_Contact_70` }).count()) === 0, `${name} S5 #${round}: Deleted contact 70 stayed absent`);
           } else {
+            await loadAllPaginatedItems(page);
             await page.locator('h4', { hasText: c1Name }).first().waitFor({ state: 'visible', timeout: 6000 });
             await page.getByText(`${tag}_Contact_70`).first().waitFor({ state: 'visible', timeout: 6000 });
           }
