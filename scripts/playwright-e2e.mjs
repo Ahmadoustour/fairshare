@@ -18041,8 +18041,8 @@ async function main() {
                 return txt.includes('5356');
               },
               null,
-              { timeout: 10000 }
-            ).catch(() => {});
+              { timeout: 25000 }
+            );
             await bobObj.page.waitForTimeout(300);
 
             // Expected owed: 70 + 71 + 50 + 50 + 50 + 35 + 30 = 356; Alice cash = 5000 - 350 - 20 - 21 + 15 + 20 = 4644; Bob cash = 5356

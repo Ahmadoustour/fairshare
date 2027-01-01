@@ -24523,7 +24523,9 @@ const handleSyncRestore = async (req: express.Request, res: express.Response) =>
           Array.isArray(tx?.amountModificationHistory) ? tx.amountModificationHistory.length : 0,
           modTail ? `${modTail.modId || modTail.id || ''}:${modTail.newAmount || ''}:${modTail.status || ''}` : '',
           tx?.pendingExtension ? `${tx.pendingExtension.id || ''}:${tx.pendingExtension.newDueDate || ''}:${tx.pendingExtension.status || ''}` : '',
-          tx?.pendingModification ? `${tx.pendingModification.id || ''}:${tx.pendingModification.newAmount || ''}:${tx.pendingModification.status || ''}` : '',
+          tx?.pendingAmountModification
+            ? `${tx.pendingAmountModification.modId || tx.pendingAmountModification.id || ''}:${tx.pendingAmountModification.newAmount ?? ''}:${tx.pendingAmountModification.requestedAt || tx.pendingAmountModification.status || ''}`
+            : '',
         ];
       }),
       up: unfriendedArr,
