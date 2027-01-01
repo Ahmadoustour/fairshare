@@ -37908,7 +37908,13 @@ app.post('/api/transactions/modify-debt', async (req, res) => {
           previousAmount: prevAmt,
           deltaAmount: modDelta,
           currency: modCurr,
-          ...(actorAcceptWallet && actorAcceptWallet.hasExplicitCash ? { walletCash: actorAcceptWallet.cash } : {}),
+          ...(actorAcceptWallet && actorAcceptWallet.hasExplicitCash
+            ? {
+                walletCash: actorAcceptWallet.cash,
+                walletCashUpdatedAt: actorAcceptWallet.cashUpdatedAt,
+                walletCashVersion: actorAcceptWallet.cashVersion,
+              }
+            : {}),
           ...(actorUpdatedModTx ? { transaction: actorUpdatedModTx } : {}),
           updatedCount,
           message: `✓ تمت الموافقة على تعديل مبلغ الدين ليصبح (${approvedNewAmt} ${modCurr}) وتحديث السجلات لكلا الطرفين`,

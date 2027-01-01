@@ -3867,52 +3867,56 @@ export default function App() {
           ...(pollAccId === pollUid ? storageService.getOfflineDirectOutboxForAccount(pollUid, 'acc_current') : []),
         ];
         const hasPendingOutboxForPoll = pendingOutboxForPollAcc.length > 0;
-        const reconcilePollWalletCash = (resolvedPollManualBase: boolean): void => {
+        const reconcilePollWalletCash = (resolvedPollManualBase: boolean): boolean => {
+          if (typeof res.walletCash !== 'number' || isNaN(res.walletCash)) {
+            return true;
+          }
+          const isDiff = Math.abs(res.walletCash - currentWalletCashRef.current) > 0.001;
           const hasPendingUnloadPoll = Boolean(
             getPendingUnloadBackup(authUser.id, pollAccId) ||
             (pollAccId === authUser.id ? getPendingUnloadBackup(authUser.id, 'acc_current') : null)
           );
           const isRecentCashMutation = Date.now() - lastLocalWalletCashMutationRef.current < 5000;
           const isPollWalletFresh = shouldAcceptServerWalletCash(res);
-          if (
-            typeof res.walletCash === 'number' &&
-            !isNaN(res.walletCash) &&
-            !hasPendingUnloadPoll &&
-            !hasPendingOutboxForPoll &&
-            !isRecentCashMutation &&
-            isPollWalletFresh
-          ) {
-            if (Math.abs(res.walletCash - currentWalletCashRef.current) > 0.001) {
-              const localDelTxs = storageService.getDeletedTransactionKeys(activeAccount.id, activeAccount.mode);
-              const localDelContacts = storageService.getDeletedContactKeys(activeAccount.id, activeAccount.mode);
-              const localTxs = storageService.getTransactions(activeAccount.id, activeAccount.mode);
-              const localContacts = storageService.getContacts(activeAccount.id, activeAccount.mode);
-              const isClearedState =
-                res.walletCash <= 0.001 &&
-                !resolvedPollManualBase &&
-                localTxs.length === 0 &&
-                localContacts.length === 0 &&
-                (localDelTxs.length > 0 || localDelContacts.length > 0);
-
-              if (isClearedState) {
-                recordAppliedServerWalletCash(res);
-                currentWalletCashRef.current = 0;
-                storageService.saveWalletCash(0, activeAccount.id, activeAccount.mode);
-                const nextClearedPollSettings = { ...settingsRef.current, currentWalletCash: 0 };
-                settingsRef.current = nextClearedPollSettings;
-                setSettings(nextClearedPollSettings);
-              } else if (!(resolvedPollManualBase && res.walletCash === 0 && currentWalletCashRef.current > 0)) {
-                recordAppliedServerWalletCash(res);
-                currentWalletCashRef.current = res.walletCash;
-                storageService.saveWalletCash(res.walletCash, activeAccount.id, activeAccount.mode);
-                const nextPollCashSettings = { ...settingsRef.current, currentWalletCash: res.walletCash! };
-                settingsRef.current = nextPollCashSettings;
-                setSettings(nextPollCashSettings);
-              }
-            } else {
-              recordAppliedServerWalletCash(res);
-            }
+          if (!isPollWalletFresh) {
+            return true;
           }
+          if (hasPendingUnloadPoll || hasPendingOutboxForPoll || isRecentCashMutation) {
+            return !isDiff;
+          }
+          if (isDiff) {
+            const localDelTxs = storageService.getDeletedTransactionKeys(activeAccount.id, activeAccount.mode);
+            const localDelContacts = storageService.getDeletedContactKeys(activeAccount.id, activeAccount.mode);
+            const localTxs = storageService.getTransactions(activeAccount.id, activeAccount.mode);
+            const localContacts = storageService.getContacts(activeAccount.id, activeAccount.mode);
+            const isClearedState =
+              res.walletCash <= 0.001 &&
+              !resolvedPollManualBase &&
+              localTxs.length === 0 &&
+              localContacts.length === 0 &&
+              (localDelTxs.length > 0 || localDelContacts.length > 0);
+
+            if (isClearedState) {
+              recordAppliedServerWalletCash(res);
+              currentWalletCashRef.current = 0;
+              const nextClearedPollSettings = { ...settingsRef.current, currentWalletCash: 0 };
+              settingsRef.current = nextClearedPollSettings;
+              storageService.saveWalletCash(0, activeAccount.id, activeAccount.mode);
+              storageService.saveSettings(nextClearedPollSettings, activeAccount.id, activeAccount.mode);
+              setSettings(nextClearedPollSettings);
+            } else if (!(resolvedPollManualBase && res.walletCash === 0 && currentWalletCashRef.current > 0)) {
+              recordAppliedServerWalletCash(res);
+              currentWalletCashRef.current = res.walletCash;
+              const nextPollCashSettings = { ...settingsRef.current, currentWalletCash: res.walletCash! };
+              settingsRef.current = nextPollCashSettings;
+              storageService.saveWalletCash(res.walletCash, activeAccount.id, activeAccount.mode);
+              storageService.saveSettings(nextPollCashSettings, activeAccount.id, activeAccount.mode);
+              setSettings(nextPollCashSettings);
+            }
+          } else {
+            recordAppliedServerWalletCash(res);
+          }
+          return true;
         };
         if (res.success && !res.unchanged) {
           if (Array.isArray(res.unfriendedPeers)) {
@@ -3945,7 +3949,7 @@ export default function App() {
             setSettings(nextManualPollSettings);
           }
           const currentTxs = transactionsRef.current;
-          reconcilePollWalletCash(resolvedPollManualBase);
+          const pollWalletSynced = reconcilePollWalletCash(resolvedPollManualBase);
 
           if (res.hasData && Array.isArray(res.transactions)) {
             const rawNewTxs = deduplicateLedgerTransactions(res.transactions).filter(isTransactionOnline);
@@ -4843,7 +4847,7 @@ export default function App() {
             setContacts(recalculated);
             storageService.saveContacts(recalculated, activeAccount.id, 'ONLINE');
           }
-          if (res.syncVersion) {
+          if (res.syncVersion && pollWalletSynced) {
             lastLedgerSyncVersion = res.syncVersion;
           }
         } else if (res.success && res.unchanged) {

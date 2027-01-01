@@ -15,7 +15,7 @@ import { safeString } from '../utils/safeString';
 import { canonicalizeEmail, areEmailsEqual, asciiToLowerCase } from '../utils/canonicalEmail';
 import { signBiometricChallenge } from '../utils/biometrics';
 import { createUuidV4 } from '../utils/debtMatching';
-import { safeProtectedGet, safeProtectedSet } from './storageService';
+import { evictVaultKeyCache, safeProtectedGet, safeProtectedSet } from './storageService';
 
 let cachedRegistrationHandshake: { token: string; expiresAt: number } | null = null;
 let handshakeFetchPromise: Promise<string | null> | null = null;
@@ -453,6 +453,11 @@ export function getPendingUnloadBackup(userId?: string, accountId?: string): Bac
   }
 }
 
+function removePendingUnloadBackupStorageKey(): void {
+  evictVaultKeyCache(PENDING_UNLOAD_BACKUP_KEY);
+  localStorage.removeItem(PENDING_UNLOAD_BACKUP_KEY);
+}
+
 export function clearPendingUnloadBackup(
   userId?: string,
   accountId?: string,
@@ -462,19 +467,19 @@ export function clearPendingUnloadBackup(
   try {
     if (typeof localStorage === 'undefined') return;
     if (!userId && !accountId && onlyIfSavedAtOrBefore === undefined) {
-      localStorage.removeItem(PENDING_UNLOAD_BACKUP_KEY);
+      removePendingUnloadBackupStorageKey();
       return;
     }
     const raw = safeProtectedGet(PENDING_UNLOAD_BACKUP_KEY);
     if (!raw) return;
     const parsed = JSON.parse(raw);
     if (!parsed || typeof parsed !== 'object') {
-      localStorage.removeItem(PENDING_UNLOAD_BACKUP_KEY);
+      removePendingUnloadBackupStorageKey();
       return;
     }
     if (parsed.userId && Array.isArray(parsed.contacts)) {
       if ((!userId || parsed.userId === userId) && (!accountId || parsed.accountId === accountId)) {
-        localStorage.removeItem(PENDING_UNLOAD_BACKUP_KEY);
+        removePendingUnloadBackupStorageKey();
       }
       return;
     }
@@ -509,7 +514,7 @@ export function clearPendingUnloadBackup(
       }
     }
     if (Object.keys(parsed).length === 0) {
-      localStorage.removeItem(PENDING_UNLOAD_BACKUP_KEY);
+      removePendingUnloadBackupStorageKey();
     } else {
       safeProtectedSet(PENDING_UNLOAD_BACKUP_KEY, JSON.stringify(parsed));
     }

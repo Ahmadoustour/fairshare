@@ -659,7 +659,7 @@ export function safeLocalStorageGet(key: string): string | null {
   return inMemoryStorage.get(key) ?? null;
 }
 
-function evictVaultKeyCache(key: string): void {
+export function evictVaultKeyCache(key: string): void {
   vaultPlaintextCache.delete(key);
   vaultAesCipherCache.delete(key);
   vaultSyncCipherCache.delete(key);
