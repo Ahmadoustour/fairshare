@@ -3861,43 +3861,13 @@ export default function App() {
         ) {
           return;
         }
-        if (res.success && !res.unchanged) {
-          if (Array.isArray(res.unfriendedPeers)) {
-            const cleanUnf = Array.from(new Set(res.unfriendedPeers.map((u) => cleanUsername(u)).filter(Boolean)));
-            unfriendedPeersRef.current = cleanUnf;
-            setUnfriendedPeers(cleanUnf);
-          }
-          const currentTxsBeforeDel = transactionsRef.current || [];
-          let serverDeletedChangedLocal = false;
-          if (Array.isArray(res.deletedTransactionIds) && res.deletedTransactionIds.length > 0) {
-            for (const did of res.deletedTransactionIds) {
-              const cleanDid = String(did || '').trim();
-              if (cleanDid) {
-                if (
-                  !deletedTxIdsRef.current.has(cleanDid) ||
-                  currentTxsBeforeDel.some((t) => t.id === cleanDid || t.originalTxId === cleanDid)
-                ) {
-                  serverDeletedChangedLocal = true;
-                }
-                deletedTxIdsRef.current.add(cleanDid);
-                storageService.trackDeletedTransactionKey(cleanDid, pollAccId, activeAccount.mode);
-              }
-            }
-          }
-          const resolvedPollManualBase = Boolean(settingsRef.current.hasManualBaseCash || res.hasManualBaseCash);
-          if (resolvedPollManualBase && !settingsRef.current.hasManualBaseCash) {
-            const nextManualPollSettings = { ...settingsRef.current, hasManualBaseCash: true };
-            settingsRef.current = nextManualPollSettings;
-            storageService.saveSettings(nextManualPollSettings, activeAccount.id, activeAccount.mode);
-            setSettings(nextManualPollSettings);
-          }
-          const currentTxs = transactionsRef.current;
-          // Protect recent local cash mutations, pending unload backups, and pending offline direct outbox from stale poll data
-          const pendingOutboxForPollAcc = [
-            ...storageService.getOfflineDirectOutboxForAccount(pollUid, pollAccId),
-            ...(pollAccId === pollUid ? storageService.getOfflineDirectOutboxForAccount(pollUid, 'acc_current') : []),
-          ];
-          const hasPendingOutboxForPoll = pendingOutboxForPollAcc.length > 0;
+        // Protect recent local cash mutations, pending unload backups, and pending offline direct outbox from stale poll data
+        const pendingOutboxForPollAcc = [
+          ...storageService.getOfflineDirectOutboxForAccount(pollUid, pollAccId),
+          ...(pollAccId === pollUid ? storageService.getOfflineDirectOutboxForAccount(pollUid, 'acc_current') : []),
+        ];
+        const hasPendingOutboxForPoll = pendingOutboxForPollAcc.length > 0;
+        const reconcilePollWalletCash = (resolvedPollManualBase: boolean): void => {
           const hasPendingUnloadPoll = Boolean(
             getPendingUnloadBackup(authUser.id, pollAccId) ||
             (pollAccId === authUser.id ? getPendingUnloadBackup(authUser.id, 'acc_current') : null)
@@ -3943,6 +3913,39 @@ export default function App() {
               recordAppliedServerWalletCash(res);
             }
           }
+        };
+        if (res.success && !res.unchanged) {
+          if (Array.isArray(res.unfriendedPeers)) {
+            const cleanUnf = Array.from(new Set(res.unfriendedPeers.map((u) => cleanUsername(u)).filter(Boolean)));
+            unfriendedPeersRef.current = cleanUnf;
+            setUnfriendedPeers(cleanUnf);
+          }
+          const currentTxsBeforeDel = transactionsRef.current || [];
+          let serverDeletedChangedLocal = false;
+          if (Array.isArray(res.deletedTransactionIds) && res.deletedTransactionIds.length > 0) {
+            for (const did of res.deletedTransactionIds) {
+              const cleanDid = String(did || '').trim();
+              if (cleanDid) {
+                if (
+                  !deletedTxIdsRef.current.has(cleanDid) ||
+                  currentTxsBeforeDel.some((t) => t.id === cleanDid || t.originalTxId === cleanDid)
+                ) {
+                  serverDeletedChangedLocal = true;
+                }
+                deletedTxIdsRef.current.add(cleanDid);
+                storageService.trackDeletedTransactionKey(cleanDid, pollAccId, activeAccount.mode);
+              }
+            }
+          }
+          const resolvedPollManualBase = Boolean(settingsRef.current.hasManualBaseCash || res.hasManualBaseCash);
+          if (resolvedPollManualBase && !settingsRef.current.hasManualBaseCash) {
+            const nextManualPollSettings = { ...settingsRef.current, hasManualBaseCash: true };
+            settingsRef.current = nextManualPollSettings;
+            storageService.saveSettings(nextManualPollSettings, activeAccount.id, activeAccount.mode);
+            setSettings(nextManualPollSettings);
+          }
+          const currentTxs = transactionsRef.current;
+          reconcilePollWalletCash(resolvedPollManualBase);
 
           if (res.hasData && Array.isArray(res.transactions)) {
             const rawNewTxs = deduplicateLedgerTransactions(res.transactions).filter(isTransactionOnline);
@@ -4843,6 +4846,15 @@ export default function App() {
           if (res.syncVersion) {
             lastLedgerSyncVersion = res.syncVersion;
           }
+        } else if (res.success && res.unchanged) {
+          const resolvedPollManualBase = Boolean(settingsRef.current.hasManualBaseCash || res.hasManualBaseCash);
+          if (resolvedPollManualBase && !settingsRef.current.hasManualBaseCash) {
+            const nextManualPollSettings = { ...settingsRef.current, hasManualBaseCash: true };
+            settingsRef.current = nextManualPollSettings;
+            storageService.saveSettings(nextManualPollSettings, activeAccount.id, activeAccount.mode);
+            setSettings(nextManualPollSettings);
+          }
+          reconcilePollWalletCash(resolvedPollManualBase);
         }
       }
     } catch {} finally {
