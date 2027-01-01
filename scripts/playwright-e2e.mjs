@@ -6854,8 +6854,19 @@ async function deleteDirectTxUI(page, noteText, isOnline) {
 
 async function deleteBatchDirectTxsOfflineUI(page, notes) {
   await clickDesktopTab(page, /سجل المعاملات/);
+  const loadMoreBtn = page.getByRole('button', { name: /عرض المزيد \(\d+\)/ });
+  for (let pageStep = 0; pageStep < 20; pageStep++) {
+    if ((await loadMoreBtn.count()) === 0) break;
+    await loadMoreBtn.first().click();
+    await page.waitForTimeout(100);
+  }
   for (const noteText of notes) {
     const card = page.locator('div.rounded-2xl', { hasText: noteText }).first();
+    for (let pageStep = 0; pageStep < 20 && (await card.count()) === 0; pageStep++) {
+      if ((await loadMoreBtn.count()) === 0) break;
+      await loadMoreBtn.first().click();
+      await page.waitForTimeout(100);
+    }
     await card.waitFor({ state: 'visible', timeout: 8000 });
     await ensureTxCardExpanded(card);
     await card.getByRole('button', { name: /حذف المعاملة|إلغاء وحذف/ }).first().click();
